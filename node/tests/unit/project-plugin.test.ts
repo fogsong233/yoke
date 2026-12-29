@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -21,9 +21,16 @@ import { Plugins } from "../../src/plugins/runtime";
 
 const fixture = fileURLToPath(new URL("../fixtures/project-plugin", import.meta.url));
 const roots: string[] = [];
+const services = new Set<Plugins>();
+const windowsIntegrationTimeout = process.platform === "win32" ? 20_000 : undefined;
 afterEach(() => {
   vi.unstubAllEnvs();
-  for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true, maxRetries: 3 });
+  for (const service of services) service.close();
+  services.clear();
+  for (const root of roots.splice(0)) {
+    rmSync(root, { recursive: true, force: true, maxRetries: 3 });
+    expect(existsSync(root)).toBe(false);
+  }
 });
 
 function sample(
@@ -34,6 +41,7 @@ function sample(
   cpSync(fixture, join(root, ".agent-team"), { recursive: true });
   const scope = { root, projectId: "test" };
   const plugins = new Plugins(root, publish);
+  services.add(plugins);
   const control = async (name: PluginTool, args: Record<string, unknown> = {}) =>
     pluginControlResult.parse(await plugins.request(scope, { op: "control", name, args }));
   const apply = async () => {
@@ -76,171 +84,183 @@ it("auto-applies completion visibility and restores the default after rollback",
   }
 });
 
-it("runs approved commands, native views and local MCP and preserves the previous snapshot", async () => {
-  const { root, scope, plugins, control, apply, decide } = sample();
-  try {
-    const { components } = z
-      .object({ components: z.array(z.string()) })
-      .parse((await control("plugin_schema")).result);
-    expect(components).toContain("chart");
-    expect(components).toContain("form");
-    const preview = await control("plugin_preview", {
-      view: { viewId: "cockpit", mode: "fullscreen" },
-    });
-    expect(preview.preview?.output.ui?.tree).toMatchObject({ title: "Operations" });
-    const initial = await apply();
-    expect(initial.files.some((file) => file.path === "mcp/operations.mjs")).toBe(true);
-    expect((await decide(initial, "approve")).summary.hash).toBe(initial.hash);
-    const status = async (service = plugins) =>
-      pluginCommandResult.parse(
-        await service.request(scope, {
-          op: "command",
-          content: "/status",
+it(
+  "runs approved commands, native views and local MCP and preserves the previous snapshot",
+  async () => {
+    const { root, scope, plugins, control, apply, decide } = sample();
+    try {
+      const { components } = z
+        .object({ components: z.array(z.string()) })
+        .parse((await control("plugin_schema")).result);
+      expect(components).toContain("chart");
+      expect(components).toContain("form");
+      const preview = await control("plugin_preview", {
+        view: { viewId: "cockpit", mode: "fullscreen" },
+      });
+      expect(preview.preview?.output.ui?.tree).toMatchObject({ title: "Operations" });
+      const initial = await apply();
+      expect(initial.files.some((file) => file.path === "mcp/operations.mjs")).toBe(true);
+      expect((await decide(initial, "approve")).summary.hash).toBe(initial.hash);
+      const status = async (service = plugins) =>
+        pluginCommandResult.parse(
+          await service.request(scope, {
+            op: "command",
+            content: "/status",
+            workspaceId: "cockpit",
+            requestId: crypto.randomUUID(),
+          }),
+        );
+      expect(await status()).toMatchObject({
+        silentToAgent: true,
+        text: "All systems operational",
+      });
+
+      const { widget } = pluginViewResult.parse(
+        await plugins.request(scope, {
+          op: "render",
           workspaceId: "cockpit",
-          requestId: crypto.randomUUID(),
+          view: { viewId: "cockpit", mode: "fullscreen" },
         }),
       );
-    expect(await status()).toMatchObject({ silentToAgent: true, text: "All systems operational" });
-
-    const { widget } = pluginViewResult.parse(
-      await plugins.request(scope, {
-        op: "render",
+      const request = {
+        type: "widget_action" as const,
         workspaceId: "cockpit",
-        view: { viewId: "cockpit", mode: "fullscreen" },
-      }),
-    );
-    const request = {
-      type: "widget_action" as const,
-      workspaceId: "cockpit",
-      widgetId: widget.id,
-      nodeId: "increment",
-      revision: 0,
-      actionId: crypto.randomUUID(),
-    };
-    await expect(plugins.request(scope, { op: "action", request, widget })).rejects.toThrow(
-      "confirmation",
-    );
-    const action = {
-      op: "action" as const,
-      request: { ...request, confirmed: true as const },
-      widget,
-    };
-    const patch = pluginActionResult.parse(await plugins.request(scope, action));
-    expect(await plugins.request(scope, action)).toEqual(patch);
-    if (widget.ui.kind !== "ui") throw Error("Expected native view");
-    expect(patchWidget(widget.ui, patch.operations).tree).toMatchObject({
-      children: [
-        { id: "counter", items: [{ value: 1 }] },
-        { confirm: "Increment the counter?" },
-        { type: "chat_embed" },
-      ],
-    });
+        widgetId: widget.id,
+        nodeId: "increment",
+        revision: 0,
+        actionId: crypto.randomUUID(),
+      };
+      await expect(plugins.request(scope, { op: "action", request, widget })).rejects.toThrow(
+        "confirmation",
+      );
+      const action = {
+        op: "action" as const,
+        request: { ...request, confirmed: true as const },
+        widget,
+      };
+      const patch = pluginActionResult.parse(await plugins.request(scope, action));
+      expect(await plugins.request(scope, action)).toEqual(patch);
+      if (widget.ui.kind !== "ui") throw Error("Expected native view");
+      expect(patchWidget(widget.ui, patch.operations).tree).toMatchObject({
+        children: [
+          { id: "counter", items: [{ value: 1 }] },
+          { confirm: "Increment the counter?" },
+          { type: "chat_embed" },
+        ],
+      });
 
-    const mcp = await bridgeMcpServers(plugins.project(scope).mcp().servers, ["in_process"]);
-    try {
-      const server = mcp.servers["plugin:operations"];
-      expect(server.transport).toBe("in_process");
-      if (server.transport !== "in_process") throw Error("Expected native MCP tools");
-      expect(await server.tools[0].call({}, AbortSignal.timeout(2000))).toBe("up");
+      const mcp = await bridgeMcpServers(plugins.project(scope).mcp().servers, ["in_process"]);
+      try {
+        const server = mcp.servers["plugin:operations"];
+        expect(server.transport).toBe("in_process");
+        if (server.transport !== "in_process") throw Error("Expected native MCP tools");
+        expect(await server.tools[0].call({}, AbortSignal.timeout(2000))).toBe("up");
+      } finally {
+        await mcp.close();
+      }
+
+      const script = join(root, ".agent-team", "scripts", "status.mjs");
+      const original = readFileSync(script, "utf8");
+      writeFileSync(script, original.replace("All systems operational", "Second snapshot"));
+      const update = await apply();
+      writeFileSync(script, original.replace("All systems operational", "Unapproved source edit"));
+      expect((await status()).text).toBe("All systems operational");
+      expect((await decide(update, "approve")).summary.previousHash).toBe(initial.hash);
+      expect((await status()).text).toBe("Second snapshot");
+      writeFileSync(script, "invalid ( if");
+      await expect(control("plugin_validate")).rejects.toThrow("Invalid JavaScript");
+      expect((await status()).text).toBe("Second snapshot");
+
+      const restarted = new Plugins(root);
+      services.add(restarted);
+      try {
+        expect((await status(restarted)).text).toBe("Second snapshot");
+        await restarted.request(scope, { op: "control", name: "plugin_rollback", args: {} });
+        expect((await status(restarted)).text).toBe("All systems operational");
+      } finally {
+        restarted.close();
+      }
     } finally {
-      await mcp.close();
+      plugins.close();
     }
+  },
+  windowsIntegrationTimeout,
+);
 
-    const script = join(root, ".agent-team", "scripts", "status.mjs");
-    const original = readFileSync(script, "utf8");
-    writeFileSync(script, original.replace("All systems operational", "Second snapshot"));
-    const update = await apply();
-    writeFileSync(script, original.replace("All systems operational", "Unapproved source edit"));
-    expect((await status()).text).toBe("All systems operational");
-    expect((await decide(update, "approve")).summary.previousHash).toBe(initial.hash);
-    expect((await status()).text).toBe("Second snapshot");
-    writeFileSync(script, "invalid ( if");
-    await expect(control("plugin_validate")).rejects.toThrow("Invalid JavaScript");
-    expect((await status()).text).toBe("Second snapshot");
-
-    const restarted = new Plugins(root);
+it(
+  "serves web app assets and scoped actions from the current approved hash",
+  async () => {
+    const { root, scope, plugins, control, apply, decide } = sample();
     try {
-      expect((await status(restarted)).text).toBe("Second snapshot");
-      await restarted.request(scope, { op: "control", name: "plugin_rollback", args: {} });
-      expect((await status(restarted)).text).toBe("All systems operational");
-    } finally {
-      restarted.close();
-    }
-  } finally {
-    plugins.close();
-  }
-});
-
-it("serves web app assets and scoped actions from the current approved hash", async () => {
-  const { root, scope, plugins, control, apply, decide } = sample();
-  try {
-    const approval = await apply();
-    const assets = (hash: string) =>
-      plugins.request(scope, { op: "web_app", hash, viewId: "dashboard" });
-    await expect(assets(approval.hash)).rejects.toThrow("out of date");
-    await decide(approval, "approve");
-    const original = webAppBundle.parse(await assets(approval.hash));
-    expect(Object.keys(original.assets)).toEqual(["app.js", "index.html", "style.css"]);
-    const { widget } = pluginViewResult.parse(
-      await plugins.request(scope, {
-        op: "render",
-        view: { viewId: "dashboard", mode: "split" },
+      const approval = await apply();
+      const assets = (hash: string) =>
+        plugins.request(scope, { op: "web_app", hash, viewId: "dashboard" });
+      await expect(assets(approval.hash)).rejects.toThrow("out of date");
+      await decide(approval, "approve");
+      const original = webAppBundle.parse(await assets(approval.hash));
+      expect(Object.keys(original.assets)).toEqual(["app.js", "index.html", "style.css"]);
+      const { widget } = pluginViewResult.parse(
+        await plugins.request(scope, {
+          op: "render",
+          view: { viewId: "dashboard", mode: "split" },
+          workspaceId: "dashboard",
+        }),
+      );
+      const request = {
+        type: "widget_action" as const,
         workspaceId: "dashboard",
-      }),
-    );
-    const request = {
-      type: "widget_action" as const,
-      workspaceId: "dashboard",
-      widgetId: widget.id,
-      revision: 0,
-      actionId: crypto.randomUUID(),
-      nodeId: "set-count",
-      value: { step: 2 },
-    };
-    await expect(plugins.request(scope, { op: "action", request, widget })).rejects.toThrow(
-      "confirmation",
-    );
-    const action = {
-      op: "action" as const,
-      widget,
-      request: { ...request, confirmed: true as const },
-    };
-    const result = webAppActionResult.parse(await plugins.request(scope, action));
-    expect(result.data).toEqual({ count: 2 });
-    expect(await plugins.request(scope, action)).toEqual(result);
-    await expect(
-      plugins.request(scope, { ...action, request: { ...action.request, nodeId: "increment" } }),
-    ).rejects.toThrow("already in use");
-    const entry = join(root, ".agent-team", "widgets", "dashboard", "index.html");
-    const html = readFileSync(entry, "utf8");
-    writeFileSync(entry, html.replace('src="app.js"', 'src="https://example.invalid/app.js"'));
-    await expect(control("plugin_validate")).rejects.toThrow("approved local assets");
-    writeFileSync(entry, html + '<template><canvas onpointermove="draw()"></canvas></template>');
-    await expect(control("plugin_validate")).rejects.toThrow("script event listeners");
-    writeFileSync(
-      entry,
-      html + '<section style="background: url(https://example.invalid/a.png)"></section>',
-    );
-    await expect(control("plugin_validate")).rejects.toThrow("approved local assets");
-    writeFileSync(entry, html + '<a href="https://example.invalid/">External</a>');
-    await expect(control("plugin_validate")).rejects.toThrow("approved local assets");
-    expect(await assets(approval.hash)).toEqual(original);
-    writeFileSync(
-      entry,
-      html.replace("Operations", "Second dashboard") +
-        '<canvas id="plot"></canvas><svg><g id="chart"></g></svg>',
-    );
-    const next = await apply();
-    expect(next.hash).not.toBe(approval.hash);
-    await expect(assets(next.hash)).rejects.toThrow("out of date");
-    await decide(next, "approve");
-    await expect(assets(approval.hash)).rejects.toThrow("out of date");
-    await control("plugin_rollback");
-    expect(await assets(approval.hash)).toEqual(original);
-  } finally {
-    plugins.close();
-  }
-});
+        widgetId: widget.id,
+        revision: 0,
+        actionId: crypto.randomUUID(),
+        nodeId: "set-count",
+        value: { step: 2 },
+      };
+      await expect(plugins.request(scope, { op: "action", request, widget })).rejects.toThrow(
+        "confirmation",
+      );
+      const action = {
+        op: "action" as const,
+        widget,
+        request: { ...request, confirmed: true as const },
+      };
+      const result = webAppActionResult.parse(await plugins.request(scope, action));
+      expect(result.data).toEqual({ count: 2 });
+      expect(await plugins.request(scope, action)).toEqual(result);
+      await expect(
+        plugins.request(scope, { ...action, request: { ...action.request, nodeId: "increment" } }),
+      ).rejects.toThrow("already in use");
+      const entry = join(root, ".agent-team", "widgets", "dashboard", "index.html");
+      const html = readFileSync(entry, "utf8");
+      writeFileSync(entry, html.replace('src="app.js"', 'src="https://example.invalid/app.js"'));
+      await expect(control("plugin_validate")).rejects.toThrow("approved local assets");
+      writeFileSync(entry, html + '<template><canvas onpointermove="draw()"></canvas></template>');
+      await expect(control("plugin_validate")).rejects.toThrow("script event listeners");
+      writeFileSync(
+        entry,
+        html + '<section style="background: url(https://example.invalid/a.png)"></section>',
+      );
+      await expect(control("plugin_validate")).rejects.toThrow("approved local assets");
+      writeFileSync(entry, html + '<a href="https://example.invalid/">External</a>');
+      await expect(control("plugin_validate")).rejects.toThrow("approved local assets");
+      expect(await assets(approval.hash)).toEqual(original);
+      writeFileSync(
+        entry,
+        html.replace("Operations", "Second dashboard") +
+          '<canvas id="plot"></canvas><svg><g id="chart"></g></svg>',
+      );
+      const next = await apply();
+      expect(next.hash).not.toBe(approval.hash);
+      await expect(assets(next.hash)).rejects.toThrow("out of date");
+      await decide(next, "approve");
+      await expect(assets(approval.hash)).rejects.toThrow("out of date");
+      await control("plugin_rollback");
+      expect(await assets(approval.hash)).toEqual(original);
+    } finally {
+      plugins.close();
+    }
+  },
+  windowsIntegrationTimeout,
+);
 
 it("gates probe events, runs read-only workers, and restores trigger controls", async () => {
   const events: PluginEvent[] = [];
@@ -326,6 +346,7 @@ it("gates probe events, runs read-only workers, and restores trigger controls", 
     expect(await inquire("lead")).toMatchObject({ summary: "Reviewed inquiry" });
     plugins.close();
     const restarted = new Plugins(root, publish);
+    services.add(restarted);
     try {
       const state = await current(restarted);
       expect(state.summary.plugin?.triggerStates?.[0]).toMatchObject({

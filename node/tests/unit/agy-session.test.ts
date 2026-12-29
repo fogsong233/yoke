@@ -1,5 +1,5 @@
 import { restrictDirectory } from "../../../server/local/platform/private-files";
-import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
+import { describe, it, expect, beforeEach, afterEach, onTestFinished, vi } from "vitest";
 import { spawn, spawnSync } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -500,50 +500,68 @@ describe("AgySession", () => {
     ]);
   });
 
-  it("stops a background command's card by ending the process group agy runs it in", async () => {
-    // This process stands in for agy: each command is its child leading a
-    // process group of its own, as `bash -c` or, for a lone command, what
-    // bash execed in its place.
-    AgySession.hooks = { ...AgySession.hooks, transport: () => fake.transport(process.pid) };
-    const run = (line: string) => {
-      const child = spawn("bash", ["-c", line], {
-        detached: process.platform !== "win32",
-        windowsHide: true,
-        stdio: "ignore",
-      });
-      return {
-        child,
-        exited: new Promise<string | number | null>((r) =>
-          child.on("exit", (code, sig) => r(sig ?? code)),
-        ),
+  it(
+    "stops a background command's card by ending the process group agy runs it in",
+    async () => {
+      // This process stands in for agy: each command is its child leading a
+      // process group of its own, as `bash -c` or, for a lone command, what
+      // bash execed in its place.
+      AgySession.hooks = { ...AgySession.hooks, transport: () => fake.transport(process.pid) };
+      const run = (line: string) => {
+        const child = spawn("bash", ["-c", line], {
+          detached: process.platform !== "win32",
+          windowsHide: true,
+          stdio: "ignore",
+        });
+        const exited = new Promise<string | number | null>((r) =>
+          child.once("exit", (code, sig) => r(sig ?? code)),
+        );
+        if (process.platform === "win32") {
+          // A Vitest timeout can interrupt stopTask before the MSYS group receives SIGTERM.
+          onTestFinished(async () => {
+            if (child.pid && child.exitCode === null && child.signalCode === null) {
+              const cleanup = spawnSync("taskkill.exe", ["/T", "/F", "/PID", String(child.pid)], {
+                windowsHide: true,
+                timeout: 5000,
+              });
+              if (cleanup.status !== 0) child.kill();
+            }
+            await exited;
+            expect(child.exitCode ?? child.signalCode).not.toBeNull();
+          });
+        }
+        return { child, exited };
       };
-    };
-    const lone = run("sleep 31");
-    await new Promise((r) => setTimeout(r, 50));
-    const list = run("sleep 33 && echo late");
-    const { s } = session();
-    void s.send("go");
-    await flush();
-    fake.turn([
-      command("c1", "sleep 31", "in_progress"),
-      command("c2", "sleep 33 && echo late", "in_progress"),
-      agent("started"),
-    ]);
-    await flush();
-    // MSYS encodes the terminating signal in the high byte of the exit code.
-    const terminated = process.platform === "win32" ? 15 << 8 : "SIGTERM";
-    try {
-      await s.stopTask("c1");
-      expect(await lone.exited).toBe(terminated);
-      expect(list.child.exitCode).toBeNull();
-      await s.stopTask("c2");
-      expect(await list.exited).toBe(terminated);
-      await expect(s.stopTask("nope")).rejects.toThrow("No such command");
-    } finally {
-      lone.child.kill();
-      list.child.kill();
-    }
-  });
+      const lone = run("sleep 31");
+      await new Promise((r) => setTimeout(r, 50));
+      const list = run("sleep 33 && echo late");
+      const { s } = session();
+      void s.send("go");
+      await flush();
+      fake.turn([
+        command("c1", "sleep 31", "in_progress"),
+        command("c2", "sleep 33 && echo late", "in_progress"),
+        agent("started"),
+      ]);
+      await flush();
+      // MSYS encodes the terminating signal in the high byte of the exit code.
+      const terminated = process.platform === "win32" ? 15 << 8 : "SIGTERM";
+      try {
+        await s.stopTask("c1");
+        expect(await lone.exited).toBe(terminated);
+        expect(list.child.exitCode).toBeNull();
+        await s.stopTask("c2");
+        expect(await list.exited).toBe(terminated);
+        await expect(s.stopTask("nope")).rejects.toThrow("No such command");
+      } finally {
+        if (process.platform !== "win32") {
+          lone.child.kill();
+          list.child.kill();
+        }
+      }
+    },
+    process.platform === "win32" ? 20_000 : undefined,
+  );
 
   it("counts a turn's input apart from its cached reads, as agy reports them", async () => {
     const { s } = session();

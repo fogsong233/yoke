@@ -249,6 +249,10 @@ export function checkWidget(
   assertSafeOutput(ui, allowlist);
 }
 
+// On Windows starting Node for every unchanged script dominates repeated validations.
+// Only syntax depends solely on the bytes. Always re-run the package and secret checks.
+const validWindowsModules = process.platform === "win32" ? new Set<string>() : undefined;
+
 function checkPackage(pkg: Package, allowlist?: readonly string[]) {
   const { manifest: m } = pkg;
   for (const entries of [m.commands, m.actions, m.views, m.probes])
@@ -264,6 +268,8 @@ function checkPackage(pkg: Package, allowlist?: readonly string[]) {
       throw Error("Plugin file contains an environment secret: " + name);
     }
     if (name.endsWith(".mjs")) {
+      const fingerprint = validWindowsModules && hash(body);
+      if (fingerprint && validWindowsModules?.has(fingerprint)) continue;
       const checked = spawnSync(process.execPath, ["--input-type=module", "--check"], {
         input: body,
         timeout: 3000,
@@ -272,6 +278,10 @@ function checkPackage(pkg: Package, allowlist?: readonly string[]) {
         env: process.platform === "win32" ? { SystemRoot: process.env.SystemRoot } : {},
       });
       if (checked.status !== 0) throw Error("Invalid JavaScript: " + name);
+      if (fingerprint && validWindowsModules) {
+        if (validWindowsModules.size >= maxFiles) validWindowsModules.clear();
+        validWindowsModules.add(fingerprint);
+      }
     }
   }
   for (const view of m.views ?? []) {
