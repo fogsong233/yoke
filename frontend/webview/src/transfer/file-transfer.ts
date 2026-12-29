@@ -14,12 +14,8 @@ import { kernel } from "agent-team-wire/kernel/runtime";
 import { RAW_LIMIT } from "agent-team-wire/protocol/files";
 import { hasReadyPeer, peerClientHeaders } from "../transport/browser-peer-pool";
 import { peerTransfer } from "../transport/peer-transfer";
-import {
-  PeerFailure,
-  readPeerFailure,
-  type ConnectionStatus,
-  type Route,
-} from "agent-team-wire/transport/route";
+import { responseFailure } from "../transport/peer-http";
+import { PeerFailure, type ConnectionStatus, type Route } from "agent-team-wire/transport/route";
 import type { FileTarget } from "agent-team-wire/protocol/shares";
 import { fileQuery } from "../core/file-target";
 import { recordTransfer } from "../state/peerStatus";
@@ -132,8 +128,8 @@ export async function transferFile(
       body: JSON.stringify(request),
       signal: request.op === "cancel" || request.op === "commit" ? undefined : signal,
     });
+    if (!res.ok) throw await responseFailure(res, res.statusText);
     const body: unknown = await res.json();
-    if (!res.ok) throw readPeerFailure(res.status, body, res.statusText);
     if (!body || typeof body !== "object" || !("op" in body))
       throw Error("Unexpected transfer response");
     if (body.op !== request.op) throw Error("Unexpected transfer response");

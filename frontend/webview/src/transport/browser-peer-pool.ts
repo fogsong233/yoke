@@ -17,11 +17,11 @@ import type { PeerRequest } from "agent-team-wire/transport/pool-signal";
 import {
   LinkLost,
   PeerFailure,
-  readPeerFailure,
   type Route,
   type StatusCallback,
 } from "agent-team-wire/transport/route";
 import { connectPooledSurface, type ConnectSurfacePeer } from "../surface/transport";
+import { responseFailure } from "./peer-http";
 
 type BrowserPath = Pick<MultiplexPeer, "route" | "available" | "open" | "close"> & {
   id: string;
@@ -127,9 +127,8 @@ async function post(ws: PeerTarget, request: PeerRequest, signal?: AbortSignal, 
     throw error;
   });
   if (response.type === "opaqueredirect") throw new PeerFailure("denied", "Sign in again.");
-  const payload: unknown = await response.json().catch(() => null);
   if (!response.ok) {
-    const failure = readPeerFailure(response.status, payload);
+    const failure = await responseFailure(response);
     if (failure instanceof PeerFailure) {
       switch (failure.code) {
         case "link_lost":
@@ -142,6 +141,7 @@ async function post(ws: PeerTarget, request: PeerRequest, signal?: AbortSignal, 
     }
     throw failure;
   }
+  const payload: unknown = await response.json().catch(() => null);
   const reply = parsePeerReply(payload, request.op === "offer" && Boolean(request.media));
   if (reply.op === "unsupported" && request.op === "offer") throw new PeerUnsupported();
   if (reply.op === "lost") throw new StaleConnection();

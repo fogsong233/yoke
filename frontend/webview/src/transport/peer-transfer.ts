@@ -2,12 +2,8 @@ import { validAck } from "agent-team-wire/transfer/core";
 import type { FileTarget } from "agent-team-wire/protocol/shares";
 import { connectClient } from "agent-team-wire/transport/client";
 import type { RtcFactory } from "agent-team-wire/transport/peer";
-import {
-  readPeerFailure,
-  type IceServer,
-  type Route,
-  type StatusCallback,
-} from "agent-team-wire/transport/route";
+import type { IceServer, Route, StatusCallback } from "agent-team-wire/transport/route";
+import { responseFailure } from "./peer-http";
 import type { Negotiation, Negotiated } from "agent-team-wire/transport/signal";
 import { peerClientHeaders, pooledTransfer } from "./browser-peer-pool";
 
@@ -52,13 +48,13 @@ export function legacyPeerTransfer(
       headers: { "Content-Type": "application/json", ...peerClientHeaders() },
       body: JSON.stringify(q),
     });
+    if (!response.ok) throw await responseFailure(response);
     const reply = (await response.json()) as {
       op?: string;
       sdp?: string;
       servers?: IceServer[];
       error?: string;
     };
-    if (!response.ok) throw readPeerFailure(response.status, reply);
     if (reply.op !== q.op) throw Error("Invalid peer reply");
     if (reply.op === "accept") return { op: "accept" };
     if (!reply.sdp || !reply.servers) throw Error("Invalid peer offer");

@@ -154,6 +154,24 @@ it("continues at the first unconfirmed download byte after a lost peer window an
   );
 });
 
+it("does not resume an expired read when the HTTP error body is interrupted", async () => {
+  const ui = panel(book, ({ op }) => {
+    if (op === "open") return { op, id, size: 10, transferWindow: 4 };
+    if (op === "cancel") return { op };
+    return new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.error(new TypeError("Interrupted body"));
+        },
+      }),
+      { status: 410 },
+    );
+  });
+  fireEvent.click(await ui.findByRole("button", { name: "Download" }));
+  expect((await ui.findByRole("alert")).textContent).toContain("Reopen the file");
+  expect(ui.requests.map(({ op }) => op)).toEqual(["open", "read", "cancel"]);
+});
+
 it("keeps the same writer and hash when a peer upload falls back after a confirmed window", async () => {
   connected();
   const bytes = new Uint8Array(chunk * 4 + 3).fill(55);
