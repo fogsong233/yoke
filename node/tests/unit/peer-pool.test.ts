@@ -1,3 +1,4 @@
+import { PeerFailure } from "agent-team-wire/transport/route";
 import { randomUUID } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import { nodeRtc } from "../../src/transport/rtc";
@@ -14,6 +15,7 @@ import {
 import { channelClient } from "agent-team-wire/transport/pooled-client";
 import { acquireDevicePair } from "agent-team-wire/transport/pooled-center";
 import type { PoolCommand } from "agent-team-wire/transport/pool-signal";
+import type { DeviceOwner } from "agent-team-wire/transport/peer-owner";
 import { parsePeerReply } from "agent-team-wire/transport/peer-reply";
 import { encodePeerPacket, receivePeerPacket } from "agent-team-wire/transport/peer-packet";
 import { LinkLost, type Route } from "agent-team-wire/transport/route";
@@ -281,7 +283,7 @@ it("leaves the direct check running if the speculative relay is unavailable", as
   pool.close();
 });
 
-it.each(["Too many peer connections", "Access revoked"])(
+it.each(["capacity", "denied"] as const)(
   "handles a speculative relay rejection after direct releases its slot (%s)",
   async (message) => {
     vi.useFakeTimers();
@@ -294,7 +296,7 @@ it.each(["Too many peer connections", "Access revoked"])(
         checking();
         return direct.promise;
       })
-      .mockRejectedValueOnce(Error(message))
+      .mockRejectedValueOnce(new PeerFailure(message, "Identical failure display text"))
       .mockResolvedValueOnce(relay);
     const lease = pool.acquire("a", dial);
     const result = lease.ready().catch((error: Error) => error.message);
@@ -303,8 +305,8 @@ it.each(["Too many peer connections", "Access revoked"])(
     const lost = path("direct");
     lost.close();
     direct.resolve(lost);
-    if (message === "Access revoked") {
-      expect(await result).toBe(message);
+    if (message === "denied") {
+      expect(await result).toBe("Identical failure display text");
       expect(dial).toHaveBeenCalledTimes(2);
     } else {
       expect(await result).toBe(relay);
@@ -364,7 +366,7 @@ it("drops the stalled link on both Nodes and reuses the winning relay in reverse
   const side = {
     device: {},
     ice: () => Promise.resolve([]),
-    pool: (_owner: string, q: PoolCommand) => {
+    pool: (_owner: DeviceOwner, q: PoolCommand) => {
       if (q.op === "offer") offers.push(q.link);
       if (q.op === "drop") drops.push(q.link);
       if (q.op === "accept" && q.link === offers[0]) return delayed.promise;
@@ -401,7 +403,7 @@ it.each(["offer", "answer"])("drops a losing relay before its %s RPC completes",
   const side = {
     device: {},
     ice: () => Promise.resolve([]),
-    pool: (_owner: string, q: PoolCommand) => {
+    pool: (_owner: DeviceOwner, q: PoolCommand) => {
       if (q.op === "drop") drops.push(q.link);
       if (q.op === "accept") return direct.promise;
       if ((q.op === "offer" || q.op === "answer") && q.route === "relay" && q.op === op) {
@@ -433,12 +435,15 @@ it("cancels and revokes a logical channel independently on a real connection", a
   const linkId = randomUUID();
   const peer = new MultiplexPeer(factory, "direct", [], () => {});
   try {
-    const remote = await registry.create(linkId, "owner", "direct", []);
+    const owner: DeviceOwner = { kind: "device", id: "a".repeat(64) };
+    const remote = await registry.create(linkId, owner, "direct", []);
     await peer.accept(await remote.peer.describe(await peer.describe()));
     await Promise.all([peer.ready(), remote.peer.ready()]);
     remote.connected();
-    expect(() => registry.link(linkId, "other")).toThrow(LinkLost);
-    registry.drop(linkId, "other");
+    expect(registry.link(linkId, { ...owner })).toBe(remote);
+    expect(() => registry.link(linkId, { kind: "browser", id: owner.id })).toThrow(LinkLost);
+    expect(() => registry.link(linkId, { kind: "device", id: "b".repeat(64) })).toThrow(LinkLost);
+    registry.drop(linkId, { kind: "browser", id: owner.id });
 
     const first = randomUUID();
     const second = randomUUID();

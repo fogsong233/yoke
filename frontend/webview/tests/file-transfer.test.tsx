@@ -1,3 +1,4 @@
+import { LinkLost, PeerFailure } from "agent-team-wire/transport/route";
 import { createHash } from "node:crypto";
 import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import { it, expect, vi, afterEach } from "vitest";
@@ -109,7 +110,7 @@ it("continues at the first unconfirmed download byte after a lost peer window an
   const output = stream();
   const bytes = new Uint8Array(chunk * 4 + 3).fill(91);
   const read = vi.fn((offset: number, count: number) => {
-    if (offset) return Promise.reject(Error("WebRTC channel lost"));
+    if (offset) return Promise.reject(new PeerFailure("channel_lost", "Channel unavailable"));
     return Promise.resolve({
       offset,
       data: bytes.slice(offset, offset + count),
@@ -157,7 +158,7 @@ it("keeps the same writer and hash when a peer upload falls back after a confirm
   connected();
   const bytes = new Uint8Array(chunk * 4 + 3).fill(55);
   const write = vi.fn((offset: number, data: Uint8Array) => {
-    if (offset) return Promise.reject(Error("WebRTC connection lost"));
+    if (offset) return Promise.reject(new LinkLost());
     return Promise.resolve({ offset: data.length });
   });
   vi.spyOn(webRtc, "peerTransfer").mockReturnValue({
@@ -491,7 +492,7 @@ it("falls back to center relay when direct negotiation fails without TURN and ve
   const output = stream();
   const bytes = Uint8Array.of(4, 5, 6);
   const peerReadFail = vi.fn(() =>
-    Promise.reject(Error("Direct connection failed. TURN is not configured.")),
+    Promise.reject(new PeerFailure("relay_unavailable", "TURN unavailable")),
   );
   vi.spyOn(webRtc, "peerTransfer").mockReturnValue({
     close: vi.fn(),

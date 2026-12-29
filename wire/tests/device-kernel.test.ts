@@ -1,3 +1,4 @@
+import { LinkLost, readPeerFailure } from "../src/transport/route";
 import { readFileSync } from "node:fs";
 import { expect, it } from "vitest";
 import { kernel } from "../src/kernel/runtime";
@@ -34,8 +35,16 @@ it("never switches routes on permission or integrity failures, or for peer-only 
     "Invalid peer receipt",
   ])
     expect(recoverRoute(new Error(error), true)).toBe(STOP);
-  const lost = new Error("WebRTC connection lost");
+  expect(recoverRoute(Error("WebRTC connection lost"), true)).toBe(STOP);
+  const lost = new LinkLost();
   expect(recoverRoute(lost, true, true)).toBe(STOP);
   expect(recoverRoute(lost, true)).toBe(CENTER);
   expect(recoverRoute(lost, false)).toBe(REOPEN);
+});
+
+it("uses the failure code across localized, reordered and conflicting HTTP responses", () => {
+  const transient = { error: "Access revoked", code: "link_lost" };
+  expect(recoverRoute(readPeerFailure(502, transient), true)).toBe(CENTER);
+  expect(recoverRoute(readPeerFailure(403, transient), true)).toBe(STOP);
+  expect(recoverRoute(readPeerFailure(502, { error: "WebRTC connection lost" }), true)).toBe(STOP);
 });

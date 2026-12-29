@@ -1,3 +1,4 @@
+import { PeerFailure } from "./route";
 import { z } from "zod";
 import type { IceProvider } from "./signal";
 
@@ -52,7 +53,10 @@ export function iceProvider({
       ];
     }
     if (!TURN_KEY_ID || !TURN_KEY_API_TOKEN)
-      throw Error("Direct connection failed. TURN is not configured.");
+      throw new PeerFailure(
+        "relay_unavailable",
+        "Direct connection failed. TURN is not configured.",
+      );
     const res = await fetch(
       "https://rtc.live.cloudflare.com/v1/turn/keys/" +
         encodeURIComponent(TURN_KEY_ID) +
@@ -68,7 +72,7 @@ export function iceProvider({
         signal: AbortSignal.timeout(4500),
       },
     );
-    if (!res.ok) throw Error("TURN credentials unavailable");
+    if (!res.ok) throw new PeerFailure("relay_unavailable", "TURN credentials unavailable");
     const parsed = z
       .object({
         iceServers: z.array(
@@ -88,7 +92,8 @@ export function iceProvider({
           ? [{ urls: relay, username, credential }]
           : [];
       });
-    if (!servers || !servers.length) throw Error("TURN credentials unavailable");
+    if (!servers || !servers.length)
+      throw new PeerFailure("relay_unavailable", "TURN credentials unavailable");
     return servers;
   };
 }

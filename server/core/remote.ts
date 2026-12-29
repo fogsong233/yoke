@@ -31,12 +31,12 @@ import type { SurfaceRouter } from "./surface/router";
 import { NodeSync, type PersistNodeMessage } from "./workspace/node-sync";
 import type { SurfaceSnapshotReply } from "agent-team-wire/protocol/surface";
 import { rtcResponse, type RtcEndpoint } from "agent-team-wire/protocol/transfer";
-import { mediaSdp } from "agent-team-wire/transport/signal";
+import { lostReply, mediaSdp } from "agent-team-wire/transport/signal";
 
 const surfaceMediaResponse = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("description"), sdp: mediaSdp }),
   z.strictObject({ op: z.literal("ok") }),
-  z.strictObject({ op: z.literal("lost") }),
+  lostReply,
 ]);
 
 export class RemoteHost implements Host, RemoteDevice {

@@ -522,14 +522,16 @@ function localEndpoint(
       try {
         if (
           share &&
-          (share.delivery ? !namespace.startsWith("device:") : namespace !== "browser:" + principal)
+          (share.delivery
+            ? namespace.kind !== "device"
+            : namespace.kind !== "browser" || namespace.id !== principal)
         )
           throw Error("Transfer access revoked");
         if (!("transfer" in q)) return await registry.negotiate(namespace, q);
         link = registry.link(q.link, namespace);
         const t = await file(q);
-        const browser = namespace.startsWith("browser:");
-        if (browser && namespace !== "browser:" + principal) throw Error("Invalid peer grant");
+        const browser = namespace.kind === "browser";
+        if (browser && namespace.id !== principal) throw Error("Invalid peer grant");
         if (q.op === "bind") {
           if (
             (browser && q.sender) ||
@@ -563,7 +565,7 @@ function localEndpoint(
         return await t.peer.push(q.offset, (offset, data) => grant.send(offset, data));
       } catch (error) {
         if (error instanceof LinkLost) {
-          if (link?.peer.available && "transfer" in q) throw Error("WebRTC channel lost");
+          if (link?.peer.available && "transfer" in q) return { op: "lost", scope: "channel" };
           return { op: "lost" };
         }
         throw error;

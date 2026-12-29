@@ -17,11 +17,13 @@ import fogsong.yoke.surface.PEER_DIRECT_SETTLE_MS
 import fogsong.yoke.surface.PEER_RELAY_ICE_TIMEOUT_MS
 import fogsong.yoke.surface.PEER_RELAY_SETTLE_MS
 import fogsong.yoke.surface.PeerBlock
+import fogsong.yoke.surface.ChannelAlreadyUsed
 import fogsong.yoke.surface.PeerBlockChannel
 import fogsong.yoke.surface.PeerCancellable
 import fogsong.yoke.surface.PeerConnectionAdapter
 import fogsong.yoke.surface.PeerIceServer
 import fogsong.yoke.surface.PeerMultiplexLink
+import fogsong.yoke.surface.PeerOwner
 import fogsong.yoke.surface.PeerRoute
 import fogsong.yoke.surface.PeerScheduler
 import java.io.File
@@ -58,6 +60,10 @@ internal class AndroidTransfers(
 ) : AutoCloseable {
     private class TransferLinkLost : IllegalStateException("Peer link lost")
 
+    private fun lost(link: PeerMultiplexLink?): JSONObject =
+        if (link?.available == true) json("op" to "lost", "scope" to "channel")
+        else json("op" to "lost")
+
     private data class TargetState(
         val dir: String,
         val name: String,
@@ -85,7 +91,7 @@ internal class AndroidTransfers(
     }
 
     private class BoundChannel(
-        val owner: String,
+        val owner: PeerOwner,
         val linkId: String,
         val channelId: String,
         val sender: Boolean,
@@ -333,7 +339,7 @@ internal class AndroidTransfers(
 
     fun handlePeerPool(params: JSONObject): CompletableFuture<JSONObject> {
         if (closed.get()) return failedFuture(IllegalStateException("Transfer cancelled"))
-        val owner = runCatching { params.requiredString("owner", 128) }.getOrElse { return failedFuture(it) }
+        val owner = runCatching { PeerOwner.parse(params) }.getOrElse { return failedFuture(it) }
         val command = params.optJSONObject("command")
             ?: return failedFuture(IllegalArgumentException("Invalid peer pool command"))
         if (!command.has("transfer")) {
@@ -360,12 +366,9 @@ internal class AndroidTransfers(
             if (!t.rtc || (op != "bind" && !t.pooled)) {
                 throw IllegalStateException("Unknown or expired transfer")
             }
-            val browser = owner.startsWith("browser:")
-            if (browser && owner != "browser:$principal") {
+            val browser = owner.kind == PeerOwner.Kind.BROWSER
+            if (browser && owner.id != principal) {
                 throw IllegalStateException("Invalid peer grant")
-            }
-            if (!browser && !owner.startsWith("device:")) {
-                throw IllegalArgumentException("Invalid peer owner")
             }
             when (op) {
                 "bind" -> handlePoolBind(t, link, owner, linkId, channelId, browser, command.opt("sender") == true)
@@ -501,7 +504,7 @@ internal class AndroidTransfers(
     private fun handlePoolBind(
         t: TransferHandle,
         link: PeerMultiplexLink,
-        owner: String,
+        owner: PeerOwner,
         linkId: String,
         channelId: String,
         browser: Boolean,
@@ -542,9 +545,8 @@ internal class AndroidTransfers(
             if (err != null || ch == null) {
                 detached()
                 val cause = unwrap(err)
-                if (cause is IllegalStateException && cause.message == "Channel already used") throw cause
-                if (link.available) throw IllegalStateException("WebRTC channel lost")
-                json("op" to "lost")
+                if (cause is ChannelAlreadyUsed) throw cause
+                lost(link)
             } else {
                 val lease = BoundChannel(owner, linkId, channelId, sender, link, ch, scheduler)
                 try {
@@ -565,7 +567,7 @@ internal class AndroidTransfers(
 
     private fun handlePoolKeep(
         t: TransferHandle,
-        owner: String,
+        owner: PeerOwner,
         linkId: String,
         channelId: String,
     ): CompletableFuture<JSONObject> {
@@ -574,22 +576,20 @@ internal class AndroidTransfers(
             lease.channelId != channelId || !lease.available
         ) {
             val link = peerPool.getLink(owner, linkId)
-            return if (link?.available == true) failedFuture(IllegalStateException("WebRTC channel lost"))
-            else CompletableFuture.completedFuture(json("op" to "lost"))
+            return CompletableFuture.completedFuture(lost(link))
         }
         return runCatching {
             lease.renew()
             t.scheduleExpiry()
             CompletableFuture.completedFuture(json("op" to "ok"))
         }.getOrElse {
-            if (lease.link.available) failedFuture(IllegalStateException("WebRTC channel lost"))
-            else CompletableFuture.completedFuture(json("op" to "lost"))
+            CompletableFuture.completedFuture(lost(lease.link))
         }
     }
 
     private fun handlePoolPush(
         t: TransferHandle,
-        owner: String,
+        owner: PeerOwner,
         linkId: String,
         channelId: String,
         browser: Boolean,
@@ -602,15 +602,13 @@ internal class AndroidTransfers(
             lease.linkId != linkId || lease.channelId != channelId || !lease.available
         ) {
             val link = peerPool.getLink(owner, linkId)
-            return if (link?.available == true) failedFuture(IllegalStateException("WebRTC channel lost"))
-            else CompletableFuture.completedFuture(json("op" to "lost"))
+            return CompletableFuture.completedFuture(lost(link))
         }
         runCatching {
             lease.renew()
             t.scheduleExpiry()
         }.onFailure {
-            return if (lease.link.available) failedFuture(IllegalStateException("WebRTC channel lost"))
-            else CompletableFuture.completedFuture(json("op" to "lost"))
+            return CompletableFuture.completedFuture(lost(lease.link))
         }
         return push(t, offset, count, { lease.available }) { blocks ->
             lease.channel.exchangeWindow(blocks).handle { replies, err ->
@@ -625,8 +623,7 @@ internal class AndroidTransfers(
             } else {
                 lease.close()
                 if (cause !is TransferLinkLost) throw cause
-                if (lease.link.available) throw IllegalStateException("WebRTC channel lost")
-                json("op" to "lost")
+                lost(lease.link)
             }
         }
     }

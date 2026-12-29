@@ -1,5 +1,6 @@
 import { route, signalCommand, signalReply, type IceProvider } from "../transport/signal";
 import type { PoolCommand } from "../transport/pool-signal";
+import type { PeerOwner } from "../transport/peer-owner";
 import { z } from "zod";
 
 import {
@@ -68,5 +69,5 @@ export type RtcEndpoint = {
   transferWindow?: typeof maxWindow;
   command: (op: RtcCommand) => Promise<RtcResponse>;
   ice: IceProvider;
-  pool?: (owner: string, command: PoolCommand) => Promise<RtcResponse>;
+  pool?: (owner: PeerOwner, command: PoolCommand) => Promise<RtcResponse>;
 };

@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, writeFileSync, rmSync, mkdirSync, existsSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it, expect, vi, afterEach } from "vitest";
-import { AdaptivePath, LinkLost, type Route } from "agent-team-wire/transport/route";
+import { AdaptivePath, LinkLost, PeerFailure, type Route } from "agent-team-wire/transport/route";
 import * as rtc from "../../src/transport/rtc";
 import { Peer } from "agent-team-wire/transport/peer";
 import { localEndpoint } from "../../../scripts/device-runtime";
@@ -259,6 +259,33 @@ it("performs same-device delivery without a connection or credentials", async ()
   }
 });
 
+it("rebinds only a lost channel on the same live device pair", async () => {
+  const { root, dest, data, a, b, cleanup } = pair();
+  const ice = iceProvider({ AGENT_TEAM_STUN: "" });
+  const from = localEndpoint(root, root, a.signal, ice, "one", "a".repeat(64), true);
+  const to = localEndpoint(root, dest, b.signal, ice, "two", "b".repeat(64), true);
+  const pushes: { link: string; channel: string }[] = [];
+  const pool = from.peer!.pool!;
+  from.peer!.pool = async (owner, q) => {
+    if (q.op === "push") {
+      pushes.push(q);
+      if (pushes.length === 1) return pool(owner, { ...q, channel: crypto.randomUUID() });
+    }
+    return pool(owner, q);
+  };
+  try {
+    const receipt = await copyFile(from, to, "source.bin", () => {});
+    expect(readFileSync(join(dest, receipt.path)).equals(data)).toBe(true);
+    expect(pushes.length).toBeGreaterThan(1);
+    expect(pushes[0].link).toBe(pushes[1].link);
+    expect(pushes[0].channel).not.toBe(pushes[1].channel);
+  } finally {
+    a.abort();
+    b.abort();
+    cleanup();
+  }
+}, 20000);
+
 it("pipelines four real RTC blocks and resumes a lost window over the same authorized handles", async () => {
   const { root, dest, a, b, cleanup } = pair();
   const window = 4 * TRANSFER_CHUNK;
@@ -274,7 +301,8 @@ it("pipelines four real RTC blocks and resumes a lost window over the same autho
     const result = await pool(owner, q);
     if (q.op === "push") {
       pushes.push([q.offset, q.count ?? 1]);
-      if (q.offset === window && result.op === "sent") throw Error("WebRTC unavailable");
+      if (q.offset === window && result.op === "sent")
+        throw new PeerFailure("relay_unavailable", "Simulated route outage");
     }
     return result;
   };

@@ -3,7 +3,7 @@ import type { FileTarget } from "agent-team-wire/protocol/shares";
 import { connectClient } from "agent-team-wire/transport/client";
 import type { RtcFactory } from "agent-team-wire/transport/peer";
 import {
-  LinkLost,
+  readPeerFailure,
   type IceServer,
   type Route,
   type StatusCallback,
@@ -58,10 +58,8 @@ export function legacyPeerTransfer(
       servers?: IceServer[];
       error?: string;
     };
-    if (!response.ok || reply.op !== q.op) {
-      if (response.status === 502 && reply.error === "WebRTC connection lost") throw new LinkLost();
-      throw Error(reply.error ?? "Peer negotiation failed");
-    }
+    if (!response.ok) throw readPeerFailure(response.status, reply);
+    if (reply.op !== q.op) throw Error("Invalid peer reply");
     if (reply.op === "accept") return { op: "accept" };
     if (!reply.sdp || !reply.servers) throw Error("Invalid peer offer");
     return { op: "offer", sdp: reply.sdp, servers: reply.servers };

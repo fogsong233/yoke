@@ -1,4 +1,5 @@
 import type { SurfacePeerBinding } from "agent-team-wire/protocol/surface";
+import { sameOwner } from "agent-team-wire/transport/peer-owner";
 import type { DeviceLink } from "agent-team-wire/transport/device-pool";
 import type { BlockChannel } from "agent-team-wire/transport/peer";
 
@@ -29,7 +30,11 @@ export class SurfaceMedia {
   }
 
   matches(binding?: SurfacePeerBinding) {
-    return binding?.owner === this.binding.owner && binding.link === this.binding.link;
+    return (
+      !!binding &&
+      sameOwner(binding.owner, this.binding.owner) &&
+      binding.link === this.binding.link
+    );
   }
 
   push(packet: Uint8Array, frame: boolean) {

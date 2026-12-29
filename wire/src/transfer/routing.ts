@@ -1,20 +1,6 @@
 import { RELAY } from "../kernel/bindings";
 import { kernel } from "../kernel/runtime";
-import { LinkLost } from "../transport/route";
-
-// Older centers send text errors, newer links report LinkLost. A permission,
-// validation or disk error is terminal even if another route exists.
-const linkFailures = new Set([
-  "WebRTC connection lost",
-  "WebRTC channel lost",
-  "WebRTC unavailable",
-  "Direct connection failed. TURN is not configured.",
-  "TURN credentials unavailable",
-  "Too many peer connections",
-  "Peer link lost",
-  "Peer negotiation failed",
-  "Peer signaling unavailable",
-]);
+import { PeerFailure } from "../transport/route";
 
 export function startRoute(
   size: number,
@@ -37,6 +23,10 @@ export function startRoute(
 // Pooled connections and AdaptivePath already try both direct and TURN.
 export function recoverRoute(error: unknown, resume: boolean, peerOnly = false) {
   const retryable =
-    error instanceof LinkLost || (error instanceof Error && linkFailures.has(error.message));
+    error instanceof PeerFailure &&
+    (error.code === "link_lost" ||
+      error.code === "channel_lost" ||
+      error.code === "capacity" ||
+      error.code === "relay_unavailable");
   return kernel().recoverRoute(RELAY, Number(retryable), Number(resume), 1, Number(peerOnly));
 }

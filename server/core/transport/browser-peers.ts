@@ -1,3 +1,4 @@
+import { PeerFailure } from "agent-team-wire/transport/route";
 import {
   browserPrincipal,
   scoped,
@@ -6,6 +7,7 @@ import {
   type BrowserSession,
 } from "./browser-access";
 import type { ShareDevice } from "../transfer/files";
+import { sameOwner, type BrowserOwner } from "agent-team-wire/transport/peer-owner";
 import type { RtcEndpoint, TransferEndpoint } from "agent-team-wire/protocol/transfer";
 import {
   peerRequest,
@@ -17,6 +19,7 @@ import { directIdle, peerTimer, relayIdle } from "agent-team-wire/transport/pool
 import { validMediaSdp, validSdp } from "agent-team-wire/transport/peer-reply";
 import { LinkLost } from "agent-team-wire/transport/route";
 import type { Route } from "agent-team-wire/transport/route";
+import { peerLoss } from "agent-team-wire/transport/signal";
 import { transferError, transferTarget, shareTarget } from "../transfer/http";
 import {
   sameTarget,
@@ -49,7 +52,7 @@ type FileGrant = {
 };
 type Connection = {
   id: string;
-  owner: string;
+  owner: BrowserOwner;
   hostId: string;
   device: RtcEndpoint["device"];
   pool: SurfacePeerEndpoint["pool"];
@@ -64,8 +67,17 @@ type Connection = {
 };
 export type SurfacePeerEndpoint = Pick<RtcEndpoint, "device" | "ice"> & {
   media?: true;
-  pool: (owner: string, command: PoolLinkCommand) => ReturnType<NonNullable<RtcEndpoint["pool"]>>;
+  pool: (
+    owner: BrowserOwner,
+    command: PoolLinkCommand,
+  ) => ReturnType<NonNullable<RtcEndpoint["pool"]>>;
 };
+
+function ownerOf(access: BrowserAccess, host: string): BrowserOwner {
+  const id = browserPrincipal(access, host);
+  if (!id) throw new LinkLost();
+  return { kind: "browser", id };
+}
 
 const fileIdle = 120_000;
 // Legacy RTC sends no keepalives to the center. The device expires idle files per block.
@@ -111,9 +123,9 @@ export class BrowserPeers {
 
   private resolve(target: FileTarget, access: BrowserAccess): TransferPlace | undefined {
     if (typeof target === "string") return this.workspace(target, access);
-    if (!access.page) throw Error("Transfer access revoked");
+    if (!access.page) throw new PeerFailure("denied", "Transfer access revoked");
     const device = this.shared?.(target);
-    if (!device) throw Error("Transfer access revoked");
+    if (!device) throw new PeerFailure("denied", "Transfer access revoked");
     const { share, version, revision } = target;
     const endpoint = device.endpoint(
       { share, version, ...(revision && { revision }) },
@@ -139,12 +151,13 @@ export class BrowserPeers {
     if (!input.success) return { status: 400, body: { error: "Invalid relative path." } };
     try {
       const device = this.shared?.(target);
-      if (!device || !session.allowed()) throw Error("Transfer access revoked");
+      if (!device || !session.allowed()) throw new PeerFailure("denied", "Transfer access revoked");
       const body = await device.read(input.data);
-      if (!session.allowed() || !this.shared?.(target)) throw Error("Transfer access revoked");
+      if (!session.allowed() || !this.shared?.(target))
+        throw new PeerFailure("denied", "Transfer access revoked");
       if (raw) {
         if (!body || typeof body !== "object" || !("raw" in body) || typeof body.raw !== "string")
-          throw Error("Transfer access revoked");
+          throw new PeerFailure("denied", "Transfer access revoked");
         if (Buffer.byteLength(body.raw, "base64") >= RAW_LIMIT) throw Error(RAW_TOO_LARGE);
         return { status: 200, bytes: Buffer.from(body.raw, "base64"), name: input.data.path };
       }
@@ -174,7 +187,7 @@ export class BrowserPeers {
     };
     const call: TransferEndpoint = async (q) => {
       if (typeof ws !== "string" && q.op !== "open" && q.op !== "read" && q.op !== "cancel")
-        throw Error("Transfer access revoked");
+        throw new PeerFailure("denied", "Transfer access revoked");
       if (q.op === "cancel") {
         assertBrowserAccess(access);
         const existing = this.files.get(q.id);
@@ -187,7 +200,7 @@ export class BrowserPeers {
         const absolute = downloadPath(place.cwd, q.path);
         if (absolute) {
           if (!access.page || place.archivedAt || !place.downloadAt)
-            throw Error("Transfer access revoked");
+            throw new PeerFailure("denied", "Transfer access revoked");
           // Only this read handle uses the volume root. Authorization stays with the original workspace.
           target = { ...place, endpoint: place.downloadAt(absolute.root) };
           q = { op: "open", path: absolute.relative };
@@ -199,7 +212,7 @@ export class BrowserPeers {
           const granted = { id: reply.id, ws, place: target, access, until: Date.now() + fileIdle };
           if (!this.valid(granted)) {
             await this.cancel(granted);
-            throw Error("Transfer access revoked");
+            throw new PeerFailure("denied", "Transfer access revoked");
           }
           this.files.set(reply.id, granted);
           this.schedule();
@@ -331,7 +344,7 @@ export class BrowserPeers {
     const reply = await link.pool(link.owner, q);
     assertBrowserAccess(link.access);
     if (this.connections.get(link.id) !== link) throw new LinkLost();
-    if (reply.op === "lost") throw new LinkLost();
+    if (reply.op === "lost") throw peerLoss(reply);
     return reply;
   }
 
@@ -367,12 +380,12 @@ export class BrowserPeers {
   ) {
     assertBrowserAccess(access);
     const link = this.connections.get(ref.link);
-    const owner = "browser:" + browserPrincipal(access, target.hostId);
+    const owner = ownerOf(access, target.hostId);
     const peer = this.surface?.(target.hostId);
     if (
       !peer ||
       !link ||
-      link.owner !== owner ||
+      !sameOwner(link.owner, owner) ||
       link.hostId !== target.hostId ||
       link.device !== peer.device ||
       link.phase !== "ready" ||
@@ -401,10 +414,10 @@ export class BrowserPeers {
     assertBrowserAccess(access);
     if (q.op === "bind" || q.op === "keep") throw Error("Invalid surface peer request");
     const peer = this.surface?.(host);
-    const owner = "browser:" + browserPrincipal(access, host);
+    const owner = ownerOf(access, host);
     if (q.op === "close") {
       const link = this.connections.get(q.link);
-      if (link?.owner === owner && link.hostId === host) await this.drop(link);
+      if (link && sameOwner(link.owner, owner) && link.hostId === host) await this.drop(link);
       return { op: "ok" };
     }
     if (!peer) {
@@ -424,7 +437,7 @@ export class BrowserPeers {
     const link = this.connections.get(id);
     if (
       !link ||
-      link.owner !== "browser:" + browserPrincipal(access, host) ||
+      !sameOwner(link.owner, ownerOf(access, host)) ||
       link.hostId !== host ||
       link.device !== device
     )
@@ -440,13 +453,13 @@ export class BrowserPeers {
     valid: () => boolean,
   ): Promise<PeerReply> {
     if (q.op === "offer") {
-      const owner = "browser:" + browserPrincipal(access, host);
+      const owner = ownerOf(access, host);
       if (this.connections.has(q.link)) throw Error("Peer connection already exists");
       if (
         this.connections.size >= 128 ||
-        [...this.connections.values()].filter((v) => v.owner === owner).length >= 12
+        [...this.connections.values()].filter((v) => sameOwner(v.owner, owner)).length >= 12
       )
-        throw Error("Too many peer connections");
+        throw new PeerFailure("capacity", "Too many peer connections");
       const link: Connection = {
         id: q.link,
         owner,
@@ -466,7 +479,7 @@ export class BrowserPeers {
       this.idle(link);
       try {
         const servers = await peer.ice(q.route);
-        if (!valid()) throw Error("Peer access revoked");
+        if (!valid()) throw new PeerFailure("denied", "Peer access revoked");
         const command: PoolLinkCommand = {
           op: "offer",
           link: q.link,
@@ -491,7 +504,8 @@ export class BrowserPeers {
     if (!(link.media ? validMediaSdp(q.sdp) : validSdp(q.sdp))) throw new LinkLost();
     link.phase = "connecting";
     try {
-      if ((await this.command(link, q)).op !== "ok" || !valid()) throw new LinkLost();
+      if ((await this.command(link, q)).op !== "ok") throw new LinkLost();
+      if (!valid()) throw new PeerFailure("denied", "Peer access revoked");
       link.phase = "ready";
       this.idle(link);
       return { op: "ok" };
@@ -527,20 +541,22 @@ export class BrowserPeers {
       await this.drop(link);
       return { op: "ok" };
     }
-    if (place.archivedAt) throw Error("Transfer access revoked");
+    if (place.archivedAt) throw new PeerFailure("denied", "Transfer access revoked");
     if (link.phase !== "ready") throw new LinkLost();
     const file = q.op === "bind" ? this.files.get(q.transfer) : link.channels.get(q.channel);
     if (!file || !this.matches(file, ws, place, access) || !this.valid(file))
       throw Error("Unknown or expired transfer");
     const current = file.place.endpoint.peer?.pool;
     if (!current) throw new LinkLost();
-    if ((await current(link.owner, { ...q, transfer: file.id })).op !== "ok") throw new LinkLost();
+    const result = await current(link.owner, { ...q, transfer: file.id });
+    if (result.op === "lost") throw peerLoss(result);
+    if (result.op !== "ok") throw new LinkLost();
     if (
       this.files.get(file.id) !== file ||
       !this.valid(file) ||
       this.connections.get(link.id) !== link
     )
-      throw Error("Transfer access revoked");
+      throw new PeerFailure("denied", "Transfer access revoked");
     if (q.op === "bind") {
       if (file.bound) {
         file.bound.link.channels.delete(file.bound.channel);

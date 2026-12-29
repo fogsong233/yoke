@@ -10,6 +10,7 @@ import {
   type SurfaceRegistration,
 } from "agent-team-wire/protocol/surface";
 import type { PoolLinkCommand } from "agent-team-wire/transport/pool-signal";
+import type { BrowserOwner } from "agent-team-wire/transport/peer-owner";
 import { decodePeerPacket, encodePeerPacket } from "agent-team-wire/transport/peer-packet";
 import { untilAborted } from "agent-team-wire/transport/pool";
 import { devicePeerPool } from "../transport/device-pool";
@@ -34,6 +35,7 @@ export class LiveSurface {
   private lease?: { leaseId: string; expiresAt: number };
   private geometryEpoch = 0;
   private closing: Promise<void> = Promise.resolve();
+  private driverClosed: Promise<void> = this.closing;
   private configuredPeers = false;
   private registration: SurfaceRegistration;
 
@@ -195,7 +197,7 @@ export class LiveSurface {
     this.publish({ type: "surface_register", surface: this.registration, geometryEpoch });
   }
 
-  signal(owner: string, command: PoolLinkCommand) {
+  signal(owner: BrowserOwner, command: PoolLinkCommand) {
     return this.pool.negotiate(owner, command);
   }
 
@@ -268,6 +270,11 @@ export class LiveSurface {
     this.announce();
   }
 
+  revoke() {
+    this.disable();
+    return this.driverClosed;
+  }
+
   private push(header: object, bytes?: Uint8Array) {
     if (!this.media.size) return;
     const packet = encodePeerPacket(header, bytes);
@@ -330,7 +337,11 @@ export class LiveSurface {
 
   private closeDriver() {
     if (!this.driver) return;
-    this.closing = this.driver.then((driver) => driver.close()).catch(() => {});
+    this.driverClosed = this.driver.then(
+      (driver) => driver.close(),
+      () => {},
+    );
+    this.closing = this.driverClosed.catch(() => {});
     this.driver = undefined;
     this.desktopLifetime?.abort();
     this.desktopLifetime = undefined;

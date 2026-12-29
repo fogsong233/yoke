@@ -13,8 +13,7 @@ const surfaceId = z
   .min(1)
   .max(256)
   .regex(/^[^\s]+$/u);
-export const principalId = z.string().regex(/^[0-9a-f]{64}$/);
-export const peerOwner = z.string().regex(/^(browser|device):[0-9a-f]{64}$/);
+export { peerOwner, principalId } from "./peer-owner";
 
 export const peerRequest = z.discriminatedUnion("op", [
   z.strictObject({

@@ -1,3 +1,4 @@
+import { PeerFailure } from "./route";
 import { LinkLost, type ConnectionStatus, type Route, type StatusCallback } from "./route";
 import { unrefTimer } from "../timer";
 type Dial<P> = (route: Route, signal: AbortSignal, checking: () => void) => Promise<P>;
@@ -103,8 +104,7 @@ class Entry<P extends PooledPath> {
         // The direct handshake may have held the last connection slot during the race.
         selected = fallback
           ? await fallback.catch((error: unknown) => {
-              if (!(error instanceof Error) || error.message !== "Too many peer connections")
-                throw error;
+              if (!(error instanceof PeerFailure) || error.code !== "capacity") throw error;
               return attempt("relay", () => {});
             })
           : await relay();

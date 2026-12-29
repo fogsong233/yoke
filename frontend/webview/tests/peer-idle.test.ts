@@ -135,7 +135,10 @@ it.each(["connection", "channel"])("replaces only the lost %s on a rejected bind
       binds.push(request.link);
       if (binds.length === 1 || (lost === "connection" && request.link === binds[0]))
         return Promise.resolve(
-          Response.json({ error: "WebRTC " + lost + " lost" }, { status: 502 }),
+          Response.json(
+            { code: lost === "connection" ? "link_lost" : "channel_lost", error: "Unavailable" },
+            { status: 502 },
+          ),
         );
     }
     return Promise.resolve(Response.json({ op: "ok" }));

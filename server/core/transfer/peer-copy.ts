@@ -1,7 +1,8 @@
 import { connectPeers } from "agent-team-wire/transport/center";
 import { acquireDevicePair } from "agent-team-wire/transport/pooled-center";
 import { peerId } from "agent-team-wire/transport/pooled-client";
-import { LinkLost } from "agent-team-wire/transport/route";
+import { LinkLost, PeerFailure } from "agent-team-wire/transport/route";
+import { peerLoss } from "agent-team-wire/transport/signal";
 import type { RtcEndpoint, RtcResponse } from "agent-team-wire/protocol/transfer";
 import { blockCount, readEnd, windowEnd } from "agent-team-wire/transfer/core";
 
@@ -40,7 +41,8 @@ export async function peerCopy(
             answer!(owner, { op: "bind", link, channel, transfer: writer }),
             offer!(owner, { op: "bind", link, channel, transfer: reader, sender: true }),
           ]);
-          if (opened.some((result) => result.op === "lost")) throw new LinkLost();
+          const losses = opened.filter((result) => result.op === "lost");
+          if (losses.length) throw peerLoss(losses.find((loss) => !loss.scope) ?? losses[0]);
           if (opened.some((result) => result.op !== "ok")) throw Error("Invalid channel binding");
           binding = { link, channel };
           check();
@@ -53,11 +55,11 @@ export async function peerCopy(
           offset,
           ...(count > 1 && { count }),
         });
-        if (receipt.op === "lost") throw new LinkLost();
+        if (receipt.op === "lost") throw peerLoss(receipt);
         return receipt;
       } catch (error) {
         if (error instanceof LinkLost) path.close();
-        else if (!(error instanceof Error) || error.message !== "WebRTC channel lost") throw error;
+        else if (!(error instanceof PeerFailure) || error.code !== "channel_lost") throw error;
         binding = undefined;
         if (attempt >= 1) throw error;
       }
@@ -75,7 +77,7 @@ export async function peerCopy(
           : await single!.run(count, async ({ route }) => {
               check();
               const response = await source.command({ op: "push", id: reader, offset, route });
-              if (response.op === "lost") throw new LinkLost();
+              if (response.op === "lost") throw peerLoss(response);
               return response;
             });
       if (result.op !== "sent") throw Error("Invalid peer receipt");

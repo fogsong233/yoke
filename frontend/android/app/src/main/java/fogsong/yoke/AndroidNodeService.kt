@@ -53,6 +53,7 @@ import fogsong.yoke.runtime.installPython
 import fogsong.yoke.runtime.stream
 import fogsong.yoke.surface.AndroidPeerPool
 import fogsong.yoke.surface.PeerConnectionFactoryAdapter
+import fogsong.yoke.surface.PeerOwner
 import fogsong.yoke.surface.RemoteSurface
 import fogsong.yoke.surface.SCREEN_ID
 import fogsong.yoke.surface.ScreenAction
@@ -892,7 +893,7 @@ internal class AndroidNodeService(
             "surface_watch", "surface_unwatch", "surface_lease_grant", "surface_lease_revoke",
             "surface_human_input", "surface_snapshot", "surface_agent" -> remote.handle(call, request, reply)
             "surface_peer_pool" -> {
-                val owner = request.requiredString("owner", 128)
+                val owner = PeerOwner.browser(request)
                 val command = requireNotNull(request.optJSONObject("command")) { "Invalid peer pool command" }
                 peerPool.handleCommand(owner, command).whenComplete { result, error ->
                     main.post {

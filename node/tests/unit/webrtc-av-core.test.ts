@@ -292,14 +292,17 @@ describe("BrowserPeers backward compatibility and media forwarding", () => {
     expect(host.getInfo().peerMedia).toBe(true);
     const endpoint = host.surfacePeer();
     expect(endpoint?.media).toBe(true);
-    const reply = await endpoint!.pool("browser:" + "a".repeat(64), {
-      op: "offer",
-      link: randomUUID(),
-      route: "direct",
-      servers: [],
-      media: "av",
-      surfaceId: "android:screen",
-    });
+    const reply = await endpoint!.pool(
+      { kind: "browser", id: "a".repeat(64) },
+      {
+        op: "offer",
+        link: randomUUID(),
+        route: "direct",
+        servers: [],
+        media: "av",
+        surfaceId: "android:screen",
+      },
+    );
     expect(reply).toEqual({ op: "description", sdp: avSdp });
     expect(send).toHaveBeenCalledOnce();
   });
@@ -449,14 +452,17 @@ describe("DataChannel notify framing, DevicePool hook, and peer input guard", ()
       },
     });
     const id = randomUUID();
-    const res = await pool.negotiate("browser:" + "b".repeat(64), {
-      op: "offer",
-      link: id,
-      route: "direct",
-      servers: [],
-      media: "av",
-      surfaceId: "browser:default",
-    });
+    const res = await pool.negotiate(
+      { kind: "browser", id: "b".repeat(64) },
+      {
+        op: "offer",
+        link: id,
+        route: "direct",
+        servers: [],
+        media: "av",
+        surfaceId: "browser:default",
+      },
+    );
     expect(res).toEqual({ op: "description", sdp: avSdp });
     expect(events).toEqual(["media:av:browser:default", "createOffer"]);
     controller.abort();

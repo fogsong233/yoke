@@ -1,9 +1,11 @@
+import { PeerFailure } from "./route";
 import { MultiplexPeer, type Respond } from "./multiplex";
 import type { Block, BlockChannel, RtcFactory } from "./peer";
 import { directIdle, peerTimer, relayIdle } from "./pool";
 import { LinkLost, type IceServer, type Route } from "./route";
 import { validMediaSdp, validSdp } from "./peer-reply";
 import type { PoolLinkCommand } from "./pool-signal";
+import { sameOwner, type PeerOwner } from "./peer-owner";
 import type { RtcResponse } from "../protocol/transfer";
 
 export const leaseTime = 20_000;
@@ -100,7 +102,7 @@ export class DeviceLink {
     factory: RtcFactory,
     route: Route,
     readonly servers: IceServer[],
-    readonly owner: string,
+    readonly owner: PeerOwner,
     ended: () => void,
   ) {
     this.peer = new MultiplexPeer(factory, route, servers, () => {
@@ -167,7 +169,7 @@ export class DeviceLink {
 export type MediaOfferRequest = { media: "av" | "video"; surfaceId?: string };
 
 export class DevicePool {
-  private readonly links = new Map<string, { owner: string } | DeviceLink>();
+  private readonly links = new Map<string, { owner: PeerOwner } | DeviceLink>();
 
   constructor(
     private readonly factory: () => Promise<RtcFactory>,
@@ -179,7 +181,7 @@ export class DevicePool {
     signal.addEventListener("abort", () => this.close(), { once: true });
   }
 
-  async negotiate(owner: string, q: PoolLinkCommand): Promise<RtcResponse> {
+  async negotiate(owner: PeerOwner, q: PoolLinkCommand): Promise<RtcResponse> {
     if (q.op === "drop") {
       this.drop(q.link, owner);
       return { op: "ok" };
@@ -196,7 +198,7 @@ export class DevicePool {
     try {
       if (q.op === "offer" && q.media) {
         link.media = q.media;
-        if (owner.startsWith("browser:")) link.videoSurface = q.surfaceId;
+        if (owner.kind === "browser") link.videoSurface = q.surfaceId;
         await this.options?.onMediaOffer?.(link, { media: q.media, surfaceId: q.surfaceId });
       }
       const sdp = await link.peer.describe(q.op === "answer" ? q.sdp : undefined);
@@ -212,14 +214,14 @@ export class DevicePool {
     }
   }
 
-  async create(id: string, owner: string, route: Route, servers: IceServer[]) {
+  async create(id: string, owner: PeerOwner, route: Route, servers: IceServer[]) {
     this.signal.throwIfAborted();
     if (this.links.has(id)) throw Error("Peer connection already exists");
     if (
       this.links.size >= 128 ||
-      [...this.links.values()].filter((v) => v.owner === owner).length >= 12
+      [...this.links.values()].filter((v) => sameOwner(v.owner, owner)).length >= 12
     )
-      throw Error("Too many peer connections");
+      throw new PeerFailure("capacity", "Too many peer connections");
     const opening = { owner };
     this.links.set(id, opening);
     try {
@@ -236,16 +238,16 @@ export class DevicePool {
     }
   }
 
-  link(id: string, owner: string) {
+  link(id: string, owner: PeerOwner) {
     const link = this.links.get(id);
-    if (!(link instanceof DeviceLink) || link.owner !== owner || !link.peer.available)
+    if (!(link instanceof DeviceLink) || !sameOwner(link.owner, owner) || !link.peer.available)
       throw new LinkLost();
     return link;
   }
 
-  drop(id: string, owner: string) {
+  drop(id: string, owner: PeerOwner) {
     const link = this.links.get(id);
-    if (link?.owner !== owner) return;
+    if (!link || !sameOwner(link.owner, owner)) return;
     if (link instanceof DeviceLink) link.close();
     else this.links.delete(id);
   }

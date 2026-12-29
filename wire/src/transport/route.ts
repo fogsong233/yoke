@@ -12,9 +12,42 @@ export interface Path {
   close(): void;
 }
 
-export class LinkLost extends Error {
+export type PeerFailureCode =
+  "denied" | "offline" | "capacity" | "relay_unavailable" | "link_lost" | "channel_lost";
+export class PeerFailure extends Error {
+  constructor(
+    readonly code: PeerFailureCode,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+export class LinkLost extends PeerFailure {
   constructor() {
-    super("WebRTC connection lost");
+    super("link_lost", "WebRTC connection lost");
+  }
+}
+
+// HTTP is an adapter boundary. Display text may be localized or untrusted.
+// Authorization status always wins over a conflicting, retryable payload.
+export function readPeerFailure(status: number, body: unknown): Error {
+  const data = body && typeof body === "object" ? body : {};
+  const message =
+    "error" in data && typeof data.error === "string" ? data.error : "Peer negotiation failed";
+  const code = "code" in data ? data.code : undefined;
+  if (status === 401 || status === 403 || code === "denied")
+    return new PeerFailure("denied", message);
+  switch (code) {
+    case "link_lost":
+      return new LinkLost();
+    case "channel_lost":
+    case "offline":
+    case "capacity":
+    case "relay_unavailable":
+      return new PeerFailure(code, message);
+    default:
+      return Error(message);
   }
 }
 

@@ -2,6 +2,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import type { LiveBrowserConfig } from "agent-team-wire/config";
 import type { PoolLinkCommand } from "agent-team-wire/transport/pool-signal";
+import type { BrowserOwner } from "agent-team-wire/transport/peer-owner";
 import { devicePeerPool } from "../transport/device-pool";
 import { DesktopDriver } from "../desktop/driver";
 import { LiveSurface } from "./live";
@@ -16,6 +17,12 @@ export class DeviceSurfaces {
   private readonly pool;
   get media() {
     return this.entries.has("desktop:primary");
+  }
+
+  async revokeDesktop() {
+    const surface = this.entries.get("desktop:primary");
+    this.entries.delete("desktop:primary");
+    await surface?.revoke();
   }
 
   constructor(
@@ -67,7 +74,7 @@ export class DeviceSurfaces {
       add("desktop:primary", "Desktop", baseDir, config);
   }
 
-  signal(owner: string, command: PoolLinkCommand) {
+  signal(owner: BrowserOwner, command: PoolLinkCommand) {
     return this.pool.negotiate(owner, command);
   }
   announce() {

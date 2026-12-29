@@ -209,7 +209,20 @@ class PeerProtocolTest {
         }
     }
 
-    private fun browserOwner(ch: Char = 'a'): String = "browser:" + ch.toString().repeat(64)
+    private fun browserOwner(ch: Char = 'a') = PeerOwner(PeerOwner.Kind.BROWSER, ch.toString().repeat(64))
+
+    @Test fun peerOwnerRequiresExplicitKindAndId() {
+        val owner = browserOwner()
+        assertEquals(owner, PeerOwner.browser(json("owner" to owner.wire())))
+        for (raw in listOf(
+            owner.id,
+            json("kind" to "other", "id" to owner.id),
+            json("kind" to "browser", "id" to "abc"),
+            json("kind" to "browser", "id" to owner.id, "extra" to 1),
+        )) {
+            assertThrows(IllegalArgumentException::class.java) { PeerOwner.parse(json("owner" to raw)) }
+        }
+    }
 
     @Test fun peerPacketCodecMatchesServerByteFormat() {
         val header = json("type" to "surface_overlay", "label" to "点击😀")
@@ -618,7 +631,7 @@ class PeerProtocolTest {
         }
         assertThrows(IllegalArgumentException::class.java) {
             PeerBinding.parseList(JSONArray().put(json(
-                "owner" to "device:" + "a".repeat(64),
+                "owner" to PeerOwner(PeerOwner.Kind.DEVICE, "a".repeat(64)).wire(),
                 "link" to validUuid, "channel" to validUuid,
             )))
         }
@@ -628,7 +641,7 @@ class PeerProtocolTest {
         val scheduler = ManualScheduler()
         val factory = FakePeerFactory()
         val pool = AndroidPeerPool(factory, scheduler)
-        val owner = "device:" + "d".repeat(64)
+        val owner = PeerOwner(PeerOwner.Kind.DEVICE, "d".repeat(64))
         val linkId = UUID.randomUUID().toString()
         val channelId = UUID.randomUUID().toString()
 

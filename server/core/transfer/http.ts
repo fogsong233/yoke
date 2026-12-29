@@ -6,7 +6,7 @@ import {
 } from "agent-team-wire/protocol/shares";
 import { negotiation } from "agent-team-wire/transport/signal";
 import { negotiate, RelayDenied } from "agent-team-wire/transport/center";
-import { LinkLost } from "agent-team-wire/transport/route";
+import { PeerFailure, type PeerFailureCode } from "agent-team-wire/transport/route";
 import { DeviceUnavailable } from "agent-team-wire/protocol/channel";
 import {
   TRANSFER_CHUNK,
@@ -17,8 +17,6 @@ import {
 export const transferBodyLimit = 4 * Math.ceil(TRANSFER_CHUNK / 3) + 8192;
 
 const errors = new Map<string, number>([
-  ["Direct connection failed. TURN is not configured.", 503],
-  ["TURN credentials unavailable", 503],
   ["File already exists", 409],
   ["Transfer busy", 409],
   ["Unexpected transfer offset", 409],
@@ -29,10 +27,8 @@ const errors = new Map<string, number>([
   ["Transfer checksum mismatch", 422],
   ["File exceeds transfer limit", 413],
   ["Too many transfers", 429],
-  ["Too many peer connections", 429],
   ["Channel already used", 409],
   ["Peer connection already exists", 409],
-  ["WebRTC channel lost", 502],
   ["Unknown workspace.", 404],
   ["Transfer access revoked", 403],
   ["Expected an unlinked regular file", 400],
@@ -73,10 +69,21 @@ export function transferTarget(url: URL): FileTarget | undefined {
 }
 
 export function transferError(e: unknown) {
-  if (e instanceof LinkLost || e instanceof RelayDenied)
-    return { status: e instanceof RelayDenied ? 403 : 502, body: { error: e.message } };
+  if (e instanceof PeerFailure) {
+    const status: Record<PeerFailureCode, number> = {
+      denied: 403,
+      offline: 503,
+      capacity: 429,
+      relay_unavailable: 503,
+      link_lost: 502,
+      channel_lost: 502,
+    };
+    return { status: status[e.code], body: { code: e.code, error: e.message } };
+  }
+  if (e instanceof RelayDenied) return { status: 403, body: { code: "denied", error: e.message } };
   if (e instanceof SyntaxError) return { status: 400, body: { error: "Invalid JSON." } };
-  if (e instanceof DeviceUnavailable) return { status: e.status, body: { error: e.message } };
+  if (e instanceof DeviceUnavailable)
+    return { status: e.status, body: { code: "offline", error: e.message } };
   if (e instanceof Error && errors.has(e.message))
     return { status: errors.get(e.message)!, body: { error: e.message } };
   return {

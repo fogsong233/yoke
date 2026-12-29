@@ -1,15 +1,16 @@
 import { DevicePairs, type PooledPath } from "./pool";
 import { peerId } from "./pooled-client";
 import type { PoolCommand } from "./pool-signal";
+import type { DeviceOwner } from "./peer-owner";
 import { LinkLost } from "./route";
-import { type IceProvider, signalReply } from "./signal";
+import { type IceProvider, peerLoss, signalReply } from "./signal";
 
 type Side = {
   device: object;
   ice: IceProvider;
-  pool: (owner: string, q: PoolCommand) => Promise<unknown>;
+  pool: (owner: DeviceOwner, q: PoolCommand) => Promise<unknown>;
 };
-type Path = PooledPath & { link: string; owner: string };
+type Path = PooledPath & { link: string; owner: DeviceOwner };
 const pairs = new DevicePairs<Path>();
 
 export function hasReadyDevicePair(source: object, target: object) {
@@ -19,12 +20,13 @@ export function hasReadyDevicePair(source: object, target: object) {
 export function acquireDevicePair(source: Side, target: Side) {
   return pairs.acquire(source.device, target.device, async (route, signal, checking) => {
     const link = peerId();
-    const owner = "device:" + (peerId() + peerId()).replaceAll("-", "");
+    const owner: DeviceOwner = { kind: "device", id: (peerId() + peerId()).replaceAll("-", "") };
     let available = true;
     async function send(peer: Side, q: PoolCommand) {
       signal.throwIfAborted();
       const result = signalReply.parse(await peer.pool(owner, q));
       signal.throwIfAborted();
+      if (result.op === "lost") throw peerLoss(result);
       return result;
     }
     function close() {

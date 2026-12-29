@@ -62,6 +62,27 @@ it("lets the device track legacy RTC activity while the center can still revoke 
   }
 });
 
+it("returns structured channel loss to the browser without inspecting error text", async () => {
+  const endpoint: TransferEndpoint = () => Promise.reject(Error("unexpected operation"));
+  endpoint.peer = {
+    device: {},
+    command: () => Promise.resolve({ op: "ok" } as const),
+    ice: () => Promise.resolve([]),
+    pool: () => Promise.resolve({ op: "lost", scope: "channel" } as const),
+  };
+  const peers = new BrowserPeers(() => ({ cwd: ".", hostId: "device", endpoint }));
+  try {
+    const request = Buffer.from(
+      JSON.stringify({ op: "offer", route: "direct", link: randomUUID() }),
+    );
+    const access = { page: randomUUID(), session: { id: "s", allowed: () => true } };
+    const result = await peers.handle(new URL("https://test/?ws=demo"), request, access);
+    expect(result).toMatchObject({ status: 502, body: { code: "channel_lost" } });
+  } finally {
+    peers.close();
+  }
+});
+
 it("drops obsolete link reservations on a device outage without disturbing other devices", async () => {
   const dropped: string[] = [];
   const endpoint: TransferEndpoint = () => Promise.reject(Error("unexpected operation"));

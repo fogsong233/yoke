@@ -43,8 +43,6 @@ internal const val PEER_MAX_ARRIVING = 64
 internal const val PEER_MAX_USED_CHANNELS = 16_384
 
 private val PEER_UUID_REGEX = Regex("^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$", RegexOption.IGNORE_CASE)
-private val PEER_OWNER_REGEX = Regex("^(browser|device):[0-9a-f]{64}$")
-private val PEER_BROWSER_OWNER_REGEX = Regex("^browser:[0-9a-f]{64}$")
 private val PEER_TAG_REGEX = Regex("^[a-f0-9]{64}$")
 private val PEER_SERVER_URL_REGEX = Regex("^(stun|turn|turns):")
 private val PEER_CANDIDATE_REGEX = Regex("^a=candidate:", RegexOption.MULTILINE)
@@ -163,8 +161,32 @@ internal data class PeerIceServer(
     }
 }
 
+internal data class PeerOwner(val kind: Kind, val id: String) {
+    enum class Kind(val wire: String) { BROWSER("browser"), DEVICE("device") }
+
+    init {
+        require(PEER_TAG_REGEX.matches(id)) { "Invalid peer id" }
+    }
+
+    fun wire() = json("kind" to kind.wire, "id" to id)
+
+    companion object {
+        fun parse(message: JSONObject): PeerOwner {
+            val raw = requireNotNull(message.optJSONObject("owner")) { "Missing peer owner" }
+            require(raw.length() == 2) { "Invalid peer owner" }
+            val kind = Kind.entries.firstOrNull { it.wire == raw.opt("kind") }
+                ?: throw IllegalArgumentException("Invalid peer kind")
+            return PeerOwner(kind, requireNotNull(raw.opt("id") as? String) { "Invalid peer id" })
+        }
+
+        fun browser(message: JSONObject): PeerOwner = parse(message).also {
+            require(it.kind == Kind.BROWSER) { "Invalid surface peer owner" }
+        }
+    }
+}
+
 internal data class PeerBinding(
-    val owner: String,
+    val owner: PeerOwner,
     val link: String,
     val channel: String,
 ) {
@@ -175,10 +197,9 @@ internal data class PeerBinding(
             return buildList {
                 for (i in 0 until array.length()) {
                     val obj = array.optJSONObject(i) ?: throw IllegalArgumentException("Invalid peer binding")
-                    val owner = obj.requiredString("owner", 128)
+                    val owner = PeerOwner.browser(obj)
                     val link = obj.requiredString("link", 64)
                     val channel = obj.requiredString("channel", 64)
-                    require(PEER_BROWSER_OWNER_REGEX.matches(owner)) { "Invalid peer binding owner" }
                     require(PEER_UUID_REGEX.matches(link) && PEER_UUID_REGEX.matches(channel)) {
                         "Invalid peer binding id"
                     }
@@ -674,10 +695,12 @@ internal class PeerBlockChannel(
     }
 }
 
+internal class ChannelAlreadyUsed : IllegalStateException("Channel already used")
+
 internal class PeerMultiplexLink(
     private val pc: PeerConnectionAdapter,
     val id: String,
-    val owner: String,
+    val owner: PeerOwner,
     val route: PeerRoute,
     val media: PeerMediaMode?,
     val surfaceId: String?,
@@ -955,7 +978,7 @@ internal class PeerMultiplexLink(
         val label = channelId.lowercase()
         check(available) { "Peer link lost" }
         require(PEER_UUID_REGEX.matches(label)) { "Invalid channel id" }
-        check(used.add(label)) { "Channel already used" }
+        if (!used.add(label)) throw ChannelAlreadyUsed()
         check(channels.size < PEER_MAX_CHANNELS && used.size <= PEER_MAX_USED_CHANNELS) {
             "Too many peer channels"
         }
@@ -980,7 +1003,7 @@ internal class PeerMultiplexLink(
         val label = channelId.lowercase()
         if (!available) return failedFuture(IllegalStateException("Peer link lost"))
         if (!PEER_UUID_REGEX.matches(label)) return failedFuture(IllegalArgumentException("Invalid channel id"))
-        if (!used.add(label)) return failedFuture(IllegalStateException("Channel already used"))
+        if (!used.add(label)) return failedFuture(ChannelAlreadyUsed())
         if (channels.size >= PEER_MAX_CHANNELS || used.size >= PEER_MAX_USED_CHANNELS) {
             return failedFuture(IllegalStateException("Too many peer channels"))
         }
@@ -1087,10 +1110,7 @@ internal class AndroidPeerPool(
     private val links = ConcurrentHashMap<String, PeerMultiplexLink>()
     private val activeBindings = ConcurrentHashMap<PeerBinding, Boolean>()
 
-    fun handleCommand(owner: String, rawCommand: JSONObject): CompletableFuture<JSONObject> {
-        if (!PEER_OWNER_REGEX.matches(owner)) {
-            return failedFuture(IllegalArgumentException("Invalid peer owner"))
-        }
+    fun handleCommand(owner: PeerOwner, rawCommand: JSONObject): CompletableFuture<JSONObject> {
         val command = runCatching { PeerPoolCommand.parse(rawCommand) }.getOrElse {
             return failedFuture(it)
         }
@@ -1211,7 +1231,7 @@ internal class AndroidPeerPool(
 
     val peerScheduler: PeerScheduler get() = scheduler
 
-    fun getLink(owner: String, linkId: String): PeerMultiplexLink? {
+    fun getLink(owner: PeerOwner, linkId: String): PeerMultiplexLink? {
         val link = links[linkId.lowercase()] ?: return null
         return if (link.owner == owner && link.available) link else null
     }
@@ -1219,7 +1239,7 @@ internal class AndroidPeerPool(
     fun createSinglePeer(route: PeerRoute, servers: List<PeerIceServer>): PeerConnectionAdapter =
         factory.createConnection(route, servers, null, null, false)
 
-    fun drop(linkId: String, owner: String) {
+    fun drop(linkId: String, owner: PeerOwner) {
         val id = linkId.lowercase()
         val link = links[id] ?: return
         if (link.owner != owner) return
@@ -1264,7 +1284,7 @@ internal class AndroidPeerPool(
         onPeersChanged()
     }
 
-    fun isPeerBound(owner: String, linkId: String, channelId: String): Boolean {
+    fun isPeerBound(owner: PeerOwner, linkId: String, channelId: String): Boolean {
         val binding = PeerBinding(owner, linkId.lowercase(), channelId.lowercase())
         if (!activeBindings.containsKey(binding)) return false
         val link = links[binding.link] ?: return false

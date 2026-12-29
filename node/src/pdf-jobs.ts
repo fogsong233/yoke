@@ -108,7 +108,7 @@ export class PdfJobs {
     job.signal.throwIfAborted();
     if (body.op === "pool") {
       const owner = peerOwner.parse(body.owner);
-      if (!owner.startsWith("device:")) throw Error("Invalid PDF transfer owner");
+      if (owner.kind !== "device") throw Error("Invalid PDF transfer owner");
       return job.files.peer!.pool!(owner, poolCommand.parse(body.command));
     }
     const program = this.program;

@@ -1,3 +1,4 @@
+import { PeerFailure } from "./route";
 import * as kernel from "../kernel/bindings";
 import { PeerStream } from "../kernel/machines";
 import { LinkLost, type IceServer, type Path, type Route } from "./route";
@@ -68,7 +69,10 @@ export class RtcLink {
     reconnect = false,
   ) {
     if (route === "relay" && !servers.length)
-      throw new Error("Direct connection failed. TURN is not configured.");
+      throw new PeerFailure(
+        "relay_unavailable",
+        "Direct connection failed. TURN is not configured.",
+      );
     this.pc = factory({
       iceTransportPolicy: route === "relay" ? "relay" : "all",
       iceServers: servers,

@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { validMediaSdp, validSdp, validServers } from "./peer-reply";
-import type { IceServer, Route } from "./route";
+import { LinkLost, PeerFailure, type IceServer, type Route } from "./route";
 
 export const route = z.enum(["direct", "relay"]);
 const id = z.uuid();
@@ -22,10 +22,19 @@ export const signalCommand = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("drop"), id, route }),
 ]);
 export type SignalCommand = z.infer<typeof signalCommand>;
+export const lostReply = z.strictObject({
+  op: z.literal("lost"),
+  scope: z.literal("channel").optional(),
+});
+export function peerLoss(reply: z.infer<typeof lostReply>) {
+  return reply.scope === "channel"
+    ? new PeerFailure("channel_lost", "WebRTC channel lost")
+    : new LinkLost();
+}
 export const signalReply = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("description"), sdp }),
   z.strictObject({ op: z.literal("ok") }),
-  z.strictObject({ op: z.literal("lost") }),
+  lostReply,
   z.strictObject({
     op: z.literal("probe"),
     rtt: z.number().nonnegative(),

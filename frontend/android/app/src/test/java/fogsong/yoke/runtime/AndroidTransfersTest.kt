@@ -361,7 +361,7 @@ class AndroidTransfersTest {
         val ws = File(storage, "rebind").apply { mkdir() }
         File(ws, "source.txt").writeText("stable")
         val principal = "a".repeat(64)
-        val owner = "browser:$principal"
+        val owner = json("kind" to "browser", "id" to principal)
         val label = UUID.randomUUID().toString()
         val transfer = transfers.handleTransfer(json(
             "cwd" to ws.absolutePath, "principal" to principal,
@@ -391,7 +391,7 @@ class AndroidTransfersTest {
         val live = arrive(factory.connections.last())
         assertEquals("ok", current.get(5, TimeUnit.SECONDS).getString("op"))
         val late = arrive(factory.connections.first())
-        assertTrue(original.isCompletedExceptionally)
+        assertEquals("channel", original.get(5, TimeUnit.SECONDS).getString("scope"))
         assertTrue(late.closed)
         assertFalse(live.closed)
         assertEquals("ok", request("keep", replacement).get(5, TimeUnit.SECONDS).getString("op"))
@@ -405,7 +405,7 @@ class AndroidTransfersTest {
     @Test fun pooledPeerPoolTransfersReceiveAndSendAndBrowserDownloadOverBlockChannels() {
         val ws = File(storage, "p2p").apply { mkdir() }
         val principal = "a".repeat(64)
-        val deviceOwner = "device:" + "b".repeat(64)
+        val deviceOwner = json("kind" to "device", "id" to "b".repeat(64))
         val linkId = UUID.randomUUID().toString()
 
         // 1. Android as RECEIVER (Windows -> Android send_file via peer_pool).
@@ -438,6 +438,21 @@ class AndroidTransfersTest {
         val incomingDc = MemoryDataChannel(recvChannelId, PeerDataChannel.State.OPEN)
         pc.currentListener!!.onDataChannel(incomingDc)
         assertEquals("ok", bindFuture.get(5, TimeUnit.SECONDS).getString("op"))
+
+        fun keep(link: String) = transfers.handlePeerPool(
+            json(
+                "cwd" to ws.absolutePath,
+                "principal" to principal,
+                "owner" to deviceOwner,
+                "command" to json("op" to "keep", "link" to link, "channel" to UUID.randomUUID().toString(), "transfer" to writerId),
+            ),
+        ).get(5, TimeUnit.SECONDS)
+        val channelLost = keep(linkId)
+        assertEquals("lost", channelLost.getString("op"))
+        assertEquals("channel", channelLost.getString("scope"))
+        val linkLost = keep(UUID.randomUUID().toString())
+        assertEquals("lost", linkLost.getString("op"))
+        assertFalse(linkLost.has("scope"))
 
         // Deliver chunk from sender and await empty 8-byte receipt!
         val receiptLatch = CompletableFuture<ByteArray>()
@@ -510,7 +525,7 @@ class AndroidTransfersTest {
         assertArrayEquals(sendBytes, receivedChunks[1])
 
         // 3. Browser P2P download from Android (offset-0 empty request -> data + sha256 tag).
-        val browserOwner = "browser:$principal"
+        val browserOwner = json("kind" to "browser", "id" to principal)
         val browserLink = UUID.randomUUID().toString()
         val browserChannel = UUID.randomUUID().toString()
         transfers.handlePeerPool(
