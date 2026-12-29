@@ -1,9 +1,16 @@
+import { bindStorage } from "agent-team-wire/runtime-storage";
+import { pathOptions, resolveStorage } from "./config/storage";
+import { acquireInstance } from "./platform/instance";
 import type { IceOptions } from "agent-team-wire/transport/ice";
 import * as path from "path";
-import { loadConfig, type AppConfig } from "./config/config";
+import { isSetupPending, loadConfig, type AppConfig } from "./config/config";
 
 export let port = parseInt(process.env.AGENT_TEAM_PORT ?? "9800", 10);
-export const baseDir = process.env.AGENT_TEAM_BASE_DIR ?? process.cwd();
+export const {
+  dataDir: baseDir,
+  configDir,
+  configPath,
+} = resolveStorage(pathOptions(process.argv.slice(2)));
 export let webDir = process.env.AGENT_TEAM_WEB_DIR ?? path.join(__dirname, "webview");
 
 export function resolveServerPort(
@@ -64,9 +71,31 @@ export function run(
   };
   delete process.env.TURN_KEY_API_TOKEN;
   delete process.env.TURN_SECRET;
-  const config = loadConfig(baseDir);
+  const release = acquireInstance(baseDir);
+  let unbind: (() => void) | undefined;
+  const unlock = () => {
+    unbind?.();
+    release();
+  };
+  process.once("exit", unlock);
+  let config: AppConfig;
+  try {
+    const current = resolveStorage({ config: configPath });
+    if (current.raw !== undefined && isSetupPending(current.raw))
+      throw Error(
+        "Complete setup in Yoke Desktop or configure a center or node before starting Yoke",
+      );
+    if (path.relative(baseDir, current.dataDir))
+      throw Error("Storage location changed during startup. Please restart Yoke.");
+    unbind = bindStorage({ dataDir: baseDir, configPath });
+    config = loadConfig(baseDir);
+  } catch (error) {
+    process.removeListener("exit", unlock);
+    unlock();
+    throw error;
+  }
   port = resolveServerPort(config);
-  webDir = resolveServerWebDir(config, baseDir);
+  webDir = resolveServerWebDir(config, configDir);
   let runtime: Runtime | undefined;
   async function boot() {
     runtime = await start(config, config.serverEnabled ? resolveIceOptions(config, iceEnv) : {});

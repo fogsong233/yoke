@@ -1,3 +1,4 @@
+import { configurationFile } from "agent-team-wire/runtime-storage";
 import { nodeRtc } from "../transport/rtc";
 import { devicePeerPool } from "../transport/device-pool";
 import { checkName, privateName, sameFile } from "../scoped-folder";
@@ -143,7 +144,7 @@ async function start(
   let t: Transfer;
   try {
     const dest = path.join(folder, name);
-    const config = path.join(base, "config.toml");
+    const config = configurationFile(base, path.join);
     if (!path.relative(config, dest)) throw Error("Private device configuration");
     const existing = await fs.lstat(dest, { bigint: true }).catch((e: NodeJS.ErrnoException) => {
       if (e.code !== "ENOENT") throw e;

@@ -1,3 +1,4 @@
+import { configurationFile } from "agent-team-wire/runtime-storage";
 import { PanelClients } from "../core/panel-clients";
 import { TaskSearches } from "../core/search/tasks";
 import { NODE_ID_HEADER, NODE_KEEPALIVE_HEADER, NODE_PATH } from "agent-team-wire/kernel/bindings";
@@ -676,7 +677,7 @@ export class LocalCenter extends LocalWorkspaces {
   // and auth cookie secret need a restart). watchFile (polling) survives the
   // atomic rename-writes editors do, unlike fs.watch.
   private watchConfig(): void {
-    const configPath = path.join(this.baseDir, "config.toml");
+    const configPath = configurationFile(this.baseDir, path.join);
     fs.watchFile(configPath, { interval: 2000 }, () => {
       try {
         const next = loadConfig(this.baseDir);
@@ -785,7 +786,7 @@ systemctl --user restart agent-team-server
     }
     this.execution?.browser.close();
     this.execution?.models.close();
-    fs.unwatchFile(path.join(this.baseDir, "config.toml"));
+    fs.unwatchFile(configurationFile(this.baseDir, path.join));
     this.closeWorkspaces();
     this.libraries?.close();
     this.wss.close();

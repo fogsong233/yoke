@@ -67,6 +67,7 @@ const build = {
   // The search index runs in a worker thread of its own (history-service.ts).
   entryPoints: {
     [name]: entry,
+    ...(target === "node" && { storage: "scripts/runtime/location.ts" }),
     "history-worker": "server/local/workspace/history-worker.ts",
     ...(target !== "server" && { "plugin-readonly-worker": "node/src/plugins/readonly-worker.ts" }),
   },

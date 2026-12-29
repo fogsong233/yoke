@@ -2,6 +2,9 @@
 config.toml
 
 # Runtime data
+.yoke.lock
+.yoke.lock-journal
+.yoke-owner.json
 .wrangler/tmp/
 .agent-team/
 .cache/

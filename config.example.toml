@@ -2,6 +2,13 @@
 # Copy this file to config.toml and fill in your values:
 #   cp config.example.toml config.toml
 
+# Heavy data defaults to the configuration folder. Relative paths are
+# resolved from this file. Use "yoke data migrate <dir>" to move existing
+# data offline. The installer records install_dir for in-place upgrades.
+# [storage]
+# data_dir = 'D:\yoke-data'
+# install_dir = 'D:\apps\yoke'
+
 # Server settings (each key overrides its corresponding env var when set)
 [server]
 enabled = true

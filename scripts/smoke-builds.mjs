@@ -14,6 +14,7 @@ import {
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { WebSocket } from "ws";
+import TOML from "@iarna/toml";
 
 const root = mkdtempSync(join(tmpdir(), "agent-team-builds-"));
 const children = [];
@@ -34,6 +35,8 @@ function launch(entry, dir) {
     AGENT_TEAM_PORT: "0",
     AGENT_TEAM_HOST: "127.0.0.1",
   };
+  delete env.YOKE_CONFIG;
+  delete env.YOKE_DATA_DIR;
   delete env.AGENT_TEAM_WEB_DIR;
   delete env.NODE_PATH;
   const child = spawn(process.execPath, [entry], {
@@ -162,16 +165,17 @@ async function verify() {
   }
 
   mkdirSync(combined);
-  const config = readFileSync(join(center, "config.toml"), "utf8");
-  writeFileSync(
-    join(combined, "config.toml"),
-    config.replace("[node]\nenabled=false", "[node]\nenabled=true"),
-    {
-      mode: 0o600,
-    },
-  );
+  const config = TOML.parse(readFileSync(join(center, "config.toml"), "utf8"));
+  config.node.enabled = true;
+  config.storage = { data_dir: "../heavy data" };
+  writeFileSync(join(combined, "config.toml"), TOML.stringify(config), { mode: 0o600 });
   const local = await originOf(launch(resolve("dist/server.js"), combined));
   await verifyWebview(local, resolve("dist/webview"));
+  const data = join(root, "heavy data");
+  accessSync(join(data, ".agent-team", "cache", "history.db"));
+  accessSync(join(data, "uploads"));
+  assert.throws(() => accessSync(join(combined, ".agent-team")));
+  assert.throws(() => accessSync(join(data, "config.toml")));
 }
 
 let timeout;

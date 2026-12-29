@@ -1,8 +1,9 @@
+import { configurationFile } from "agent-team-wire/runtime-storage";
 import { createHmac, randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import TOML from "@iarna/toml";
-import { parseTOML } from "toml-eslint-parser";
+import { parseTOML, type AST } from "toml-eslint-parser";
 import { z } from "zod";
 import { nodeProxy } from "agent-team-wire/config";
 import { shareId } from "agent-team-wire/protocol/shares";
@@ -216,9 +217,22 @@ function snapshot(raw: string) {
   return { version: version(raw), groups };
 }
 
-function edit(raw: string, section: string, name: string | undefined, values: TomlValues | null) {
+type Edit = [number, number, string];
+function applyEdits(raw: string, edits: Edit[]) {
+  for (const [start, end, text] of edits.sort((a, b) => b[0] - a[0]))
+    raw = raw.slice(0, start) + text + raw.slice(end);
+  return raw;
+}
+
+function edit(
+  raw: string,
+  section: string,
+  name: string | undefined,
+  values: TomlValues | null,
+  body = parseTOML(raw).body[0].body,
+) {
   const keys = tableKeys(section, name);
-  const table = parseTOML(raw).body[0].body.find(
+  const table = body.find(
     (t) =>
       t.type === "TOMLTable" &&
       t.kind === "standard" &&
@@ -242,7 +256,7 @@ function edit(raw: string, section: string, name: string | undefined, values: To
       entries.map(([k, v]) => k + " = " + JSON.stringify(v) + newline).join("")
     );
   }
-  const edits: [number, number, string][] = [];
+  const edits: Edit[] = [];
   if (!values) {
     if (
       table.body.some(
@@ -268,9 +282,7 @@ function edit(raw: string, section: string, name: string | undefined, values: To
       edits.push(end < 0 ? [raw.length, raw.length, newline + extra] : [end + 1, end + 1, extra]);
     }
   }
-  for (const [start, end, text] of edits.sort((a, b) => b[0] - a[0]))
-    raw = raw.slice(0, start) + text + raw.slice(end);
-  return raw;
+  return applyEdits(raw, edits);
 }
 function keyOf(key: { name: string } | { value: string }) {
   return "name" in key ? key.name : key.value;
@@ -393,6 +405,39 @@ function save(
   return response;
 }
 
+// Storage changes are local-only. Keep unrelated fields, comments and credentials intact.
+export function patchStorage(raw: string, changes: { data_dir?: string; install_dir?: string }) {
+  const body = parseTOML(raw).body[0].body;
+  const entries = body.filter(
+    (e): e is AST.TOMLKeyValue => e.type === "TOMLKeyValue" && keyOf(e.key.keys[0]) === "storage",
+  );
+  if (!entries.length) return edit(raw, "storage", undefined, changes, body);
+
+  // Inline tables and dotted keys already define storage. A second [storage] is invalid.
+  const first = entries[0];
+  const inline = first.value.type === "TOMLInlineTable" ? first.value : undefined;
+  const fields = inline?.body ?? entries;
+  const edits: Edit[] = [];
+  const extra: string[] = [];
+  for (const [key, value] of Object.entries(changes)) {
+    if (value === undefined) continue;
+    const field = fields.find((e) => keyOf(e.key.keys.at(-1)!) === key);
+    if (field) edits.push([...field.value.range, JSON.stringify(value)]);
+    else extra.push(`${inline ? "" : "storage."}${key} = ${JSON.stringify(value)}`);
+  }
+  if (extra.length) {
+    if (inline) {
+      const at = fields.at(-1)?.range[1] ?? inline.range[0] + 1;
+      edits.push([at, at, (fields.length ? ", " : "") + extra.join(", ")]);
+    } else {
+      const at = first.range[0];
+      const newline = raw.includes("\r\n") ? "\r\n" : "\n";
+      edits.push([at, at, extra.join(newline) + newline]);
+    }
+  }
+  return applyEdits(raw, edits);
+}
+
 export type Scope = "center" | "device" | "all";
 export function scopedSettings(
   base: string,
@@ -400,7 +445,7 @@ export function scopedSettings(
   body?: unknown,
   models?: readonly ModelOption[],
 ) {
-  const file = path.join(base, "config.toml");
+  const file = configurationFile(base, path.join);
   const raw = fs.readFileSync(file, "utf8");
   const allowed = (section: string) =>
     scope === "all" || CENTER_SECTIONS.has(section) === (scope === "center");

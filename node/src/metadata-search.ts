@@ -35,7 +35,7 @@ function matcher(filter: Filter) {
 }
 
 export function allowMetadataSearch(
-  base: string,
+  configPath: string,
   root: string,
   grant: AbortSignal,
   revision?: (path: string, stat: BigIntStats) => string,
@@ -43,7 +43,7 @@ export function allowMetadataSearch(
   grant.throwIfAborted();
   let folder: ScopedFolder;
   try {
-    folder = new ScopedFolder(base, root, grant);
+    folder = new ScopedFolder(configPath, root, grant);
   } catch {
     throw Error("Folder unavailable");
   }

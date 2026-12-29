@@ -1,4 +1,4 @@
-import { run, baseDir, resolveServerPort, resolveServerWebDir } from "./runtime";
+import { run, baseDir, configDir, resolveServerPort, resolveServerWebDir } from "./runtime";
 import { LocalCenter } from "./center";
 
 run((config, ice) => {
@@ -7,7 +7,7 @@ run((config, ice) => {
   return new LocalCenter(
     resolveServerPort(config),
     baseDir,
-    resolveServerWebDir(config, baseDir),
+    resolveServerWebDir(config, configDir),
     undefined,
     ice,
   );

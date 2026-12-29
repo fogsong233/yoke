@@ -1,3 +1,4 @@
+import { configurationFile } from "agent-team-wire/runtime-storage";
 import { allowMetadataSearch } from "./metadata-search";
 import { delegatedSearch } from "agent-team-wire/protocol/task-search";
 import { createHash, randomUUID } from "node:crypto";
@@ -50,7 +51,7 @@ export class DeviceShares {
       try {
         const permission = new AbortController();
         const access = new ScopedFolder(
-          this.base,
+          configurationFile(this.base, path.join),
           entry.path,
           AbortSignal.any([connection, permission.signal]),
         );
@@ -97,8 +98,11 @@ export class DeviceShares {
     const timer = setTimeout(() => controller.abort(), Math.min(remaining, 12000));
     this.searching.set(grant, controller);
     try {
-      const run = allowMetadataSearch(this.base, f.access.root, f.access.scope, (path, stat) =>
-        revision(ref.version, path, stat),
+      const run = allowMetadataSearch(
+        f.access.configPath,
+        f.access.root,
+        f.access.scope,
+        (path, stat) => revision(ref.version, path, stat),
       );
       await f.access.resolve(".");
       const result = await run(filter, controller.signal);

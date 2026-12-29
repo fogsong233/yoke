@@ -43,6 +43,8 @@ try {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'yoke-node.cmd') -Destination $bin
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'yoke-node.ps1') -Destination $bin
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'yoke-node-launch.mjs') -Destination $bin
+    $resolver = Join-Path (Split-Path -Parent $PSScriptRoot) 'dist\node\storage.js'
+    Copy-Item -LiteralPath $resolver -Destination (Split-Path -Parent $entry)
     $fixture = @'
 const { appendFileSync, existsSync } = require("node:fs");
 const { execFileSync } = require("node:child_process");
@@ -111,10 +113,11 @@ setInterval(() => {
         $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
         $failure = Invoke-Manager restart 1
         Assert-True ($failure.Contains('Node.js 26+ with node:sqlite')) 'Missing runtime did not explain the requirement'
-        Assert-True ((Invoke-Manager status).Contains("PID: $($record.pid)")) 'Runtime check stopped the existing node'
+        Assert-True ((Get-Process -Id $record.pid).Id -eq $record.pid) 'Runtime check stopped the existing node'
     } finally {
         $env:PATH = $originalPath
     }
+    Assert-True ((Invoke-Manager status).Contains("PID: $($record.pid)")) 'Runtime check stopped the existing node'
     $heldConfig = Join-Path $base 'config.held'
     [IO.File]::Move($config, $heldConfig)
     try {
@@ -163,6 +166,9 @@ setInterval(() => {
     Assert-True (-not (Test-Path -LiteralPath $pidFile)) 'Stop left a PID file'
     Assert-True ((Invoke-Manager stop).Contains('State: Stopped')) 'Stop was not idempotent'
     Assert-True ((Get-Content -LiteralPath $config -Raw) -eq '# Isolated test config') 'The manager altered its config'
+    [IO.File]::WriteAllText($config, "[storage]`ndata_dir = '../heavy data'")
+    $expected = Join-Path $sandbox 'heavy data\.agent-team\yoke-node\node.pid'
+    Assert-True ((Invoke-Manager status).Contains("PID file: $expected")) 'Manager ignored the configured data directory'
     Write-Output 'Yoke node manager lifecycle, ownership checks and rolling log follower passed.'
 } finally {
     $env:PATH = $originalPath

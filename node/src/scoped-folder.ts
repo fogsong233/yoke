@@ -3,7 +3,7 @@ import * as fs from "node:fs/promises";
 import path from "node:path";
 
 export const privateName =
-  /^(?:\.git|\.agent-team|\.ssh|\.gnupg|\.aws|\.env(?:\..*)?|\.transfer-.*)$/i;
+  /^(?:\.git|\.agent-team|\.ssh|\.gnupg|\.aws|\.env(?:\..*)?|\.yoke\.lock(?:-.*)?|\.yoke-owner\.json|\.transfer-.*)$/i;
 
 export function checkName(name: string) {
   if (
@@ -30,9 +30,8 @@ type Entry = { full: string; stat: BigIntStats };
 export class ScopedFolder {
   readonly root: string;
   private readonly identity: BigIntStats;
-  private readonly configPath: string;
   constructor(
-    base: string,
+    readonly configPath: string,
     root: string,
     readonly scope: AbortSignal,
   ) {
@@ -45,7 +44,6 @@ export class ScopedFolder {
       this.root.split(path.sep).some((s) => privateName.test(s))
     )
       revoked();
-    this.configPath = path.join(base, "config.toml");
   }
 
   matches(other: ScopedFolder) {

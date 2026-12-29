@@ -13,7 +13,7 @@ try {
   // Give the detached node its own streams so it never holds the caller's output pipe open.
   const node = spawn(process.execPath, [entry, "--yoke-node-owner=" + owner, config], {
     cwd: base,
-    env: { ...process.env, AGENT_TEAM_BASE_DIR: base },
+    env: { ...process.env, YOKE_CONFIG: config, AGENT_TEAM_BASE_DIR: base },
     detached: true,
     windowsHide: true,
     stdio: ["ignore", stdout, stderr],

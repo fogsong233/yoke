@@ -4,19 +4,13 @@ param(
     [Parameter(Mandatory, Position = 0)]
     [ValidateSet('status', 'start', 'stop', 'restart', 'logs')]
     [string] $Action,
-    [string] $BaseDir = $env:AGENT_TEAM_BASE_DIR
+    [string] $BaseDir
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 $checkout = Split-Path -Parent $PSScriptRoot
-if (-not $BaseDir) { $BaseDir = $checkout }
-$basePath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($BaseDir)
 $entry = Join-Path $checkout 'dist\node\node.js'
-$config = Join-Path $basePath 'config.toml'
-$runDir = Join-Path $basePath '.agent-team\yoke-node'
-$logDir = Join-Path $runDir 'logs'
-$pidFile = Join-Path $runDir 'node.pid'
 
 function Get-ArgumentPattern([string] $Value) {
     $literal = [regex]::Escape($Value)
@@ -133,7 +127,6 @@ function Start-ManagedNode([switch] $Restart) {
         throw "Configuration missing: $config"
     }
 
-    $node = Resolve-NodeRuntime
     $launcher = Join-Path $PSScriptRoot 'yoke-node-launch.mjs'
     if (-not (Test-Path -LiteralPath $launcher -PathType Leaf)) {
         throw "Node launcher missing: $launcher"
@@ -248,6 +241,25 @@ function Watch-NodeLogs {
 }
 
 try {
+    $resolver = Join-Path $checkout 'dist\node\storage.js'
+    if (-not (Test-Path -LiteralPath $resolver -PathType Leaf)) {
+        throw "Storage resolver missing: $resolver. Run npm run build:node."
+    }
+    $node = Resolve-NodeRuntime
+    $options = @()
+    if ($BaseDir) {
+        $options = @('--data-dir', $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($BaseDir))
+    }
+    Push-Location -LiteralPath $checkout
+    try {
+        $encoded = & $node --no-warnings $resolver @options
+        if ($LASTEXITCODE -ne 0) { throw "Failed to locate the node configuration" }
+        $storage = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encoded)) | ConvertFrom-Json
+    } finally { Pop-Location }
+    $config = $storage.configPath
+    $runDir = Join-Path $storage.dataDir '.agent-team\yoke-node'
+    $logDir = Join-Path $runDir 'logs'
+    $pidFile = Join-Path $runDir 'node.pid'
     if ($Action -eq 'logs') {
         Watch-NodeLogs
     } elseif ($Action -eq 'status' -and -not (Test-Path -LiteralPath $runDir -PathType Container)) {

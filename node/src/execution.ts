@@ -1,3 +1,4 @@
+import { configurationFile } from "agent-team-wire/runtime-storage";
 import { pluginNodeEnvelope, pluginScope } from "agent-team-wire/protocol/plugin";
 import { PdfJobs } from "./pdf-jobs";
 import { binding } from "agent-team-wire/protocol/task-search";
@@ -210,7 +211,7 @@ export class ExecutionNode {
     );
   }
   private watch(base: string) {
-    fs.watchFile(path.join(base, "config.toml"), { interval: 2000 }, () => {
+    fs.watchFile(configurationFile(base, path.join), { interval: 2000 }, () => {
       this.reloadConfig(false);
     });
   }
@@ -370,7 +371,7 @@ export class ExecutionNode {
     clearTimeout(this.timer);
     clearTimeout(this.reconnectTimer);
     clearInterval(this.refresh);
-    fs.unwatchFile(path.join(this.base, "config.toml"));
+    fs.unwatchFile(configurationFile(this.base, path.join));
     this.channel.close();
     this.ws?.terminate();
     this.disposeSessions();

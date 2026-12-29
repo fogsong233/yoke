@@ -17,7 +17,7 @@ it("searches only the selected device directories and retries just the missing d
       writeFileSync(join(base, device, "private-book.pdf"), "outside");
       const grant = new AbortController();
       const connection = new AbortController();
-      const local = allowMetadataSearch(join(base, device), root, grant.signal);
+      const local = allowMetadataSearch(join(base, device, "config.toml"), root, grant.signal);
       return {
         device,
         grant: grant.signal,

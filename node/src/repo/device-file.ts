@@ -1,3 +1,4 @@
+import { configurationFile } from "agent-team-wire/runtime-storage";
 import {
   RAW_LIMIT,
   RAW_TOO_LARGE,
@@ -74,7 +75,7 @@ export async function deviceFile(
     const matches = project ? await repo.findBySuffix(input, cwd, undefined) : [];
     return { missing: true, candidates: matches.map((m) => m.ref) };
   }
-  const config = await fs.promises.stat(path.join(baseDir, "config.toml"));
+  const config = await fs.promises.stat(configurationFile(baseDir, path.join));
 
   if (config.dev === file.dev && config.ino === file.ino)
     throw Error("Private device configuration");

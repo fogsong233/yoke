@@ -1,3 +1,5 @@
+import { storageSchema, type StorageFields } from "./storage";
+import { configurationFile } from "agent-team-wire/runtime-storage";
 import * as fs from "fs";
 import * as path from "path";
 import TOML from "@iarna/toml";
@@ -110,7 +112,13 @@ const rtcConfig = z.strictObject({
   turn_key_api_token: nonEmptyNoNul.optional(),
 });
 
+export function isSetupPending(raw: string) {
+  const doc = TOML.parse(raw);
+  return Object.hasOwn(doc, "storage") && Object.keys(doc).length === 1;
+}
+
 export interface AppConfig extends DeviceConfig {
+  storage?: StorageFields;
   node: NodeConfig & { idle_reap_sec: number };
   serverEnabled: boolean;
   nodes: Record<string, { label: string; tokenHash: string }>;
@@ -122,7 +130,7 @@ export interface AppConfig extends DeviceConfig {
 }
 
 export function loadConfig(baseDir: string): AppConfig {
-  const configPath = path.join(baseDir, "config.toml");
+  const configPath = configurationFile(baseDir, path.join);
   if (!fs.existsSync(configPath)) {
     throw new Error(
       `Config file not found: ${configPath}\nCopy config.example.toml to config.toml to get started.`,
@@ -330,6 +338,7 @@ export function parseConfig(raw: string): AppConfig {
     nodes[id] = { label: c.label ?? id, tokenHash: c.token_sha256 };
   }
   return {
+    ...(parsed.storage !== undefined ? { storage: storageSchema.parse(parsed.storage) } : {}),
     serverEnabled,
     node,
     nodes,

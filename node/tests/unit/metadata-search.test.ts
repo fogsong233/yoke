@@ -20,7 +20,7 @@ vi.mock("node:fs/promises", async (importOriginal) => ({
 
 let base: string;
 let grant: AbortController;
-const find = () => allowMetadataSearch(base, base, grant.signal);
+const find = () => allowMetadataSearch(join(base, "config.toml"), base, grant.signal);
 
 beforeEach(() => {
   base = mkdtempSync(join(tmpdir(), "arteam-metadata-"));
@@ -67,6 +67,8 @@ it("excludes service and private files, hard links, and directory links", async 
   mkdirSync(root);
   writeFileSync(join(root, "config.toml"), "hidden");
   writeFileSync(join(root, ".env.local"), "hidden");
+  for (const name of [".yoke.lock", ".yoke-owner.json", ".yoke.lock-journal"])
+    writeFileSync(join(root, name), "hidden");
   for (const dir of [".ssh", ".git", ".agent-team", ".transfer-upload"]) {
     mkdirSync(join(root, dir));
     writeFileSync(join(root, dir, "book"), "hidden");
@@ -75,7 +77,7 @@ it("excludes service and private files, hard links, and directory links", async 
   linkSync(join(base, "other"), join(root, "hardlink"));
   symlinkSync(base, join(root, "outside"), process.platform === "win32" ? "junction" : "dir");
   writeFileSync(join(root, "safe"), "only");
-  const search = allowMetadataSearch(root, root, grant.signal);
+  const search = allowMetadataSearch(join(root, "config.toml"), root, grant.signal);
   const result = await search({ minBytes: 1 }, new AbortController().signal);
   expect(result.files.map((f) => f.path)).toEqual(["safe"]);
   expect(result.partial).toBe(false);
@@ -85,17 +87,17 @@ it("excludes service and private files, hard links, and directory links", async 
 it("pins a folder before execution, rejects replacement and never reports its local path", async () => {
   const path = join(base, "books");
   mkdirSync(path);
-  const run = allowMetadataSearch(base, path, grant.signal);
+  const run = allowMetadataSearch(join(base, "config.toml"), path, grant.signal);
   renameSync(path, join(base, "renamed"));
   mkdirSync(path);
   writeFileSync(join(path, "book"), "new");
   await expect(run({ name: "book" }, new AbortController().signal)).rejects.toThrow(
     /^Folder unavailable$/,
   );
-  expect(() => allowMetadataSearch(base, ".", grant.signal)).toThrow();
-  expect(() => allowMetadataSearch(base, join(base, "missing"), grant.signal)).toThrow(
-    /^Folder unavailable$/,
-  );
+  expect(() => allowMetadataSearch(join(base, "config.toml"), ".", grant.signal)).toThrow();
+  expect(() =>
+    allowMetadataSearch(join(base, "config.toml"), join(base, "missing"), grant.signal),
+  ).toThrow(/^Folder unavailable$/);
 });
 
 it.each(["cancel", "revoke"])("discards candidates on %s during enumeration", async (kind) => {
