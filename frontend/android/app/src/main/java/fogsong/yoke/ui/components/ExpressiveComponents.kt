@@ -431,8 +431,7 @@ internal fun parseHexColor(hex: String, fallback: Color): Color = runCatching {
 }.getOrDefault(fallback)
 
 /**
- * Custom radial circular reveal transition matching Bloom's web reveal() curve:
- * cubic-bezier(0.2, 0.8, 0.2, 1), expanding from the last tapped point (or center).
+ * Circular reveal expands from the last tap or the center with cubic-bezier(0.2, 0.8, 0.2, 1).
  */
 @Composable
 internal fun CircularRevealPulse(

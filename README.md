@@ -21,14 +21,14 @@ them.
   repository or one of a few worktrees it reuses rather than making one per
   session. It never starts work you did not ask for.
 - **Autonomous workers** — a worker decides what it can itself and asks you,
-  in its own session, what is yours to decide; the sidebar marks it
-  "your turn". When the task is done it reports to the lead with
+  in its own session, what is yours to decide. A dot in **Sessions** flags
+  conversations that need attention. When the task is done it reports to the lead with
   `finish_task`; `report_progress` is only for news that changes the lead's
   plans. The lead steps back: it does not relay, chase or poll.
 - **Isolated workers** — for one self-contained task the lead can start a
   worker that sees its own task and nothing else of the project: only
   `report_progress`, `finish_task` and `current_task`, no board, notes,
-  issues, history or other sessions. Tagged "isolated" in the sidebar.
+  issues, history or other sessions.
 - **An objectives board** — objectives with tasks, decisions and dependencies,
   kept current by the workers as they go and read by the lead to talk things
   over with you. A list by area and a dependency graph; each objective is a
@@ -52,19 +52,27 @@ them.
 
 ## The panel
 
-- **Web interface** — the rail opens the Explorer panels and Quick open. Chat
-  and the tabbed Content Stage can trade sides for each conversation. Choose
-  Dark or Light and the default stage side under **Settings → Appearance**.
+- **[Studio](frontend/webview/README.md)** — switch between **Workspace** and an
+  agent at the top to follow its work. Return to **Workspace** to pick up your
+  own layout. Search, pin and revisit projects from the project list. Choose
+  Dark or Light under **Settings → Appearance**.
 - **Workspaces** — a folder plus the agents working in it, project or not.
   Each agent keeps a separate session, so two agents in the same repo do not
   share context.
 - **Execution trajectory** — expand individual steps to inspect reasoning,
   tool results and subagents. Open a full command log in a Trace tab. Long
   conversation histories load in pages.
-- **Explorer and Content Stage** — browse the current workspace's files and
-  Git changes in the Explorer. Preview files, diffs, the project board, tasks,
-  plugin views and live screens in the Stage. Uploads, downloads and cross-device
-  agent deliveries prefer WebRTC. See [direct connections and TURN](docs/distributed-hosts.md#直连与-turn-配置)
+- **Files and Sessions** — drag the panel handles to stack the panels, put
+  them side by side or merge them. Switch **Files** to **Changes** for Git
+  diffs. Open the usage bar at the bottom for account limits, reset times and
+  device CPU and memory readings.
+- **Tab groups** — open conversations, files, diffs, boards, tasks, plugin
+  views and live screens together. Drag a tab to a group's edge to split it
+  or to its center to join it. Double-click the tab bar to maximize or
+  restore a group. Each project keeps its layout and each chat keeps its draft.
+- **Devices** — browse shared folders, view screens and take control when
+  authorized. Uploads, downloads and cross-device agent deliveries prefer
+  WebRTC. See [direct connections and TURN](docs/distributed-hosts.md#直连与-turn-配置)
   to configure a relay.
 - **Run state per agent** — idle, working, waiting on background work, or
   sleeping until a scheduled wake-up. The context figure is the size of the
@@ -143,8 +151,9 @@ use Windows ACLs via Node's experimental `node:ffi` API.
 To use Qoder CN, install Qoder CLI CN on the session host and run
 `qodercn login` under the account running the panel. If the service cannot find
 `qoderclicn` on its PATH, set `QODERCLI_PATH` to the absolute executable path.
-Choose Qoder CN in the model picker. The drawer refreshes plan Credits every
-five minutes while a Qoder agent is present. Use `/usage` for a fresh reading.
+Choose Qoder CN in the model picker. Open the usage bar to see plan Credits.
+The reading refreshes every five minutes while a Qoder agent is present.
+Use `/usage` for a fresh reading.
 
 New and resumed Qoder sessions can edit files and run shell commands without
 interactive approval, with the permissions of the account running the Node.
@@ -191,14 +200,14 @@ pixi run test                # service + webview (vitest)
 pixi run fmt                 # prettier
 ```
 
-To try the UI without touching your own data, seed a demo — a project with a
-lead, workers, history and a board; no session is started — into a separate
-base directory and run a second instance on it:
+To try Studio locally, use a fresh base directory and an unused port. The
+demo seeds a project with a lead, workers, history and a board. It leaves all
+sessions idle. Run these commands after `npm run build`.
 
 ```bash
 npm run demo -- .agent-team/dev
 cp config.example.toml .agent-team/dev/config.toml
-AGENT_TEAM_PORT=9801 AGENT_TEAM_BASE_DIR=$PWD/.agent-team/dev node dist/server.js
+AGENT_TEAM_HOST=127.0.0.1 AGENT_TEAM_PORT=9801 AGENT_TEAM_BASE_DIR="$PWD/.agent-team/dev" node dist/server.js
 ```
 
 CI (`.github/workflows/ci.yml`) runs `check`, `test` and `build` on every push

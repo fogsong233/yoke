@@ -81,7 +81,7 @@ internal data class OrderedQuotaLimit(
     val creditsTotal: Int? = null,
 )
 
-/** Exact port of `frontend/webview/src/sidebar/quota.ts#orderedLimits`. */
+/** See `orderedLimits` in `frontend/webview/src/usage/quota.ts` for Studio's quota order. */
 internal fun orderedQuotaLimits(quota: List<QuotaEntry>): List<OrderedQuotaLimit> {
     val limits = ArrayList<OrderedQuotaLimit>()
     for (q in quota) {

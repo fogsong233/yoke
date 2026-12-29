@@ -12,17 +12,17 @@
 
 ## 按功能找代码
 
-| 需要改什么             | 入口                                                                                                                                           | 职责边界                                                                                                                                 |
-| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| Agent 后端和模型       | [avionics/src](../avionics/src/)、[node/src/session](../node/src/session/)                                                                     | Avionics 适配各家驱动，Node 注入面板工具、权限和展示信息                                                                                 |
-| 消息和协议             | [wire/src/protocol](../wire/src/protocol/)                                                                                                     | 设备连接、会话事件、文件、Git、画面与授权的数据契约                                                                                      |
-| 项目和工作区           | [server/core/project](../server/core/project/)、[server/core/workspace](../server/core/workspace/)                                             | 项目管理多设备目录、成员、派工和看板，工作区聚合会话事件并维护历史                                                                       |
-| 设备与浏览器控制       | [server/core/surface](../server/core/surface/)、[node/src/surface](../node/src/surface/)                                                       | 中心路由和委派，节点管理资源、控制租约和媒体。具体操作由 [browser](../node/src/browser/) 和 [desktop](../node/src/desktop/) 驱动实现     |
-| 权限与审批             | [server/core/permissions](../server/core/permissions/)、[project/tool-permissions.ts](../server/core/project/tool-permissions.ts)              | 中心负责策略和临时授权。项目层把每次调用映射到发起者、目标设备与操作                                                                     |
-| 连接和传输             | [wire/src/transport](../wire/src/transport/)、[server/core/transport](../server/core/transport/)、[node/src/transport](../node/src/transport/) | Wire 提供协议和连接池。中心核对身份、转发信令，节点提供原生 WebRTC                                                                       |
-| 文件和搜索             | [server/core/transfer](../server/core/transfer/)、[server/core/search](../server/core/search/)、[node/src/transfer](../node/src/transfer/)     | 中心协调授权、搜索、复制与 HTTP 请求，设备打开文件、校验和写盘                                                                           |
-| Web 工作台             | [frontend/webview/src](../frontend/webview/src/)、[Web 目录说明](../frontend/webview/README.md)                                                | `shell/` 编排对话和工作台，`devices/` 管理设备。画面、权限、连接与文件收发分别归入 `surface/`、`permissions/`、`transport/`、`transfer/` |
-| Android 控制端与执行端 | [fogsong.yoke](../frontend/android/app/src/main/java/fogsong/yoke/)、[Android 目录说明](../frontend/android/README.md)                         | `ui/screens/` 放工作台和审批界面，`runtime/` 执行本机任务，`surface/` 提供投屏和 WebRTC，`control/` 对接系统控制与授权                   |
+| 需要改什么             | 入口                                                                                                                                           | 职责边界                                                                                                                             |
+| ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| Agent 后端和模型       | [avionics/src](../avionics/src/)、[node/src/session](../node/src/session/)                                                                     | Avionics 适配各家驱动，Node 注入面板工具、权限和展示信息                                                                             |
+| 消息和协议             | [wire/src/protocol](../wire/src/protocol/)                                                                                                     | 设备连接、会话事件、文件、Git、画面与授权的数据契约                                                                                  |
+| 项目和工作区           | [server/core/project](../server/core/project/)、[server/core/workspace](../server/core/workspace/)                                             | 项目管理多设备目录、成员、派工和看板，工作区聚合会话事件并维护历史                                                                   |
+| 设备与浏览器控制       | [server/core/surface](../server/core/surface/)、[node/src/surface](../node/src/surface/)                                                       | 中心路由和委派，节点管理资源、控制租约和媒体。具体操作由 [browser](../node/src/browser/) 和 [desktop](../node/src/desktop/) 驱动实现 |
+| 权限与审批             | [server/core/permissions](../server/core/permissions/)、[project/tool-permissions.ts](../server/core/project/tool-permissions.ts)              | 中心负责策略和临时授权。项目层把每次调用映射到发起者、目标设备与操作                                                                 |
+| 连接和传输             | [wire/src/transport](../wire/src/transport/)、[server/core/transport](../server/core/transport/)、[node/src/transport](../node/src/transport/) | Wire 提供协议和连接池。中心核对身份、转发信令，节点提供原生 WebRTC                                                                   |
+| 文件和搜索             | [server/core/transfer](../server/core/transfer/)、[server/core/search](../server/core/search/)、[node/src/transfer](../node/src/transfer/)     | 中心协调授权、搜索、复制与 HTTP 请求，设备打开文件、校验和写盘                                                                       |
+| Web 工作台             | [frontend/webview/src](../frontend/webview/src/)、[Studio 目录说明](../frontend/webview/README.md)                                             | `studio/` 编排项目、视角和导航，`layout/` 管理侧栏与标签分组，`panels/`、`chat/` 和 `usage/` 渲染内容，`ui/` 提供设计变量和共用控件  |
+| Android 控制端与执行端 | [fogsong.yoke](../frontend/android/app/src/main/java/fogsong/yoke/)、[Android 目录说明](../frontend/android/README.md)                         | `ui/screens/` 放工作台和审批界面，`runtime/` 执行本机任务，`surface/` 提供投屏和 WebRTC，`control/` 对接系统控制与授权               |
 
 ## 运行入口与依赖
 
@@ -38,6 +38,14 @@
 `avionics` 和 `wire` 各自独立。Node 使用 `avionics`、`avionics/compat` 和 Wire。两个中心和 Web 都依赖 Wire。Wire 通过 Web API、Zod 和内置 Wasm 在多个环境运行，宿主负责套接字和 WebRTC 实现。跨包组装在 `scripts/` 完成，独立中心和执行节点在各自入口检查角色配置。
 
 两个中心共用 [ServerCore](../server/core/center.ts)，负责初始状态、设备资料库合并、断线恢复和远端 Git 扫描。`remote.ts` 代理远端会话，`libraries.ts` 路由设备资料库请求。本地适配器提供 Git、文件监听和 TOML 存储，Cloudflare 适配器保存项目数据并把仓库请求交给目标节点。
+
+## Studio 的状态边界
+
+- [服务端状态](../frontend/webview/src/state/)接收中心快照和增量事件，[控制器](../frontend/webview/src/core/controllers/)组织工作区、会话与资源操作。重连、回合结束或手动刷新时继续展示已有数据。`state/reconcile.ts` 复用未变的记录，`panels/fileResources.ts` 跟踪目录与 Git 刷新。树节点和会话行保持稳定的标识，已有列表的展开、选中与滚动位置随之保留。
+- [布局引擎](../frontend/webview/src/layout/)用分割树描述面板内的标签组。`geometry.ts` 计算各组位置，空间不足时把所有标签放到一条可滚动的标签栏中，保留分屏结构。工作区视角与各 Agent 视角分别保存布局。侧栏排列和尺寸在各项目间共用，折叠状态按项目保存。草稿按工作区保存，图片存入 IndexedDB。
+- [视角切换](../frontend/webview/src/studio/Perspective.tsx)让用户跟随 Agent 当前关注的资源。布局只持久化可校验的标签引用和布局参数。跟随、恢复标签都不会授予输入权限。`devices/` 提供设备入口，`surface/` 协调画面订阅和接管，`permissions/` 处理权限界面。`transport/` 按设备复用 WebRTC 连接，`transfer/` 管理文件收发与续传。
+
+运行 [Studio 浏览器检查](../frontend/webview/README.md#checks)可在独立的回环地址验证深浅主题、宽窄布局、刷新时的节点稳定性和沙盒边界。系统授权、实机接管与交还、跨设备断点续传另用测试设备核验。
 
 ## 从 Agent 调用到设备执行
 

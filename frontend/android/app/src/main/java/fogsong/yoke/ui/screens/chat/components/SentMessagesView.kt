@@ -92,9 +92,7 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlinx.coroutines.launch
 
-/**
- * Exact math ported 1:1 from `frontend/webview/src/ui/navigation/pull.ts` and `SentMessages.tsx`.
- */
+/** Landing positions and drag feedback for the Android sent-message list. */
 internal object SentPortalMath {
     data class Landing(val top: Int, val bottom: Int, val delta: Int)
 
@@ -210,7 +208,7 @@ internal fun SentMessagesView(
     var ready by remember { mutableStateOf(false) }
     val returnProgress = remember { Animatable(0f) }
 
-    // Right-drag rubber-band back state (`pull.ts` closing)
+    // Rubber-band feedback when dragging right to dismiss the list.
     var dragDistancePx by remember { mutableFloatStateOf(0f) }
     var dismissingRight by remember { mutableStateOf(false) }
     val dismissSlide = remember { Animatable(0f) }
@@ -592,7 +590,7 @@ internal fun SentMessagesView(
             ready && hasMore && returningId == null && !dismissingRight,
             Modifier.align(Alignment.TopCenter).padding(top = 68.dp), onLoadEarlier)
 
-        // Exact `sent.css` `.sent-search`: clip-path expanding search pill + `56dp` Search FAB (long-press refreshes!)
+        // Tap to expand search or long-press to refresh.
         Box(
             modifier = Modifier
                 .align(Alignment.BottomEnd)

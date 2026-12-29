@@ -27,7 +27,7 @@
 
 ## 用户看到什么
 
-首页只提供「临时对话」和「项目」两种开始方式。侧栏把 Temporary chats 和 Projects 分开展示，每条临时对话标出执行设备。点侧栏的 Devices 图标或 Task 标题下的设备名，都能查看各设备的在线状态、其他对话和共享目录。保留原有主题与深链，暂不提供跨项目独立 Bot。
+从临时对话或项目开始。Studio 的项目索引支持搜索、置顶和最近访问，Sessions 列出当前分组的会话。桌面端从顶栏打开 Devices，手机端从导航抽屉打开。这里可以查看各设备的在线状态、其他对话和共享目录。保留主题与深链，暂不提供跨项目独立 Bot。
 
 ### 临时对话
 
@@ -92,7 +92,7 @@
 
 例如，在 Windows 上的对话中比较 Windows 和 Ubuntu 的两份同名报告。
 
-1. 点标题下的设备名打开 Devices。Current chat 标记当前对话的执行设备。直接打开各机的只读共享目录，或通过 Search across devices 选择成员和两个目录，授权下一轮按文件名查找。没有共享目录时，先在对应 Node 上配置 `node.shares`。
+1. 打开 Devices。Current chat 标记当前对话的执行设备。直接打开各机的只读共享目录，或通过 Search across devices 选择成员和两个目录，授权下一轮按文件名查找。没有共享目录时，先在对应 Node 上配置 `node.shares`。
 2. 从目录或搜索结果打开第一份报告。选中要比较的文字，点 Add to draft。预览 Markdown 时先切到 Source。回到原对话后可以看到设备、共享目录、相对路径、行号和所选文字。按相同步骤摘录第二份报告。
 3. 在原草稿中补充问题，检查后再发送。摘录沿用浏览器的草稿存储。撤销搜索或取消共享会限制后续访问，已经复制到草稿的文字需要自行删除。
 
@@ -109,9 +109,9 @@
 
 ### 预览和接管已注册的画面
 
-在 Devices 选定设备，点 Open live screen，再点 Open preview 或 View screen。设备必须先提供可用画面，例如通过 `[live_browser]` 配置的浏览器或已连接的 Android 设备。打开设备列表或画面标签不会开始采集。Android 可能要求在手机上确认共享。
+在 Devices 找到目标设备。桌面和节点托管浏览器点 Open preview，Android 点 View screen，并按手机提示确认共享。设备必须先提供可用画面，例如通过 `[live_browser]` 配置的浏览器。打开设备列表不会自动开始采集。
 
-观看与输入分别授权。用 Zoom 放大，Take control 请求人工接管，Stop 撤销控制。收起预览会取消当前观看。控制连接断开后需要重新授权。只读共享目录不提供画面访问权限。
+观看与输入分别授权。用 Zoom 放大，Take control 请求人工接管。接管后可用 Release control 释放控制权，支持交还时可用 Return to AI。Stop 立即撤销控制。收起预览会取消当前观看。控制连接断开后需要重新授权。只读共享目录不提供画面访问权限。
 
 跨设备操作、受管浏览器、手机和桌面授权，以及权限面板的使用说明见[设备工作台](device-workbench.md)。只要登录和授权有效，关闭预览后 Agent 可以继续已授权的任务。需要立刻结束时，请点 Stop 或从权限面板撤销。
 
@@ -146,7 +146,7 @@
 
 这个回退验证只覆盖旧工作区。旧版本的独立中心和便携 Node 不识别新建的 Task 及其会话配置。需要回退时保留新版数据的副本，旧版本使用升级前的备份。
 
-本地自动化回归见 `server/tests/server-projects.test.ts`、`frontend/webview/tests/workspace-conversation.test.ts` 和 `frontend/webview/tests/projects-app.test.tsx`。基线与改动版使用同一组合成样本，不读写用户的工作区。
+本地自动化回归见 `server/tests/server-projects.test.ts`、`frontend/webview/tests/workspace-conversation.test.ts` 和 `frontend/webview/tests/studio-app.test.tsx`。基线与改动版使用同一组合成样本，不读写用户的工作区。
 
 ## 任务和项目的实现约束
 
@@ -194,13 +194,13 @@
 
 ### Files 试点核验的调用链
 
-| 环节     | 现有实现                                                                                                                                                    | M1 要保留或分开的职责                                                                       |
-| -------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
-| 选择入口 | `frontend/webview/src/shell/Explorer.tsx` 提供 Devices，`frontend/webview/src/panels/scope.ts` 按设备与目录去重，排除归档会话                               | 设备列表能在没有会话时打开。旧链接继续指向原工作区，设备缺席时不选列表第一台                |
-| 选择文件 | `frontend/webview/src/panels/FilesPanel.tsx` 以预览工作区请求文件与变更。传输时只在同设备中选最深的匹配目录                                                 | 新入口显式区分工作区目标和设备目标。旧入口的项目笔记与 Git 仍用原有上下文                   |
-| 下载     | `frontend/webview/src/transfer/FileTransfer.tsx` 和 `frontend/webview/src/transport/browser-peer-pool.ts` 先由工作区定位设备，再按设备复用连接              | 连接可复用，每次打开文件单独授权。未连接时小于 10 MiB 走 Raw，较大文件无法建连时报告失败    |
-| 中心     | `server/local/http.ts`、`server/local/center.ts` 与 `server/cloudflare/worker.ts` 接线，`server/core/transport/browser-peers.ts` 核验会话、页面、目标和句柄 | 在共用层解析目标并校验设备访问范围。单独提交设备 ID、缺失目标或换页复用句柄都不能取得访问权 |
-| 设备     | `node/src/repo/device-file.ts` 处理预览和 Raw，`node/src/transfer/endpoint.ts` 处理分块传输                                                                 | 在实际打开时复核授权目录和文件身份，保留私有配置保护。首版只读，不沿用工作区上传权限        |
+| 环节     | 现有实现                                                                                                                                                                                                                   | M1 要保留或分开的职责                                                                       |
+| -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| 选择入口 | [Studio 顶栏](../frontend/webview/src/studio/Studio.tsx)和[导航抽屉](../frontend/webview/src/studio/Navigation.tsx)提供 Devices。[设备视图](../frontend/webview/src/panels/PreviewPanes.tsx)按设备列出画面、会话和共享目录 | 设备列表能在没有会话时打开。旧链接继续指向原工作区，设备缺席时不选列表第一台                |
+| 选择文件 | `frontend/webview/src/panels/FilesPanel.tsx` 以预览工作区请求文件与变更。传输时只在同设备中选最深的匹配目录                                                                                                                | 新入口显式区分工作区目标和设备目标。旧入口的项目笔记与 Git 仍用原有上下文                   |
+| 下载     | `frontend/webview/src/transfer/FileTransfer.tsx` 和 `frontend/webview/src/transport/browser-peer-pool.ts` 先由工作区定位设备，再按设备复用连接                                                                             | 连接可复用，每次打开文件单独授权。未连接时小于 10 MiB 走 Raw，较大文件无法建连时报告失败    |
+| 中心     | `server/local/http.ts`、`server/local/center.ts` 与 `server/cloudflare/worker.ts` 接线，`server/core/transport/browser-peers.ts` 核验会话、页面、目标和句柄                                                                | 在共用层解析目标并校验设备访问范围。单独提交设备 ID、缺失目标或换页复用句柄都不能取得访问权 |
+| 设备     | `node/src/repo/device-file.ts` 处理预览和 Raw，`node/src/transfer/endpoint.ts` 处理分块传输                                                                                                                                | 在实际打开时复核授权目录和文件身份，保留私有配置保护。首版只读，不沿用工作区上传权限        |
 
 设备入口先验证一台没有工作区的设备和一个明确授权的目录。浏览、预览、Raw 和 WebRTC 下载使用相同的授权范围，跨设备同路径不共享权限。注销、撤权或掉线后，要验证旧句柄不能继续读，且请求不会改投另一台设备。工作区目标保持原授权，不能通过清空工作区 ID 隐式切换为设备访问。
 

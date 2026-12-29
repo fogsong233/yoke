@@ -123,7 +123,7 @@ internal fun BoardScreen(
         modifier = Modifier.fillMaxSize().background(bloom.bg).navigationBarsPadding(),
     ) {
         if (!embeddedInStage) {
-            // Bloom Panel Header (`panels.css`: 44dp circular back button + bold title)
+            // Board header with a circular back button.
             Row(
                 modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
@@ -161,7 +161,7 @@ internal fun BoardScreen(
             return@Column
         }
 
-        // Bloom `bp-search` pill filter (`panels.css`: 44dp, 24dp radius, --pane)
+        // Board search filter.
         Surface(
             shape = BloomShape(24.dp),
             color = bloom.pane,

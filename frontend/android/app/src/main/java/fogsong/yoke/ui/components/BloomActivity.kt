@@ -77,7 +77,7 @@ internal fun classifyActivityPhase(agent: AgentInfo?, message: ChatMessage? = nu
 }
 
 /**
- * Exact 6-state animated Bloom activity glyph from `Activity.tsx` + `activity.css` (22dp default).
+ * Animated activity glyph for the Android Bloom theme.
  */
 @Composable
 internal fun BloomActivityGlyph(

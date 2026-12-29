@@ -593,7 +593,7 @@ internal object BloomSpriteEngine {
         return out.toDoubleArray()
     }
 
-    /** Returns raw cubic contour coordinate arrays for a frame (matching `contours()` in `spritePoses.ts`). */
+    /** Returns raw cubic contour coordinate arrays for a frame. */
     fun contours(f: SpriteFrame): List<DoubleArray> {
         if (f.satellites) {
             return buildList {

@@ -470,7 +470,7 @@ internal fun WorkspaceDrawerSheet(
         }
     }
 
-    // Long-press Workspace ActionSheet (`DrawerGroup.tsx#WorkspaceRow`)
+    // Long-press actions for a workspace.
     workspaceMenuTarget?.let { ws ->
         DrawerWorkspaceActionSheet(
             ws = ws,
@@ -483,7 +483,7 @@ internal fun WorkspaceDrawerSheet(
         )
     }
 
-    // Long-press Project ActionSheet (`DrawerGroup.tsx#DrawerGroup`)
+    // Long-press actions for a project.
     projectMenuTarget?.let { state.projectById(it.id) }?.let { proj ->
         DrawerProjectActionSheet(
             project = proj,
@@ -1273,7 +1273,7 @@ internal fun BloomDrawerGroupCard(
                         }
                     }
 
-                    // Per-project folded Archived sessions (`Sidebar.tsx#archiveList`)
+                    // Archived sessions fold independently for each project.
                     if (archivedMembers.isNotEmpty()) {
                         Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             DrawerFoldRow(

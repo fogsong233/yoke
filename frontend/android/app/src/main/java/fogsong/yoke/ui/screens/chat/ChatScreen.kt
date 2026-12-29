@@ -450,9 +450,6 @@ internal fun ChatScreen(
                 .onSizeChanged { stageWidthPx = it.width.toFloat().coerceAtLeast(1f) },
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-                // Android Bloom two-row header.
-                // Row 1: `menu` + title + `.header-rail` (`view_kanban` Board, `folder_open` Files, `changes` Changes)
-                // Row 2: `.agents-chip` + (`conversation-device` OR `GitBar`) + `Upgrade` + `Archive`
                 BloomChatHeader(
                     state = state,
                     workspace = workspace,
@@ -892,7 +889,7 @@ internal fun ChatScreen(
                 }
             }
 
-            // Shared message transition to "任意门" Sent View (`SentMessages.tsx` + `landing.ts`)
+            // Shared message transition to "任意门" Sent View.
             if (showSentView && workspace != null && !fullPage) {
                 SentMessagesView(
                     workspaceName = workspace.name,
@@ -1009,8 +1006,7 @@ internal fun ChatScreen(
 
 /**
  * Android Bloom conversation header.
- * Row 1 (`.panel-header-top`): `menu` + title (`name · project`) + `.header-rail` (`view_kanban`, `folder_open`, `changes`)
- * Row 2 (`.workspace-info-bar`): `.agents-chip` + (`conversation-device` OR `GitBar`) + `Upgrade` + `Archive`
+ * Navigation and project actions sit above the agents, device or Git details and session actions.
  */
 @Composable
 private fun BloomChatHeader(
@@ -1043,7 +1039,7 @@ private fun BloomChatHeader(
             .padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 5.dp),
         verticalArrangement = Arrangement.spacedBy(5.dp),
     ) {
-        // Row 1: Menu + Title + `.header-rail` (Board / Files / Changes — exact Web Bloom position!)
+        // Navigation, title and project actions.
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -1176,7 +1172,7 @@ private fun BloomChatHeader(
             }
         }
 
-        // Row 2 (`.workspace-info-bar`): `.agents-chip` + (`conversation-device` | `GitBar`) + `Upgrade` + `Archive`
+        // Agents, device or Git details and session actions.
         if (workspace != null && !fullPage && viewMode != "fullscreen") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1229,7 +1225,7 @@ private fun BloomChatHeader(
                     }
                 }
 
-                // Temporary conversation -> `.conversation-device` pill (`Art.tsx#devices`); else `GitBar`
+                // Temporary conversations show the device in place of Git details.
                 if (workspace.task) {
                     Surface(
                         onClick = onOpenDevices,

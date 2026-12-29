@@ -1,29 +1,48 @@
-# Webview
+# Studio web client
 
-Install dependencies at the repository root. Run `npm run dev:frontend -- --host 127.0.0.1` and add `?mock` to the printed address to use the local fixtures.
+Run `npm ci` at the repository root, then `npm run dev:frontend -- --host 127.0.0.1`. Append `?mock` to the printed URL to work with local fixtures.
 
-| Area                                                         | Entry points                                                                       |
-| ------------------------------------------------------------ | ---------------------------------------------------------------------------------- |
-| Startup, themes and shared overlays                          | `src/main.tsx`, `src/ui/colorMode.ts`, `src/ui/neutral.css`, `src/ui/overlays.tsx` |
-| App host, settings and hash routing                          | `src/App.tsx`, `src/workspace/SettingsDialog.tsx`, `src/core/navigation.ts`        |
-| Rail, Explorer and Quick open                                | `src/shell/Explorer.tsx`, `src/shell/QuickOpen.tsx`                                |
-| Chat and execution trajectory                                | `src/shell/StreamView.tsx`, `src/shell/Trajectory.tsx`, `src/chat/`                |
-| Content Stage and tabs                                       | `src/shell/Stage.tsx`, `src/shell/StageBody.tsx`, `src/shell/stageTabs.ts`         |
-| Server, drafts and conversation controllers                  | `src/state/`, `src/core/controllers/`                                              |
-| Files, Changes, project data, plugin sandbox and Live Screen | `src/panels/`, `src/project/`, `src/plugin/`, `src/surface/`                       |
-| Device registration, selection and browsing                  | `src/devices/`                                                                     |
-| WebRTC connections and file transfer                         | `src/transport/`, `src/transfer/`, `src/core/file-target.ts`                       |
-| Permission requests, grants and policy editor                | `src/permissions/Permissions.tsx`, `src/permissions/policy.ts`                     |
+## Source map
 
-Settings → Appearance controls the Dark and Light palettes, the default stage side and agent command visibility. The side chosen with **Swap panes** or **Alt+S** is saved per conversation. The Explorer width and split ratio are shared. Below 900px, the rail and Explorer open in a drawer and Chat and Stage each take the full width.
+| Area                                                | Entry points under `src/`                                                                           |
+| --------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
+| Startup, routing and settings                       | `main.tsx`, `App.tsx`, `core/navigation.ts`, `workspace/SettingsDialog.tsx`                         |
+| Server messages, reconciliation and drafts          | `state/useServer.ts`, `state/reconcile.ts`, `state/drafts.ts`, `core/controllers/`                  |
+| Projects, perspectives and destinations             | `studio/Studio.tsx`, `studio/useProjects.ts`, `studio/Perspective.tsx`, `studio/useDestinations.ts` |
+| Navigation and search                               | `studio/Navigation.tsx`, `studio/QuickOpen.tsx`, `panels/Projects.tsx`, `panels/Sessions.tsx`       |
+| Sidebar arrangement and resizing                    | `layout/dock.ts`, `layout/DockPanels.tsx`, `layout/Divider.tsx`                                     |
+| Tab identity, splits and persistence                | `layout/content.ts`, `layout/model.ts`, `layout/geometry.ts`, `layout/storage.ts`                   |
+| Tab rendering and drag targets                      | `layout/Canvas.tsx`, `layout/TabBar.tsx`, `layout/gestures.ts`, `layout/useCanvas.ts`               |
+| Conversations and execution steps                   | `studio/Conversation.tsx`, `chat/Composer.tsx`, `chat/StreamView.tsx`, `chat/Trajectory.tsx`        |
+| Multi-root Files and Changes                        | `panels/Resources.tsx`, `panels/FileTree.tsx`, `panels/ChangesTree.tsx`, `panels/fileResources.ts`  |
+| Content, previews, boards and sandboxed plugins     | `panels/ContentView.tsx`, `panels/PreviewPanes.tsx`, `project/`, `plugin/`                          |
+| Devices, screens and permissions                    | `devices/`, `surface/SurfaceProvider.tsx`, `surface/LiveViewport.tsx`, `permissions/`               |
+| Shared WebRTC connections and file transfer         | `transport/browser-peer-pool.ts`, `transfer/file-transfer.ts`, `core/file-target.ts`                |
+| Quota windows, account selection and device metrics | `usage/quota.ts`, `usage/UsageBar.tsx`                                                              |
+| Design tokens, themes and shared controls           | `ui/design.css`, `ui/colorMode.ts`, `ui/icons.tsx`, `ui/Tool.tsx`, `ui/overlays.tsx`                |
 
-The neutral theme uses a system UI font with 11–14 px controls, 16 px conversation text and 18 px main Markdown headings. The smallest size is for English metadata and durations. Use at least 12 pixels for text that can contain Chinese. Native code previews have Sarasa Mono SC available as a monospace fallback.
+## Working in Studio
+
+- Select **Workspace** or an agent at the top. Following an agent can bring its latest resource into view. Pause or resume following without leaving that perspective. Screen input requires a separate control request.
+- Use the project list to search, pin or revisit projects. Switching projects keeps the current sidebar page. Drag a **Files** or **Sessions** handle to an edge to stack or align the panels, or to the center to combine them. Drag a handle out of the combined header to separate them. Drag the dividers to resize.
+- Drag a tab to the edge of a group to split that group, or to the middle to move it into the group. Double-click a tab bar to maximize or restore its group. Below 900 px the sidebar becomes a drawer. When the canvas cannot fit its groups, one scrollable tab strip exposes all groups and the selected tab gets the available space. Widening the window restores the split layout.
+- Open **Usage** at the bottom of the sidebar or drawer for quota windows, reset times, default account selection and CPU and memory readings. The usage tracks change color at 80% and 95%.
+- **Settings → Appearance** controls the Dark and Light palettes and built-in agent command visibility. Use **Ctrl+K** for Quick open, **Ctrl+B** to toggle navigation and **Ctrl+Shift+F** for message history. On macOS use **Cmd** instead of **Ctrl**.
+
+## State and refresh
+
+- The browser saves pinned and recent projects, sidebar order, sizes and arrangement. Each project keeps its own folded panels. Sidebar filters and scroll positions stay in memory while switching projects.
+- The workspace and each followed agent have separate layouts within the project. The layout stores validated content references, pinned and selected tabs, group focus, split ratios and maximization. File contents, plugin state, trace output, search results and screen control leases stay out of layout storage.
+- Draft text, recipient and quote use local storage per workspace. Draft images use IndexedDB. The [shared runtime](../../wire/rust/README.md) and [center](../../server/core/panel-clients.ts) handle device state and permissions independently of the layout.
+- Reconnects, completed turns and manual refreshes reuse existing rows while new data arrives. Reconcile sessions by workspace ID and tree entries within their resource scope. Keep stable React keys so unchanged nodes retain expansion, selection and scroll position. Show initial loading feedback only when no cached data exists.
 
 ## Navigation
 
 Examples include `#/workspace/w1`, `#/workspace/w1/message/m1`, `#/workspace/w1/sent`, `#/workspace/w1/agents`, `#/workspace/w1/files/src/app.ts?line=5`, `#/workspace/w1/changes`, `#/project/p1/board` and `#/settings/appearance`. Encode IDs and paths with `routeHash`. Use `nav.patch` for a new layer, `"replace"` for a tab change and `"close"` to return. Register temporary dialogs with `useTransient` and unsaved edits with `useLeaveGuard`. Draft text and search queries stay out of the URL.
 
 ## Checks
+
+Run from the repository root.
 
 ```sh
 npm run typecheck -w frontend/webview
@@ -32,4 +51,6 @@ npm run build:frontend
 node --import tsx --test frontend/webview/tests/web-ui-browser.mjs frontend/webview/tests/sandbox-browser.mjs
 ```
 
-The browser checks use isolated headless Edge and Firefox profiles and loopback fixtures. Set `YOKE_EDGE` and `YOKE_FIREFOX` if either installation is in a custom location. The Web UI checks cover both modes at desktop and phone widths. Screenshots go to `.agent-team/web-ui-review` by default. Set `YOKE_UI_SCREENSHOTS` to use another folder.
+The browser checks use isolated headless Edge and Firefox profiles and loopback fixtures. Set `YOKE_EDGE` and `YOKE_FIREFOX` for custom installations. The Studio checks exercise both themes, desktop and phone layouts, following, panel arrangements, tab groups and Usage. They delay file and Git responses and observe the DOM for removed rows, lost selection or scroll jumps. Screenshots go to `.agent-team/web-ui-review` by default. Set `YOKE_UI_SCREENSHOTS` to choose another folder.
+
+For a live check, [run a separate local instance](../../README.md#development) with its own loopback port and data directory. Use test devices to verify OS permission prompts, screen takeover and return, and interrupted transfers over WebRTC and relay connections.

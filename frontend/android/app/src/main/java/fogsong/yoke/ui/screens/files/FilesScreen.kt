@@ -595,7 +595,7 @@ internal fun FilesScreen(
                 }
             }
         } else {
-            // --- EXACT WEB BLOOM `ChangesView.tsx`: Compact Nested Folder Tree + Unified Line-Numbered DiffView ---
+            // Compact folder tree and unified diff with line numbers.
             when {
                 ui.diffError != null -> FileReadFailure(ui.diffError.orEmpty(), viewModel::refresh)
                 loadingDiff -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = bloom.accent) }
@@ -692,7 +692,7 @@ internal fun FilesScreen(
                         append(if (diffFiles.size == 1) UiText.diff_file else UiText.diff_files(diffFiles.size))
                     }, Modifier.padding(horizontal = 18.dp, vertical = 11.dp), fontSize = 15.sp,
                         fontWeight = FontWeight.Medium, color = bloom.dim)
-                    // Compact Collapsible Directory Tree (`ChangesView.tsx#ChangesList` + `panels.css` spliced rows!)
+                    // Compact, collapsible directory tree.
                     LazyColumn(
                         contentPadding = PaddingValues(start = 12.dp, end = 20.dp, top = 2.dp, bottom = 24.dp),
                         verticalArrangement = Arrangement.spacedBy(3.dp),
@@ -763,7 +763,6 @@ internal fun FilesScreen(
                                             verticalAlignment = Alignment.CenterVertically,
                                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         ) {
-                                            // Exact `panels.css:500` `.change-status` (`22dp`, `8dp` radius, 10% tint bg!)
                                             Box(
                                                 modifier = Modifier
                                                     .size(22.dp)
