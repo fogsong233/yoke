@@ -10,8 +10,8 @@ import {
   type Project,
   type Workspace,
 } from "../src/state/useServer";
-import { BoardStage } from "../src/shell/BoardStage";
-import styles from "../src/shell/board.css?raw";
+import { BoardStage } from "../src/project/BoardStage";
+import styles from "../src/project/board.css?raw";
 import { ConfirmDialog } from "../src/workspace/dialogs";
 import { mockOutbox } from "./ack-store";
 import { FakeSocket } from "./fakeSocket";

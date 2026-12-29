@@ -1,7 +1,16 @@
-import { useCallback, useMemo, useRef, type CSSProperties, type ReactNode } from "react";
+import {
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  type CSSProperties,
+  type ReactNode,
+} from "react";
 import { toJsxRuntime } from "hast-util-to-jsx-runtime";
 import { Fragment, jsx, jsxs } from "react/jsx-runtime";
 import { highlightTree } from "../chat/highlight";
+import { reconcile, reconcileRows } from "../state/reconcile";
+import { joinPath } from "./fileResources";
 import { FileIcon } from "./Icon";
 import { textOffset, useSelectedLines, type PickedLines } from "./selection";
 
@@ -39,7 +48,7 @@ export interface DiffRow {
   text: string;
 }
 
-const LETTER: Record<ChangeStatus, string> = {
+export const LETTER: Record<ChangeStatus, string> = {
   added: "A",
   modified: "M",
   deleted: "D",
@@ -73,6 +82,7 @@ export function parseDiff(diff: string): DiffRow[] {
 }
 
 export interface ChangeDir {
+  anchor: string;
   name: string;
   path: string;
   dirs: ChangeDir[];
@@ -87,24 +97,29 @@ export function changeTotals(files: ChangedFile[]): { added: number; removed: nu
   };
 }
 
-// A changed path's last part: a nested repository git lists as "wt/feat/"
-// keeps its slash.
-function changeName(path: string): string {
-  const trimmed = path.replace(/\/+$/, "");
-  return trimmed.slice(trimmed.lastIndexOf("/") + 1) + (trimmed === path ? "" : "/");
+export function mergeChanges(previous: Changes, next: Changes) {
+  const files = reconcileRows(previous.files, next.files, (file) => file.path);
+  return reconcile(previous, { ...next, files });
+}
+
+export function changePath(path: string) {
+  const dir = path.endsWith("/");
+  const parts = path.split("/").filter(Boolean);
+  const name = parts.pop() ?? "";
+  return { dir, name, folders: parts, label: dir ? `${name}/` : name };
 }
 
 // The changed files as folders, folders first and each level by name; a
 // folder holding nothing but one folder shows as one row ("src/sched"), as
 // VS Code shows it.
-export function changeTree(files: ChangedFile[]): ChangeDir {
-  const root: ChangeDir = { name: "", path: "", dirs: [], files: [] };
+export function changeTree(files: ChangedFile[], retained?: ReadonlySet<string>): ChangeDir {
+  const root: ChangeDir = { name: "", path: "", anchor: "", dirs: [], files: [] };
   for (const f of files) {
     let dir = root;
-    for (const name of f.path.replace(/\/+$/, "").split("/").slice(0, -1)) {
-      const path = dir.path ? `${dir.path}/${name}` : name;
+    for (const name of changePath(f.path).folders) {
+      const path = dir.path ? joinPath(dir.path, name) : name;
       let next = dir.dirs.find((d) => d.name === name);
-      if (!next) dir.dirs.push((next = { name, path, dirs: [], files: [] }));
+      if (!next) dir.dirs.push((next = { name, path, anchor: path, dirs: [], files: [] }));
       dir = next;
     }
     dir.files.push(f);
@@ -113,15 +128,29 @@ export function changeTree(files: ChangedFile[]): ChangeDir {
     let dir = d;
     while (dir !== root && dir.files.length === 0 && dir.dirs.length === 1) {
       const only = dir.dirs[0];
-      dir = { ...only, name: `${dir.name}/${only.name}` };
+      if (retained?.has(only.path)) break;
+      dir = { ...only, anchor: d.path, name: joinPath(dir.name, only.name) };
     }
     return {
       ...dir,
       dirs: dir.dirs.map(tidy).sort((a, b) => a.name.localeCompare(b.name)),
-      files: [...dir.files].sort((a, b) => changeName(a.path).localeCompare(changeName(b.path))),
+      files: [...dir.files].sort((a, b) =>
+        changePath(a.path).label.localeCompare(changePath(b.path).label),
+      ),
     };
   };
   return tidy(root);
+}
+
+// A deleted sibling must not hide an existing row inside a newly compacted label.
+export function useChangeTree(files: ChangedFile[], folded: ReadonlySet<string>) {
+  const retained = useRef(folded);
+  const tree = useMemo(() => changeTree(files, retained.current), [files]);
+  const visible = new Set(folded);
+  useLayoutEffect(() => {
+    retained.current = visible;
+  });
+  return { tree, visible };
 }
 
 // Lines added and removed, "binary" when git cannot count them.
@@ -153,19 +182,20 @@ export function ChangesList({
   toggle: (folder: string) => void;
 }) {
   const n = changes.files.length;
-  const tree = useMemo(() => changeTree(changes.files), [changes.files]);
+  const { tree, visible } = useChangeTree(changes.files, closed);
   const rows: ReactNode[] = [];
   const walk = (dir: ChangeDir, depth: number) => {
     for (const d of dir.dirs) {
-      const shut = closed.has(d.path);
+      visible.add(d.anchor);
+      const shut = closed.has(d.anchor);
       rows.push(
         <button
-          key={`d:${d.path}`}
+          key={d.anchor}
           className="dir-entry change-folder"
           style={{ "--depth": depth } as CSSProperties}
           title={d.path}
           aria-expanded={!shut}
-          onClick={() => toggle(d.path)}
+          onClick={() => toggle(d.anchor)}
         >
           <span className={`bn-caret${shut ? "" : " open"}`} aria-hidden="true">
             ›
@@ -177,6 +207,7 @@ export function ChangesList({
       if (!shut) walk(d, depth + 1);
     }
     for (const f of dir.files) {
+      const path = changePath(f.path);
       rows.push(
         <button
           key={f.path}
@@ -188,8 +219,8 @@ export function ChangesList({
           <span className={`change-status cs-${f.status}`} title={f.status}>
             {LETTER[f.status]}
           </span>
-          <FileIcon name={changeName(f.path).replace(/\/$/, "")} dir={f.path.endsWith("/")} />
-          <span className="dir-entry-name">{changeName(f.path)}</span>
+          <FileIcon name={path.name} dir={path.dir} />
+          <span className="dir-entry-name">{path.label}</span>
           <ChangeCount added={f.added} removed={f.removed} />
         </button>,
       );

@@ -1,4 +1,4 @@
-import { MessageTurn } from "../src/shell/MessageTurn";
+import { MessageTurn } from "../src/chat/MessageTurn";
 import type { AgentInfo, Message } from "../src/state/useServer";
 
 const actions = {

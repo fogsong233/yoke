@@ -443,8 +443,8 @@ describe("cross-device and task-workspace file links in App", () => {
       "#/workspace/soloTask",
     );
     fireEvent.click(screen.getByText("foo.ts"));
-    const stage = within(await screen.findByRole("region", { name: "Content Stage" }));
-    expect(stage.getByRole("tab", { name: "foo.ts", selected: true })).toBeTruthy();
+    expect(await screen.findByRole("tab", { name: "foo.ts", selected: true })).toBeTruthy();
+    expect(screen.getByRole("tabpanel", { name: "foo.ts" })).toBeTruthy();
     await waitFor(() =>
       expect(requested).toContainEqual({ ws: "winWs", path: "D:/agent-team/server/foo.ts" }),
     );
@@ -506,12 +506,10 @@ describe("cross-device and task-workspace file links in App", () => {
     fireEvent.click(screen.getByText("notes/plan.md"));
     await waitFor(() => expect(requested).toContainEqual({ ws: "winWs", path: "notes/plan.md" }));
 
-    fireEvent.click(screen.getByRole("button", { name: "Chats" }));
-    fireEvent.click(
-      within(screen.getByRole("complementary", { name: "Explorer" })).getByRole("button", {
-        name: "soloTask",
-      }),
-    );
+    fireEvent.click(screen.getByLabelText("Switch project", { selector: "button" }));
+    const index = within(screen.getByRole("region", { name: "Project index" }));
+    fireEvent.click(index.getByRole("button", { name: "Temporary chats" }));
+    expect(screen.getByRole("tab", { name: "soloTask", selected: true })).toBeTruthy();
     fireEvent.click(screen.getByText("notes/plan.md"));
     expect(await screen.findByText("The file browser needs a directory workspace.")).toBeTruthy();
   });
@@ -530,8 +528,8 @@ describe("cross-device and task-workspace file links in App", () => {
       ],
       "#/workspace/taskWs/files/D%3A/agent-team/server/foo.ts?owner=winWs",
     );
-    const stage = within(await screen.findByRole("region", { name: "Content Stage" }));
-    expect(stage.getByRole("tab", { name: "foo.ts", selected: true })).toBeTruthy();
+    expect(await screen.findByRole("tab", { name: "foo.ts", selected: true })).toBeTruthy();
+    expect(screen.getByRole("tabpanel", { name: "foo.ts" })).toBeTruthy();
     await waitFor(() =>
       expect(requested).toContainEqual({ ws: "winWs", path: "D:/agent-team/server/foo.ts" }),
     );

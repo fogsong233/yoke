@@ -9,10 +9,11 @@ export default defineConfig({
     globals: true,
     setupFiles: ["./tests/setup.ts"],
     include: ["tests/**/*.test.{ts,tsx}"],
-    // Otherwise every stylesheet reads as empty, even with ?raw.
+    // Load the CSS checked through computed styles and raw source here.
+    // Edge and Firefox load the full bundle for layout and contrast checks.
     css: {
       include: [
-        /(?:shell|ui|workspace|plugin|panels|surface)\/(?:[\w-]+\/)*[\w-]+\.css/,
+        /(?:project\/board|ui\/(?:design|surface|YokeLogo))\.css/,
         /sarasa-mono-sc\/[\w-]+\/result\.css/,
       ],
     },

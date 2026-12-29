@@ -1,0 +1,101 @@
+.resource-tree {
+  min-width: 0;
+  font-size: var(--fs-ui);
+}
+
+.tree-row,
+.tree-summary {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  gap: 7px;
+  align-items: center;
+  min-height: 27px;
+  padding: 0 7px 0 calc(22px + 16px * var(--depth, 0));
+  color: var(--text-primary);
+  font: inherit;
+  text-align: start;
+}
+
+.tree-row {
+  border: 0;
+  border-radius: var(--radius-xs);
+  background: transparent;
+  cursor: pointer;
+}
+
+.tree-row[aria-expanded],
+.tree-summary {
+  padding-inline-start: calc(5px + 16px * var(--depth, 0));
+  color: var(--text-secondary);
+}
+
+.tree-row > svg:first-child {
+  margin-inline-end: -3px;
+}
+
+.tree-row > :is(svg, img) {
+  flex: none;
+}
+
+.tree-row:hover {
+  background: var(--bg-hover);
+}
+
+.tree-row[aria-current] {
+  background: var(--bg-active);
+}
+
+.tree-label {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tree-label small {
+  margin-inline-start: 7px;
+  color: var(--text-muted);
+}
+
+.tree-summary {
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--border-hairline);
+  font-size: var(--fs-meta);
+}
+
+.resource-tree .change-count,
+.tree-status {
+  flex: none;
+  font: var(--fs-meta) var(--font-mono);
+  color: var(--text-muted);
+}
+
+.tree-status[data-status="added"],
+.tree-status[data-status="untracked"],
+.diff-plus {
+  color: var(--ok);
+}
+
+.tree-status[data-status="deleted"],
+.diff-minus {
+  color: var(--err);
+}
+
+.tree-status[data-status="modified"] {
+  color: var(--warn);
+}
+
+.tree-note {
+  margin: 0;
+  padding: 7px;
+  color: var(--text-muted);
+  font-size: var(--fs-meta);
+}
+
+@media (max-width: 720px), (pointer: coarse) {
+  .tree-row {
+    min-height: 34px;
+  }
+}

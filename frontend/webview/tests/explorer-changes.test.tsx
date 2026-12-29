@@ -1,7 +1,8 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import type { Changes } from "../src/panels/ChangesView";
-import { ChangesTree, useChangesView } from "../src/shell/ChangesTree";
+import { ChangesTree, useChangesView } from "../src/panels/ChangesTree";
+import { useTreeState } from "../src/panels/TreeProvider";
 
 const changes: Changes = {
   top: "/repo",
@@ -20,10 +21,11 @@ it("compacts change folders, keeps the branch totals, and switches to a flat lis
   window.localStorage.clear();
   function Harness() {
     const view = useChangesView();
+    const state = useTreeState("ws=a", changes.top);
     return (
       <>
         <button onClick={view.toggle}>{view.mode === "tree" ? "List" : "Tree"}</button>
-        <ChangesTree changes={changes} mode={view.mode} onOpen={open} />
+        <ChangesTree changes={changes} mode={view.mode} onOpen={open} state={state} />
       </>
     );
   }

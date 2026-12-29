@@ -35,16 +35,16 @@ export const SNAPSHOT_SELECTORS = [
   "html",
   "body",
   "#root",
-  ".workspace-shell",
-  ".navigation-rail",
-  ".explorer-sidebar",
-  ".shell-panes",
-  ".chat-pane-header",
+  ".studio",
+  ".studio-header",
+  ".studio-dock",
+  ".studio-body",
+  ".conversation",
   ".yoke-stream-scroll",
   ".yoke-composer",
   ".yoke-composer textarea",
-  ".content-stage",
-  ".stage-tabbar",
+  ".canvas-group",
+  ".canvas-bar",
   "[data-transcript-list] > :first-child",
   "[data-transcript-list] > :last-child",
 ];
@@ -92,11 +92,9 @@ export function trimmedHtml(maxMessages = 3): string {
 }
 
 export function collectSnapshot(): DebugSnapshot {
-  const rootStyle = getComputedStyle(
-    document.querySelector(".workspace-shell") ?? document.documentElement,
-  );
+  const rootStyle = getComputedStyle(document.querySelector(".studio") ?? document.documentElement);
   const cssVars: Record<string, string> = {};
-  for (const name of ["--shell-height", "--explorer-width", "--chat-ratio"]) {
+  for (const name of ["--dock-size", "--dock-width", "--panel-radius"]) {
     cssVars[name] = rootStyle.getPropertyValue(name) || "(unset)";
   }
   return {

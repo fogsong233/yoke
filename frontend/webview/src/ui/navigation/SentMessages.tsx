@@ -2,7 +2,7 @@ import { NavigationContext, useTransient } from "../../core/navigation";
 import { Surface } from "../Surface";
 import { memo, useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { Message, Workspace } from "../../state/useServer";
-import { ShellIcon } from "../../shell/icons";
+import { Icon } from "../../ui/icons";
 
 const clock = new Intl.DateTimeFormat("en", {
   month: "short",
@@ -208,7 +208,7 @@ export function SentMessages({
           aria-label="Back to conversation"
           onClick={onClose}
         >
-          <ShellIcon name="chevronDown" />
+          <Icon name="chevronDown" />
         </button>
         <div>
           <h2>My messages</h2>
@@ -276,7 +276,7 @@ export function SentMessages({
         {stopActions && <div className="ui-interrupts">{stopActions}</div>}
         <button
           type="button"
-          className="sent-find shell-icon"
+          className="sent-find icon-button"
           data-filtered={!!query}
           title={query ? "Filtered by “" + filter.trim() + "”" : undefined}
           aria-label="Search my messages"
@@ -285,7 +285,7 @@ export function SentMessages({
           aria-hidden={searching}
           onClick={() => setSearching(true)}
         >
-          <ShellIcon name="search" />
+          <Icon name="search" />
         </button>
         <Surface
           className="sent-field"
@@ -294,7 +294,7 @@ export function SentMessages({
             if (!e.currentTarget.contains(e.relatedTarget)) setSearching(false);
           }}
         >
-          <ShellIcon name="search" />
+          <Icon name="search" />
           <input
             ref={input}
             type="text"
@@ -310,7 +310,7 @@ export function SentMessages({
             onPointerDown={(e) => e.preventDefault()}
             onClick={dismissSearch}
           >
-            <ShellIcon name="close" />
+            <Icon name="close" />
           </button>
         </Surface>
       </div>

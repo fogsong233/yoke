@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AUTO_RELOAD, type AgentInfo, type Workspace } from "../../state/useServer";
-import type { AgentPopoverActions } from "../../shell/AgentPopover";
+import type { AgentPopoverActions } from "../../chat/AgentPopover";
 import { isAgentActive } from "../../workspace/agents";
 import { modelsForDevice } from "../conversation";
 import { deviceLabel } from "../device-label";
@@ -9,6 +9,7 @@ import { useFlag } from "../navigation";
 import type { Drafts } from "./useDrafts";
 import type { InspectorController } from "./useInspectorController";
 import type { WorkspaceContext } from "./useWorkspaceControllers";
+import { useStableRows } from "./useStableRows";
 
 export type SessionController = ReturnType<typeof useSessionController>;
 const JUMP_PAGE = 200;
@@ -81,15 +82,14 @@ export function useSessionController(
     }
   }, [activeWsId]);
 
-  const namesKey = [...workspaces, ...projects]
-    .map((entry) => `${entry.id}\t${entry.name}`)
-    .join("\n");
+  const links = useStableRows(
+    [...workspaces, ...projects].map(({ id, name }) => ({ id, name })),
+    (a, b) => a.id === b.id && a.name === b.name,
+  );
   const sessionLinks = useMemo(() => {
-    const names = new Map(
-      namesKey.split("\n").map((entry) => entry.split("\t") as [string, string]),
-    );
+    const names = new Map(links.map(({ id, name }) => [id, name]));
     return { nameOf: (id: string) => names.get(id) };
-  }, [namesKey]);
+  }, [links]);
   const onSelectWorkspace = useCallback(
     (id: string) =>
       nav.patch(
@@ -196,17 +196,23 @@ export function useSessionController(
   const fullConversation = !!activeWs && !memberId && !showingSent && !nav.route.board;
   const activeBusy = activeWs?.agents.some((a) => a.busy) ?? false;
   const needsMark = (activeWs?.unread ?? 0) > 0;
-  const marked = useRef("");
+  const marked = useRef<{ generation: number; id: string; busy: boolean } | null>(null);
   const [finishedStatus, setFinishedStatus] = useState<Record<string, "done" | "failed">>({});
   useEffect(() => {
     // mark_seen acknowledges the entire workspace, including any hidden replies.
     if (!activeWsId || !fullConversation || !attended || !connected || portableOffline) {
-      marked.current = "";
+      marked.current = null;
       return;
     }
-    const key = `${connectionGeneration} ${activeWsId} ${activeBusy}`;
-    if (!needsMark && key === marked.current) return;
-    marked.current = key;
+    const last = marked.current;
+    if (
+      !needsMark &&
+      last?.generation === connectionGeneration &&
+      last.id === activeWsId &&
+      last.busy === activeBusy
+    )
+      return;
+    marked.current = { generation: connectionGeneration, id: activeWsId, busy: activeBusy };
     markSeen(activeWsId);
     setFinishedStatus((prev) => {
       if (!(activeWsId in prev)) return prev;
@@ -412,13 +418,14 @@ export function useSessionController(
     },
     [cancelQueued],
   );
-  const agentsLook = (activeWs?.agents ?? [])
-    .map((a) => [a.id, a.name, a.avatar, a.color, a.model].join("\u0000"))
-    .join("\n");
-  const settledAgents = useMemo<AgentInfo[]>(
-    () => activeWs?.agents ?? [],
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- A settled message doesn't depend on agent activity.
-    [agentsLook],
+  const settledAgents = useStableRows(
+    activeWs?.agents ?? [],
+    (a, b) =>
+      a.id === b.id &&
+      a.name === b.name &&
+      a.avatar === b.avatar &&
+      a.color === b.color &&
+      a.model === b.model,
   );
 
   return {

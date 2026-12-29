@@ -1,12 +1,9 @@
-import { useState } from "react";
-import { readDefaultSide, setDefaultSide } from "../shell/layoutState";
 import { setColorMode, useColorMode } from "../ui/colorMode";
 import { setHideAgentCommands, useHideAgentCommands } from "../ui/commandPreference";
 
 export function Appearance() {
   const mode = useColorMode();
   const hidden = useHideAgentCommands();
-  const [side, setSide] = useState(readDefaultSide);
   return (
     <div className="appearance-settings">
       <div className="appearance-row">
@@ -24,21 +21,6 @@ export function Appearance() {
           </button>
         </div>
       </div>
-      <div className="appearance-row">
-        <label htmlFor="default-stage-side">Default stage side</label>
-        <select
-          id="default-stage-side"
-          value={side}
-          onChange={(event) => {
-            const value = event.target.value === "left" ? "left" : "right";
-            setSide(value);
-            setDefaultSide(value);
-          }}
-        >
-          <option value="left">Left</option>
-          <option value="right">Right</option>
-        </select>
-      </div>
       <label className="appearance-row">
         Hide built-in agent commands
         <input
@@ -53,11 +35,7 @@ export function Appearance() {
         <dd>
           <kbd>Ctrl+K</kbd>
         </dd>
-        <dt>Swap panes</dt>
-        <dd>
-          <kbd>Alt+S</kbd>
-        </dd>
-        <dt>Toggle Explorer</dt>
+        <dt>Toggle sidebar</dt>
         <dd>
           <kbd>Ctrl+B</kbd>
         </dd>

@@ -1,12 +1,4 @@
-import {
-  useCallback,
-  useEffect,
-  useLayoutEffect,
-  useMemo,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { toJsxRuntime } from "hast-util-to-jsx-runtime";
 import { Fragment, jsx, jsxs } from "react/jsx-runtime";
 import { highlightTree } from "../chat/highlight";
@@ -18,6 +10,7 @@ import type { ShareTarget } from "agent-team-wire/protocol/shares";
 import { fileQuery, resolveFileTarget, type FileRoot } from "../core/file-target";
 import { formatSize, utf8Length } from "../format";
 import { FileIcon, Icon } from "./Icon";
+import { fileUrl, gitUrl, joinPath, useResource } from "./fileResources";
 import { RAW_LIMIT } from "agent-team-wire/protocol/files";
 import { DownloadAction, FileTransfer } from "../transfer/FileTransfer";
 import { saveBlob } from "../transfer/file-transfer";
@@ -25,6 +18,7 @@ import { HtmlPreview, isHtmlPath } from "./htmlPreview";
 import {
   ChangeCount,
   ChangesList,
+  mergeChanges,
   changeTotals,
   DiffView,
   type ChangedFile,
@@ -53,25 +47,6 @@ export type FileView = (
   | { kind: "text"; path: string; size: number; content: string; truncated: boolean }
   | { kind: "image" | "binary"; path: string; size: number }
 ) & { ref?: string };
-
-type Load = { loading: true } | { error: string; path?: string } | { view: FileView };
-type Fetched<T> = { loading: true } | { error: string } | { value: T };
-
-function fetchJson<T>(url: string, done: (r: Fetched<T>) => void): () => void {
-  let cancelled = false;
-  done({ loading: true });
-  fetch(url)
-    .then(async (res) => {
-      const body = (await res.json()) as T & { error?: string };
-      if (!cancelled) done(res.ok ? { value: body } : { error: body.error ?? res.statusText });
-    })
-    .catch((e: unknown) => {
-      if (!cancelled) done({ error: e instanceof Error ? e.message : String(e) });
-    });
-  return () => {
-    cancelled = true;
-  };
-}
 
 // Fixed so the line gutter, the code and the target-line band stay aligned.
 const LINE_HEIGHT = 18;
@@ -239,7 +214,7 @@ export function CodeView({
     if (target.line && scroller.current) {
       scroller.current.scrollTop = Math.max(0, (target.line - 4) * LINE_HEIGHT);
     }
-  }, [target.line, content]);
+  }, [target.line]);
   const gutter = useMemo(() => Array.from({ length: lines }, (_, i) => i + 1).join("\n"), [lines]);
   const text = useRef<HTMLPreElement>(null);
   const read = useCallback(
@@ -294,7 +269,7 @@ function DirView({
         <button
           key={e.name}
           className={`dir-entry${e.dir ? " is-dir" : ""}`}
-          onClick={() => open(`${view.path}/${e.name}`)}
+          onClick={() => open(joinPath(view.path, e.name))}
         >
           <FileIcon name={e.name} dir={e.dir} />
           <span className="dir-entry-name">
@@ -361,16 +336,13 @@ function FileBrowser({
   const pinned = shared && !!wsId.revision;
   const location = fileQuery(wsId);
   const [ref, setRef] = useState(target);
-  const [load, setLoad] = useState<Load>({ loading: true });
   const [revision, refresh] = useState(0);
   // A line to show is a line of the source, not of the rendered page.
   const [source, setSource] = useState(!!target.line);
   const [copied, setCopied] = useState(false);
   // The branch's changes, and the one whose diff is shown.
   const [changesOn, setChangesOn] = useState(!!changesOnly);
-  const [changes, setChanges] = useState<Fetched<Changes>>({ loading: true });
   const [changed, setChanged] = useState<ChangedFile | null>(null);
-  const [diff, setDiff] = useState<Fetched<FileDiff>>({ loading: true });
   const [folded, setFolded] = useState<ReadonlySet<string>>(new Set());
   const fold = (folder: string) =>
     setFolded((c) => {
@@ -402,28 +374,13 @@ function FileBrowser({
       </button>
     );
 
-  useEffect(() => {
-    if (changesOnly) return;
-    let cancelled = false;
-    setLoad({ loading: true });
-    const query = `${location}&path=${encodeURIComponent(ref.path)}`;
-    fetch(`api/file?${query}`)
-      .then(async (res) => {
-        const body = (await res.json()) as FileView & { error?: string };
-        if (cancelled) return;
-        setLoad(res.ok ? { view: body } : { error: body.error ?? res.statusText, path: body.path });
-      })
-      .catch((e: unknown) => {
-        if (!cancelled) setLoad({ error: e instanceof Error ? e.message : String(e) });
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [location, ref.path, changesOnly, revision]);
-
-  const view = "view" in load ? load.view : null;
-  const path = view?.path ?? ("path" in load && load.path ? load.path : ref.path);
-  const raw = `api/file/raw?${location}&path=${encodeURIComponent(path)}`;
+  const load = useResource<FileView>(
+    changesOnly ? undefined : fileUrl(location, ref.path),
+    revision,
+  );
+  const view = load && "value" in load ? load.value : null;
+  const path = view?.path ?? (load && "error" in load && load.path ? load.path : ref.path);
+  const raw = fileUrl(location, path, true);
   const parent = shared ? path.split("/").slice(0, -1).join("/") || "." : parentOf(path);
   const isMarkdown = view?.kind === "text" && languageFor(path) === "markdown";
   const isHtml = view?.kind === "text" && isHtmlPath(path);
@@ -459,23 +416,26 @@ function FileBrowser({
     : resolveFileTarget({ path, roots, hostId, wsId });
   const { root, dir } = selection;
   const name = path.replaceAll("\\", "/").split("/").at(-1)!;
-  const repo = `${location}&dir=${encodeURIComponent(dir)}`;
-  useEffect(
-    () => (changesOn ? fetchJson<Changes>(`api/diff?${repo}`, setChanges) : undefined),
-    [changesOn, repo],
+  const changes = useResource<Changes>(changesOn ? gitUrl(location, dir) : undefined, revision, {
+    merge: mergeChanges,
+  });
+  const data = changes && "value" in changes ? changes.value : undefined;
+  const top = data?.top ?? dir;
+  const params = new URLSearchParams(location);
+  if (changed && data) {
+    params.set("dir", dir);
+    params.set("path", changed.path);
+    params.set("against", data.against);
+    if (changed.oldPath) params.set("old", changed.oldPath);
+    if (changed.status === "untracked") params.set("untracked", "1");
+  }
+  const diff = useResource<FileDiff>(
+    changed && data ? `api/diff/file?${params.toString()}` : undefined,
+    revision,
   );
-  const against = "value" in changes ? changes.value.against : null;
-  useEffect(() => {
-    if (!changed || !against) return;
-    const q = new URLSearchParams({ path: changed.path, against });
-    if (changed.oldPath) q.set("old", changed.oldPath);
-    if (changed.status === "untracked") q.set("untracked", "1");
-    return fetchJson<FileDiff>(`api/diff/file?${repo}&${q}`, setDiff);
-  }, [changed, against, repo]);
-  const top = "value" in changes ? changes.value.top : dir;
 
   if (changesOn) {
-    const shown = changed ? `${top}/${changed.path}` : top;
+    const shown = changed ? joinPath(top, changed.path) : top;
     return (
       <div className="files-panel">
         <div className="fp-bar">
@@ -494,7 +454,7 @@ function FileBrowser({
           {changed ? (
             <ChangeCount added={changed.added} removed={changed.removed} />
           ) : (
-            "value" in changes && <ChangeCount {...changeTotals(changes.value.files)} />
+            data && <ChangeCount {...changeTotals(data.files)} />
           )}
           {changed && changed.status !== "deleted" && (
             <button
@@ -525,16 +485,18 @@ function FileBrowser({
           )}
         </div>
         <div className="fp-body">
-          {!changed && "loading" in changes && <div className="file-note">Loading…</div>}
-          {!changed && "error" in changes && (
+          {!changed && !changes && <div className="file-note">Loading…</div>}
+          {changes && "error" in changes && (
             <div className="file-note file-error">{changes.error}</div>
           )}
-          {!changed && "value" in changes && (
-            <ChangesList changes={changes.value} open={setChanged} closed={folded} toggle={fold} />
+          {!changed && data && (
+            <ChangesList changes={data} open={setChanged} closed={folded} toggle={fold} />
           )}
-          {changed && "loading" in diff && <div className="file-note">Loading…</div>}
-          {changed && "error" in diff && <div className="file-note file-error">{diff.error}</div>}
-          {changed && "value" in diff && (
+          {changed && data && !diff && <div className="file-note">Loading…</div>}
+          {changed && diff && "error" in diff && (
+            <div className="file-note file-error">{diff.error}</div>
+          )}
+          {changed && diff && "value" in diff && (
             <DiffView diff={diff.value} lang={languageFor(changed.path)} onPick={pick} />
           )}
         </div>
@@ -617,8 +579,8 @@ function FileBrowser({
         )}
       </div>
       <div className="fp-body">
-        {"loading" in load && <div className="file-note">Loading…</div>}
-        {"error" in load && <div className="file-note file-error">{load.error}</div>}
+        {!load && <div className="file-note">Loading…</div>}
+        {load && "error" in load && <div className="file-note file-error">{load.error}</div>}
         {view?.kind === "dir" && <DirView view={view} open={open} />}
         {view?.kind === "text" &&
           !(/\.pdf$/i.test(path) && view.content.slice(0, 1024).includes("%PDF-")) &&

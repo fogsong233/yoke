@@ -2,7 +2,7 @@
 // default), and the reasoning effort the model takes.
 import { describe, it, expect, vi } from "vitest";
 import { render, fireEvent } from "@testing-library/react";
-import { AddAgentForm } from "../src/shell/AgentPopover";
+import { AddAgentForm } from "../src/chat/AgentPopover";
 import type { ModelOption } from "../src/state/useServer";
 
 const models: ModelOption[] = [

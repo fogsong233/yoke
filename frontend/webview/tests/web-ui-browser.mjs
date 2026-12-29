@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { extname, resolve, sep } from "node:path";
+import { extname, posix, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
@@ -41,7 +41,7 @@ const stream = [
     agentId: null,
     timestamp: time,
     status: "done",
-    content: "检查左侧目录栏、内容舞台和这一轮的完整命令输出。",
+    content: "检查文件面板、标签分组和这一轮的完整命令输出。",
   },
   {
     id: "reply",
@@ -50,22 +50,22 @@ const stream = [
     timestamp: time,
     status: "done",
     content:
-      "已核对 Web 端的三个区域。文件列表按当前工作区加载，舞台方向会保留。\n\n| 检查项 | 状态 |\n| --- | --- |\n| 文件预览 | 已核对 |\n| Markdown | 已核对 |\n\n公式仍按 KaTeX 渲染，如 $E = mc^2$。\n\n```ts\nconst side = 'right';\n```",
+      "已核对 Studio 的三个区域。文件按设备分组显示，切换项目后可恢复分屏。\n\n| 检查项 | 状态 |\n| --- | --- |\n| 文件预览 | 已核对 |\n| Markdown | 已核对 |\n\n公式仍按 KaTeX 渲染，如 $E = mc^2$。\n\n```ts\nconst side = 'right';\n```",
     events: [
       { kind: "thinking", content: "先读取工作区状态，再核对临时对话的空态。", durationMs: 800 },
       {
         kind: "tool_use",
         toolName: "Grep",
-        content: "**Grep** stage side",
+        content: "**Grep** split side",
         durationMs: 110,
-        toolResult: "src/ui/layout.ts:12: stage side",
+        toolResult: "src/ui/layout.ts:12: split side",
       },
       {
         kind: "tool_use",
         toolName: "Read",
         content: "**Read** `src/ui/layout.ts`",
         durationMs: 290,
-        toolResult: "export const stage = 'right';",
+        toolResult: "export const side = 'right';",
       },
       {
         kind: "tool_use",
@@ -75,14 +75,16 @@ const stream = [
         toolInput: {
           tool: "Edit",
           file_path: "src/ui/layout.ts",
-          old_string: "const stage = 'left';",
-          new_string: "const stage = 'right';",
+          old_string: "const side = 'left';",
+          new_string: "const side = 'right';",
         },
         toolResult: "Applied",
       },
       {
         kind: "tool_use",
         toolName: "Bash",
+        toolUseId: "test",
+        toolInput: { tool: "Bash", command: "npm test" },
         content: "**Bash** `npm test`",
         durationMs: 2400,
         toolResult:
@@ -113,17 +115,19 @@ const workspace = (id, name, extra = {}) => ({
 });
 const workspaces = [
   workspace("lead", "界面重构 · Lead", {
-    git: { branch: "feature/web-ui-v2", dirty: 2, ahead: 1, behind: 0 },
+    git: { branch: "feature/studio", dirty: 2, ahead: 1, behind: 0 },
     view: { mode: "launcher", viewId: "operations" },
     projectLink: { projectId: "p", role: "lead" },
   }),
   workspace("worker", "Android device workspace", {
     hostId: "android",
+    cwd: "/mobile",
     projectLink: { projectId: "p", role: "worker" },
     git: { branch: "android/long-workspace-branch", dirty: 0, ahead: 0, behind: 0 },
   }),
   workspace("offline", "Build workspace", {
     hostId: "build",
+    cwd: "/build",
     projectLink: { projectId: "p", role: "worker" },
   }),
   workspace("temporary", "临时讨论", { task: true, cwd: "", project: "" }),
@@ -176,7 +180,7 @@ const project = {
       title: "Web 界面重构",
       status: "active",
       priority: "high",
-      goal: "验证目录、舞台与执行轨迹。",
+      goal: "验证目录、标签组与执行轨迹。",
       dependsOn: [],
       decisions: [],
       sessions: ["lead"],
@@ -189,31 +193,57 @@ const project = {
 async function fixture(t) {
   const socketServer = new WebSocketServer({ noServer: true });
   const paths = [];
+  const refreshed = new Set();
+  let pending;
+  function hold(endpoint) {
+    const started = Promise.withResolvers();
+    const gate = Promise.withResolvers();
+    pending = { endpoint, started, gate };
+    return {
+      started: started.promise,
+      release() {
+        refreshed.add(endpoint);
+        pending = undefined;
+        gate.resolve();
+      },
+    };
+  }
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, "http://127.0.0.1");
     const { pathname, searchParams } = url;
     const path = searchParams.get("path") ?? ".";
+    const ws = searchParams.get("ws");
     function json(value, status = 200) {
       res.writeHead(status, { "Content-Type": "application/json" }).end(JSON.stringify(value));
     }
+    if (pending?.endpoint === pathname && ws === "lead") {
+      pending.started.resolve();
+      await pending.gate.promise;
+    }
     if (pathname === "/api/file") {
-      paths.push({ ws: searchParams.get("ws"), path });
-      const entries =
-        path === "."
-          ? [
-              { name: "src", dir: true, size: 0 },
-              ...files.map((name) => ({ name, dir: false, size: longLine.length })),
-            ]
-          : path === "src"
-            ? [{ name: "ui", dir: true, size: 0 }]
-            : path === "src/ui"
-              ? [{ name: "layout.ts", dir: false, size: 15 }]
-              : undefined;
+      const root = workspaces.find((entry) => entry.id === ws)?.cwd;
+      if (!root) return json({ error: "Unknown workspace" }, 404);
+      const absolute = posix.resolve(root, path);
+      const relative = posix.relative(root, absolute);
+      paths.push({ ws, path: absolute });
+      if (relative === ".." || relative.startsWith("../"))
+        return json({ error: "Outside workspace" }, 404);
+      const entries = !relative
+        ? [
+            { name: "src", dir: true, size: 0 },
+            ...files.map((name) => ({ name, dir: false, size: longLine.length })),
+            ...(refreshed.has(pathname) ? [{ name: "new.ts", dir: false, size: 18 }] : []),
+          ]
+        : relative === "src"
+          ? [{ name: "ui", dir: true, size: 0 }]
+          : relative === "src/ui"
+            ? [{ name: "layout.ts", dir: false, size: 15 }]
+            : undefined;
       return entries
-        ? json({ kind: "dir", path, entries, truncated: false })
+        ? json({ kind: "dir", path: absolute, entries, truncated: false })
         : json({
             kind: "text",
-            path: "/repo/" + path,
+            path: absolute,
             size: longLine.length,
             truncated: false,
             content:
@@ -228,12 +258,18 @@ async function fixture(t) {
     }
     if (pathname === "/api/diff")
       return json({
-        top: "/repo",
-        branch: "feature/web-ui-v2",
+        top: workspaces.find((entry) => entry.id === ws)?.cwd,
+        branch: "feature/studio",
         base: "main",
         against: "HEAD",
         truncated: false,
-        files: [{ path: "src/ui/layout.ts", status: "modified", added: 1, removed: 1 }],
+        files: [
+          { path: "src/ui/layout.ts", status: "modified", added: 1, removed: 1 },
+          ...files.map((path) => ({ path, status: "modified", added: 2, removed: 1 })),
+          ...(refreshed.has(pathname)
+            ? [{ path: "new.ts", status: "added", added: 3, removed: 0 }]
+            : []),
+        ],
       });
     if (pathname === "/api/diff/file")
       return json({
@@ -272,13 +308,32 @@ async function fixture(t) {
         ],
         config: {
           capabilities: { projectPlugins: true },
+          accounts: ["team"],
           presets: [],
           models: [{ id: "codex", label: "Codex", backend: "codex" }],
           commands: [],
         },
       });
+      const resetsAt = Math.floor(time / 1000) + 5400;
+      send({
+        type: "system_status",
+        cpuUsage: 23,
+        memTotal: 8 * 1024 ** 3,
+        memUsed: 2 * 1024 ** 3,
+        quota: [
+          {
+            source: "codex",
+            label: "Codex",
+            fetchedAt: time,
+            fiveHour: { utilization: 0.82, resetsAt },
+            sevenDay: { utilization: 0.45, resetsAt },
+          },
+        ],
+      });
       ws.on("message", (raw) => {
         const item = JSON.parse(raw);
+        if (item.type === "refresh_workspace_git" && item.workspaceId === "lead")
+          send({ type: "workspace_updated", workspace: { ...workspaces[0], awaitsUser: true } });
         if (item.type === "load_messages")
           send({
             type: "workspace_messages",
@@ -318,7 +373,7 @@ async function fixture(t) {
     socketServer.close();
     server.close();
   });
-  return { origin: "http://127.0.0.1:" + server.address().port, paths };
+  return { origin: `http://127.0.0.1:${server.address().port}`, paths, hold };
 }
 
 function evaluate(browser, fn, ...args) {
@@ -400,11 +455,11 @@ function typography() {
     const style = getComputedStyle(parent);
     const px = parseFloat(style.fontSize);
     if (
-      (![11, 12, 13, 14].includes(px) &&
-        !(px === 16 && parent.closest(".yoke-prose")) &&
+      (![11, 12, 12.5, 13, 14].includes(px) &&
         !(px === 18 && parent.closest(".yoke-prose :is(h1,h2)"))) ||
       (/\p{Script=Han}/u.test(text) && px < 12) ||
-      !["400", "500", "600", "700"].includes(style.fontWeight)
+      (!["400", "500", "600", "700"].includes(style.fontWeight) &&
+        !(style.fontWeight === "510" && parent.closest('.canvas-tab[data-active="true"]')))
     )
       errors.push([text, style.fontSize, style.fontWeight]);
     for (let el = parent; el && el !== document.body; el = el.parentElement) {
@@ -424,30 +479,180 @@ async function checkText(browser) {
 
 async function shot(browser, name) {
   await evaluate(browser, () => document.fonts.ready.then(() => true));
+  assert.equal(
+    await evaluate(browser, () => {
+      const page = document.scrollingElement;
+      return page.scrollWidth <= innerWidth && page.scrollHeight <= innerHeight;
+    }),
+    true,
+    "Only pane contents should scroll, not the entire page",
+  );
   await writeFile(resolve(screenshots, name + ".png"), await browser.screenshot());
+}
+
+const tree = '.device-group[aria-label="Windows"] .resource-tree';
+const selectedFile = '.canvas-group:has([data-kind="file"])';
+
+async function refresh(browser, hold, changes) {
+  await until(browser, shown, `${tree} [aria-current="location"]`);
+  const gate = hold(changes ? "/api/diff" : "/api/file");
+  try {
+    await evaluate(
+      browser,
+      (selector) => {
+        const listing = document.querySelector(selector);
+        const scroll = listing.closest(".dock-scroll");
+        const rows = [
+          listing.querySelector('[aria-current="location"]'),
+          listing.querySelector('[aria-expanded="true"]'),
+          document.querySelector(".session-row[aria-current]"),
+          document.querySelector('.canvas-group[data-focused="true"] [aria-selected="true"]'),
+        ];
+        if (rows.some((row) => !row)) throw Error("Refresh requires selected and expanded rows");
+        scroll.scrollTop = 36;
+        if (!scroll.scrollTop) throw Error("Fixture should overflow its panel");
+        const initial = scroll.scrollTop;
+        let replaced = false;
+        const observer = new MutationObserver((changes) => {
+          for (const change of changes) {
+            for (const node of change.removedNodes)
+              if (rows.some((row) => node.contains(row))) replaced = true;
+            for (const node of change.addedNodes)
+              if (
+                node instanceof Element &&
+                (node.matches('.tree-note[role="status"]') ||
+                  node.querySelector('.tree-note[role="status"]'))
+              )
+                replaced = true;
+          }
+        });
+        observer.observe(document.querySelector(".studio-body"), {
+          childList: true,
+          subtree: true,
+        });
+        window.refreshStable = (done) => {
+          if (done) {
+            observer.disconnect();
+            delete window.refreshStable;
+          }
+          return (
+            !replaced &&
+            rows.every((row) => row.isConnected) &&
+            scroll.scrollTop === initial &&
+            rows[0].getAttribute("aria-current") === "location" &&
+            rows[1].getAttribute("aria-expanded") === "true" &&
+            rows[2].hasAttribute("aria-current") &&
+            rows[3].getAttribute("aria-selected") === "true"
+          );
+        };
+        return true;
+      },
+      tree,
+    );
+    await click(
+      browser,
+      changes ? '[aria-label="Refresh changes"]' : '[aria-label="Refresh files"]',
+    );
+    await Promise.race([
+      gate.started,
+      delay(6000, undefined, { ref: false }).then(() => assert.fail("Refresh sent no request")),
+    ]);
+    await until(browser, shown, ".session-row[aria-current] .live-dot");
+    assert.equal(
+      await evaluate(browser, () => window.refreshStable(false)),
+      true,
+      "Cached entries stay mounted while a response is pending",
+    );
+  } finally {
+    gate.release();
+  }
+  await until(browser, shown, `${tree} .tree-row`, "new.ts");
+  assert.equal(
+    await evaluate(browser, () => window.refreshStable(true)),
+    true,
+    "Applying a delta preserves the same folder, file, session and tab nodes",
+  );
+}
+
+async function usage(browser) {
+  await click(browser, '[aria-label="Usage"]');
+  await until(browser, shown, '.usage-details [role="meter"][aria-label="Codex · 5h"]', "82%");
+  assert.equal(
+    await evaluate(browser, () => {
+      const bar = document.querySelector(".usage-toggle").getBoundingClientRect();
+      const details = document.querySelector(".usage-details").getBoundingClientRect();
+      const tracks = [...document.querySelectorAll(".usage-summary .usage-track")];
+      return (
+        bar.height >= 26 &&
+        bar.height <= 28 &&
+        tracks.length === 2 &&
+        tracks.every((track) => track.offsetWidth > 5 && track.offsetHeight === 3) &&
+        details.left >= 0 &&
+        details.right <= innerWidth &&
+        details.bottom < bar.top &&
+        details.top >= 0
+      );
+    }),
+    true,
+    "Usage must open above the single-line bar and fit the viewport",
+  );
+  await browser.press("Escape");
+  await until(browser, () => !document.querySelector(".usage-details"));
+}
+
+async function follow(browser) {
+  const actor = '.perspectives [aria-label="Follow Architect · 界面重构 · Lead"]';
+  assert.equal(
+    await evaluate(
+      browser,
+      (selector) => {
+        const glyph = document.querySelector(selector).querySelector("[data-glyph]");
+        const label = document.querySelector('.perspectives [aria-pressed="true"] span:last-child');
+        return glyph.offsetWidth > 0 && label.scrollWidth <= label.clientWidth;
+      },
+      actor,
+    ),
+    true,
+    "Inactive agent symbols and the workspace label should remain visible",
+  );
+  await click(browser, actor);
+  await until(browser, shown, ".trace-scroll", "Test line 16");
+  await click(browser, '[aria-label="Pause following"]');
+  await click(browser, '[aria-label="Resume following"]');
+  await click(browser, '.perspectives [aria-label="Workspace"]');
+  await until(
+    browser,
+    () =>
+      document.querySelectorAll(".canvas-group").length === 1 &&
+      !!document.querySelector('.canvas-content[data-kind="chat"]') &&
+      !document.querySelector(".trace-scroll"),
+  );
 }
 
 for (const name of ["Edge", "Firefox"]) {
   test(name + " built Web UI", { timeout: 110_000 }, async (t) => {
     await mkdir(screenshots, { recursive: true });
-    const { origin, paths } = await fixture(t);
+    const { origin, paths, hold } = await fixture(t);
     const browser = await headless(name, t);
     const label = name.toLowerCase();
     t.diagnostic("headless " + browser.version);
     const url = origin + "/#/workspace/lead";
     await browser.viewport(1512, 930);
     await browser.navigate(url);
-    await until(browser, shown, ".chat-crumb-title", "界面重构");
+    await until(browser, shown, '.canvas-tab [role="tab"]', "界面重构");
     if (await evaluate(browser, () => document.documentElement.dataset.theme === "light"))
-      await click(browser, '[aria-label="Theme"]');
+      await click(browser, '[aria-label="Dark theme"]');
+    await usage(browser);
     await until(browser, shown, ".trajectory-summary", "Worked for");
+    await until(browser, shown, ".katex");
+    await follow(browser);
     await until(browser, shown, ".katex");
     assert.equal(
       await evaluate(
         browser,
         () => getComputedStyle(document.querySelector(".yoke-prose")).fontSize,
       ),
-      "16px",
+      "14px",
     );
     await click(browser, ".trajectory-summary");
     await click(browser, ".trajectory-toggle", "Thought");
@@ -485,22 +690,118 @@ for (const name of ["Edge", "Firefox"]) {
         Math.floor(rect.x + delta),
       );
     }
-    await drag('[aria-label="Resize Explorer"]', 40);
-    await until(browser, () => Number(localStorage.getItem("agent-team.explorer.width")) >= 298);
-    await drag('[aria-label="Resize chat and stage"]', 78);
-    await until(browser, () => Number(localStorage.getItem("agent-team.stage.chatRatio")) > 50);
-    await click(browser, '[aria-label="Swap panes"]');
-    await until(browser, () => document.querySelector(".shell-panes").dataset.side === "left");
-
-    await click(browser, '[aria-label="Files"]');
-    await click(browser, ".explorer-tree-row", "src");
-    await until(browser, shown, ".explorer-tree-row", "src/ui");
-    for (const file of files.slice(0, 9)) await click(browser, ".explorer-tree-row", file);
-    assert.ok(paths.every(({ ws }) => ws === "lead"));
-    const tabbar = ".stage-tab-track";
+    await drag('[aria-label="Resize sidebar"]', 40);
+    await until(browser, () => document.querySelector(".studio-dock").clientWidth >= 285);
+    async function arrange(name) {
+      await click(browser, '[aria-label="Files panel actions"]');
+      await click(browser, '[role="menuitem"]', name);
+    }
+    await arrange("Side by side");
+    await until(browser, shown, '[aria-label="Resize panel widths"]');
+    await drag('[aria-label="Resize panel widths"]', 32);
     await until(
       browser,
-      () => document.querySelector(".stage-tab-edges").dataset.scrollStart === "true",
+      () => document.querySelector('.dock-panel[aria-label="Files"]').clientWidth > 252,
+    );
+    await arrange("Merge as tabs");
+    await until(browser, shown, '.dock-panel[aria-label="Files and sessions"]');
+    await click(browser, '.dock-grip[aria-label="Sessions"]');
+    await until(browser, shown, ".session-row", "Android device workspace");
+    await click(browser, '.dock-grip[aria-label="Files"]');
+    await arrange("Stack panels");
+    await until(browser, shown, '[aria-label="Resize panel heights"]');
+    await click(browser, '.dock-grip[aria-label="Sessions"]');
+    await until(
+      browser,
+      () => document.querySelector('.dock-panel[aria-label="Sessions"]').offsetHeight <= 34,
+    );
+    await click(browser, '.dock-grip[aria-label="Sessions"]');
+    await until(browser, shown, ".session-row");
+
+    const focused = '.canvas-group[data-focused="true"]';
+    await click(browser, `${focused} [aria-label="Group actions"]`);
+    await click(browser, '[role="menuitem"]', "Merge with adjacent group");
+    await until(browser, () => document.querySelectorAll(".canvas-group").length === 1);
+    await click(browser, '[aria-label="Split right"]');
+    await until(
+      browser,
+      () => document.querySelector(".canvas-group [role=tabpanel]")?.dataset.kind === "chat",
+    );
+    const [from, y, to] = JSON.parse(
+      await evaluate(browser, () => {
+        const source = document
+          .querySelector('.canvas-group:has([data-kind="trace"]) [role="tab"]')
+          .getBoundingClientRect();
+        const target = document
+          .querySelector('.canvas-group:has([data-kind="chat"]) .canvas-strip')
+          .getBoundingClientRect();
+        return JSON.stringify(
+          [
+            source.left + source.width / 2,
+            source.top + source.height / 2,
+            target.left + target.width / 2,
+          ].map(Math.round),
+        );
+      }),
+    );
+    await browser.drag(from, y, to);
+    await until(
+      browser,
+      () =>
+        document.querySelectorAll(".canvas-group").length === 1 &&
+        document.querySelectorAll(".canvas-tab").length === 2,
+    );
+    await click(browser, '[aria-label="Split right"]');
+    await until(browser, shown, '.canvas-content[data-kind="trace"]');
+    const divider = '[aria-label="Resize groups"]';
+    const before = await evaluate(
+      browser,
+      (selector) => Number(document.querySelector(selector).getAttribute("aria-valuenow")),
+      divider,
+    );
+    await drag(divider, 78);
+    await until(
+      browser,
+      (selector, initial) =>
+        Number(document.querySelector(selector).getAttribute("aria-valuenow")) > initial + 68,
+      divider,
+      before,
+    );
+    const width = await evaluate(
+      browser,
+      (selector) => document.querySelector(selector).getAttribute("aria-valuenow"),
+      divider,
+    );
+    const maximize = () =>
+      evaluate(browser, () =>
+        document
+          .querySelector('.canvas-group[data-focused="true"] .canvas-bar')
+          .dispatchEvent(new MouseEvent("dblclick", { bubbles: true })),
+      );
+    await maximize();
+    await until(browser, shown, '[aria-label="Restore groups"]');
+    await maximize();
+    await until(browser, shown, divider);
+
+    await click(browser, `${tree} .tree-row`, "src");
+    await until(browser, shown, `${tree} .tree-row`, "src / ui");
+    await click(browser, `${tree} .tree-row`, "layout.ts");
+    await refresh(browser, hold, false);
+    for (const file of files.slice(0, 9)) await click(browser, `${tree} .tree-row`, file);
+    await until(browser, shown, `${selectedFile} [aria-selected="true"]`, files[8]);
+    assert.ok(paths.some(({ ws, path }) => ws === "worker" && path === "/mobile"));
+    assert.ok(paths.some(({ ws, path }) => ws === "lead" && path === "/repo/src/ui/layout.ts"));
+    assert.ok(
+      paths.every(({ ws, path }) =>
+        ws === "lead" ? path.startsWith("/repo") : ws === "worker" && path === "/mobile",
+      ),
+    );
+    const tabbar = `${selectedFile} .canvas-tabs`;
+    await until(
+      browser,
+      () =>
+        document.querySelector('.canvas-group:has([data-kind="file"]) .canvas-strip').dataset
+          .scrollStart === "true",
     );
     await evaluate(
       browser,
@@ -530,32 +831,36 @@ for (const name of ["Edge", "Firefox"]) {
       ),
       true,
     );
-    await evaluate(browser, () =>
-      document
-        .querySelector('[role="tab"][aria-selected="true"]')
-        .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })),
-    );
+    const context = () =>
+      evaluate(browser, () =>
+        document
+          .querySelector('.canvas-group:has([data-kind="file"]) [role="tab"][aria-selected="true"]')
+          .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })),
+      );
+    await context();
     await click(browser, '[role="menuitem"]', "Pin");
-    await evaluate(browser, () =>
-      document
-        .querySelector('[role="tab"][aria-selected="true"]')
-        .dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true })),
-    );
+    await context();
     await click(browser, '[role="menuitem"]', "Close to the Right");
-    await until(browser, () => document.querySelectorAll('[role="tab"]').length === 1);
-    await click(browser, '[aria-label="Close stage"]');
-    await until(browser, shown, ".stage-tab-pin");
+    await until(
+      browser,
+      (selector) => document.querySelectorAll(selector).length === 1,
+      `${tabbar} [role="tab"]`,
+    );
+    await click(browser, `${tree} .tree-row`, files[0]);
+    await context();
+    await click(browser, '[role="menuitem"]', "Close All");
+    await until(browser, shown, `${tabbar} [data-pinned="true"]`);
     await until(browser, () => !!document.querySelector(".code-overflow[data-scroll-end='true']"));
     assert.equal(
       await evaluate(browser, () => {
-        const view = document.querySelector(".content-stage .code-view");
+        const view = document.querySelector(".canvas-content .code-view");
         if (!view || view.clientHeight < 120 || view.scrollHeight <= view.clientHeight + 100)
           return false;
         view.scrollTop = 240;
         return view.scrollTop >= 100;
       }),
       true,
-      "Opened file preview must scroll vertically inside Content Stage",
+      "An open file preview must scroll vertically inside its group",
     );
     const quoteContrast = () => {
       const btn = document.querySelector(".yoke-quote-ask");
@@ -579,23 +884,30 @@ for (const name of ["Edge", "Firefox"]) {
       ].sort((a, b) => b - a);
       return (a + 0.05) / (b + 0.05);
     };
-    await click(browser, ".content-stage .code-gutter");
+    await click(browser, ".canvas-content .code-gutter");
     await until(browser, shown, ".yoke-quote-ask", "Ask in chat");
     assert.ok((await evaluate(browser, quoteContrast)) >= 7, "Quote button readable in Dark mode");
-    await click(browser, '[aria-label="Theme"]');
+    await click(browser, '[aria-label="Light theme"]');
     await until(browser, () => document.documentElement.dataset.theme === "light");
     assert.ok((await evaluate(browser, quoteContrast)) >= 7, "Quote button readable in Light mode");
     await click(browser, '[aria-label="Clear line selection"]');
-    await click(browser, '[aria-label="Projects"]');
+    await click(browser, '[aria-label="Switch project"]');
+    await until(browser, shown, ".index-link", "Yoke");
+    await evaluate(browser, () =>
+      document.querySelector('.project-row[data-current="true"] .index-link').focus(),
+    );
+    await click(browser, '[aria-label="Pin Yoke"]');
+    await until(browser, shown, ".project-list h3", "Pinned");
     await checkText(browser);
     await shot(browser, label + "-light-desktop");
+    await click(browser, '[aria-label="Back to panels"]');
 
     await evaluate(browser, () =>
       document.body.dispatchEvent(
         new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true, cancelable: true }),
       ),
     );
-    await until(browser, shown, ".quick-open-item", "Swap panes");
+    await until(browser, shown, ".quick-open-item", "Browse projects");
     assert.equal(
       await evaluate(browser, () => {
         const hint = document.querySelector(".quick-open-hint");
@@ -623,65 +935,77 @@ for (const name of ["Edge", "Firefox"]) {
     );
     await browser.press("Escape");
     await until(browser, () => !document.querySelector(".quick-open"));
-    await click(browser, '[aria-label="Changes"]');
-    await click(browser, '[aria-label="View as list"]');
-    await click(browser, ".explorer-tree-row", "layout.ts");
+    await click(browser, '[aria-label="Show Changes"]');
+    await click(browser, `${tree} .tree-row`, "layout.ts");
+    await refresh(browser, hold, true);
+    await arrange("View as list");
+    await until(browser, shown, `${tree}[aria-label="Changes list"]`);
+    await click(browser, `${tree} .tree-row`, "layout.ts");
     await click(browser, ".diff-mode button", "Split");
     await until(browser, shown, ".split-diff", "const side");
-    await click(browser, '[aria-label="Open Operations in stage"]');
+    await click(browser, '[aria-label="Open Operations"]');
     await until(browser, shown, '.plugin-workspace-view iframe[sandbox="allow-scripts"]');
     const headers = await fetch(origin + webAppFramePath);
     assert.equal(headers.headers.get("connection-allowlist"), "()");
     await click(browser, '[aria-label="Devices"]');
-    await click(browser, ".explorer-body button", "Open live screen");
-    await click(browser, ".content-stage .live-viewport-heading button");
+    await until(browser, shown, '.yoke-device-section[aria-label="Android"]', "Online");
+    await click(browser, '[aria-label="Show Files"]');
+    await click(browser, ".resource-link", "Android screen");
+    await click(browser, ".canvas-content .live-viewport-heading button");
     await until(
       browser,
       shown,
-      ".content-stage .live-viewport[data-open='true']",
+      ".canvas-content .live-viewport[data-open='true']",
       "Android screen",
     );
-    await click(browser, '[aria-label="Chats"]');
-    await click(browser, ".explorer-workspace-action", "临时讨论");
+    await click(browser, '[aria-label="Switch project"]');
+    await click(browser, ".index-link", "Temporary chats");
+    await until(browser, shown, ".session-row[aria-current]", "临时讨论");
     assert.equal(
       await evaluate(
         browser,
         () =>
-          !document.querySelector(".stage-tabbar") && !document.querySelector(".chat-stage-chip"),
+          document.querySelectorAll(".canvas-tab").length === 1 &&
+          !!document.querySelector('.canvas-content[data-kind="chat"]'),
       ),
       true,
     );
-    await click(browser, '[aria-label="Files"]');
-    await until(browser, shown, ".explorer-empty", "No workspace");
+    await until(browser, shown, ".panel-note", "This chat has no working directory");
     await until(
       browser,
-      () => document.querySelector('[aria-label="Files"]').dataset.unavailable === "true",
+      () =>
+        !document.querySelector('[aria-label="Files tree"]') &&
+        !!document.querySelector(".conversation textarea"),
     );
     assert.equal(
       await evaluate(
         browser,
         () => getComputedStyle(document.querySelector(".yoke-composer")).maxWidth,
       ),
-      "800px",
+      "720px",
     );
 
     await browser.navigate("about:blank");
     await browser.navigate(url);
     await until(
       browser,
-      () =>
-        document.querySelector(".shell-panes")?.dataset.side === "left" &&
+      (selector, expected) =>
+        document.querySelector(selector)?.getAttribute("aria-valuenow") === expected &&
+        document.querySelector(".canvas-group [role=tabpanel]")?.dataset.kind === "chat" &&
+        document.querySelector('.canvas-tab [data-pinned="true"]') &&
         document.documentElement.dataset.theme === "light",
+      divider,
+      width,
     );
     await browser.viewport(414, 820);
     await until(browser, shown, '[aria-label="Open navigation"]');
     await evaluate(browser, () => document.querySelector('[aria-label="Open navigation"]').focus());
     await browser.press("Enter");
-    await until(browser, shown, ".shell-navigation");
+    await until(browser, shown, '.studio-dock[role="dialog"]');
     await browser.press("Tab");
     assert.equal(
       await evaluate(browser, () =>
-        document.querySelector(".shell-navigation").contains(document.activeElement),
+        document.querySelector(".studio-dock").contains(document.activeElement),
       ),
       true,
       "Tab stays inside the navigation drawer",
@@ -693,28 +1017,44 @@ for (const name of ["Edge", "Firefox"]) {
     );
     if (browser.touch) await browser.touch();
     await click(browser, '[aria-label="Open navigation"]');
-    await click(browser, '[aria-label="Open"]');
-    if (!(await evaluate(browser, shown, ".open-close")))
-      await click(browser, '[aria-label="Open navigation"]');
+    await click(browser, '[aria-label="Projects"]');
+    await until(browser, shown, ".project-list h3", "Pinned");
     if (browser.touch)
       assert.equal(
-        await evaluate(
-          browser,
-          () => getComputedStyle(document.querySelector(".open-close")).opacity,
+        await evaluate(browser, () =>
+          document
+            .querySelector('.project-row[data-current="true"] .icon-button')
+            .checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }),
         ),
-        "1",
+        true,
+        "Project pin controls should remain visible on touchscreens",
       );
+    await click(browser, '[aria-label="Back to panels"]');
+    await usage(browser);
     await shot(browser, label + "-light-narrow");
-    await click(browser, '[aria-label="Theme"]');
-    await click(browser, '[aria-label="Close navigation"]');
+    await click(browser, '[aria-label="Close drawer"]');
+    await until(browser, () => !document.querySelector(".studio-header").inert);
+    await click(browser, '[aria-label="Dark theme"]');
+    await click(browser, '.canvas-tab [role="tab"]', "界面重构");
+    await until(browser, shown, ".conversation textarea");
     await checkText(browser);
     await shot(browser, label + "-dark-narrow");
     await click(browser, '[aria-label="Open navigation"]');
-    await click(browser, '[aria-label="Files"]');
-    await click(browser, ".explorer-tree-row", files[2]);
-    await until(browser, shown, ".stage-tabbar", "Chat");
-    await click(browser, ".stage-back", "Chat");
-    await until(browser, shown, ".chat-pane textarea");
+    await click(browser, `${tree} .tree-row`, files[2]);
+    await until(browser, shown, ".canvas-content .code-view");
+    await until(browser, shown, '.canvas-tab [aria-selected="true"]', files[2]);
+    assert.equal(
+      await evaluate(browser, () => {
+        const close = document.querySelector('.canvas-tab[data-active="true"] .canvas-tool');
+        return (
+          close.checkVisibility({ checkOpacity: true }) && getComputedStyle(close).opacity === "1"
+        );
+      }),
+      true,
+      "Active tab close controls should remain available on mobile",
+    );
+    await click(browser, '.canvas-tab [role="tab"]', "界面重构");
+    await until(browser, shown, ".conversation textarea");
     assert.deepEqual(browser.errors(), []);
   });
 }

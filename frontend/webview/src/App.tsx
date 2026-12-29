@@ -4,15 +4,15 @@ import { useServer } from "./state/useServer";
 import { NavigationContext, useNavigation } from "./core/navigation";
 import { useWorkspaceControllers } from "./core/controllers/useWorkspaceControllers";
 import { SettingsDialog } from "./workspace/SettingsDialog";
-import { Shell } from "./shell/Shell";
+import { Studio } from "./studio/Studio";
 import { closePeerConnections, focusPeer, syncPeerWorkspaces } from "./transport/browser-peer-pool";
 import { SurfaceProvider } from "./surface/SurfaceProvider";
 import { detectLocalNode } from "./surface/local-node";
-import "./shell/board.css";
-import "./shell/previews.css";
-import "./shell/stream.css";
-import "./shell/controls.css";
-import "./ui/neutral.css";
+import "./project/board.css";
+import "./panels/previews.css";
+import "./chat/stream.css";
+import "./ui/dialogs.css";
+import "./ui/design.css";
 
 export function App() {
   const server = useServer();
@@ -99,7 +99,7 @@ export function App() {
                 : undefined,
           }}
         >
-          <Shell {...props} />
+          <Studio {...props} />
           {route.settings &&
             (server.initialized ||
               route.settings === "Appearance" ||

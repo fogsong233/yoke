@@ -2,7 +2,12 @@
   position: relative;
   flex-shrink: 0;
 }
-.permissions-button .rail-count {
+.permissions-button .permission-count {
+  position: absolute;
+  padding: 0 3px;
+  min-width: 12px;
+  border-radius: 8px;
+  font: 10px/13px var(--font-ui);
   top: -2px;
   right: -3px;
   background: var(--accent-solid);
@@ -40,12 +45,12 @@
 .permission-presets {
   margin-bottom: 10px;
 }
-.permission-navigation .shell-icon,
+.permission-navigation .icon-button,
 .permission-line > :last-child:not(:first-child) {
   margin-left: auto;
 }
-.permission-navigation .shell-action[aria-pressed="true"],
-.permission-presets .shell-action[aria-pressed="true"] {
+.permission-navigation .text-button[aria-pressed="true"],
+.permission-presets .text-button[aria-pressed="true"] {
   color: var(--text-strong);
   background: var(--bg-active);
   font-weight: 600;
@@ -76,7 +81,7 @@
   margin-top: 8px;
   justify-content: flex-end;
 }
-.permission-actions .shell-action {
+.permission-actions .text-button {
   margin-right: auto;
 }
 .permission-scopes {

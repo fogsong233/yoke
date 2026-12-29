@@ -30,7 +30,7 @@ function panel(
 ) {
   const requests: TransferRequest[] = [];
   const fetch = vi.fn(async (url: string, options?: RequestInit) => {
-    if (!options) return Response.json(view);
+    if (!options || url.startsWith("api/file?")) return Response.json(view);
     if (url.startsWith("api/file/raw?")) return new Response(data);
     expect(url).toBe("api/transfer?ws=" + encodeURIComponent(owner));
     expect(options).toMatchObject({
@@ -217,7 +217,13 @@ it.each(["dark", "light"])(
     fireEvent.click(ui.getByText("Upload"));
     expect(click).toHaveBeenCalledOnce();
     fireEvent.change(input, { target: { files: [file] } });
-    await waitFor(() => expect(ui.fetch.mock.calls.filter(([, init]) => !init)).toHaveLength(2));
+    await waitFor(() =>
+      expect(
+        ui.fetch.mock.calls.filter(
+          ([url, init]) => url.startsWith("api/file?") && init?.signal instanceof AbortSignal,
+        ),
+      ).toHaveLength(2),
+    );
     expect(ui.requests).toEqual([
       { op: "create", name, size: bytes.length, dir: "docs" },
       {

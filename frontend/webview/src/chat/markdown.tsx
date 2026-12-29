@@ -76,7 +76,7 @@ export function CodeBlock({ children, node, ...rest }: ComponentProps<"pre"> & E
         <span>{langName ?? "Code"}</span>
         <button
           type="button"
-          className="shell-action"
+          className="text-button"
           aria-pressed={wrap}
           onClick={() => setWrap(!wrap)}
         >

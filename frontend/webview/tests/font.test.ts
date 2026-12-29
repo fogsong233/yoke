@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import main from "../src/main.tsx?raw";
-import css from "../src/ui/neutral.css?raw";
+import css from "../src/ui/design.css?raw";
 
 describe("the bundled font", () => {
   const sheets = import.meta.glob<string>("../src/fonts/sarasa-mono-sc/*/result.css", {

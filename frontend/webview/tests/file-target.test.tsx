@@ -10,7 +10,7 @@ const book: FileView = { kind: "binary", path: "D:\\repo\\docs\\book.bin", size:
 function panel(view: FileView, hostId?: string, roots: FileRoot[] = []) {
   const fetch = vi.fn((_url: string, options?: RequestInit) =>
     Promise.resolve(
-      options
+      options?.method === "POST"
         ? Response.json({ error: "Device went offline" }, { status: 503 })
         : Response.json(view),
     ),
@@ -24,7 +24,9 @@ function panel(view: FileView, hostId?: string, roots: FileRoot[] = []) {
 
 function opened({ fetch, path }: ReturnType<typeof panel>, ws: string) {
   expect(fetch).toHaveBeenCalledTimes(2);
-  expect(fetch.mock.calls[0]).toEqual(["api/file?ws=other&path=" + encodeURIComponent(path)]);
+  expect(fetch.mock.calls[0][0]).toBe("api/file?ws=other&path=" + encodeURIComponent(path));
+  expect(fetch.mock.calls[0][1]?.signal).toBeInstanceOf(AbortSignal);
+  expect(fetch.mock.calls[0][1]?.method).toBeUndefined();
   const [url, options] = fetch.mock.calls[1];
   expect(url).toBe("api/transfer?ws=" + encodeURIComponent(ws));
   expect(options).toMatchObject({ mode: "same-origin", method: "POST" });

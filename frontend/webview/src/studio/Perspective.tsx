@@ -1,0 +1,279 @@
+import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { SurfaceContext } from "../surface/surface-context";
+import type { SurfaceInfo } from "../surface/types";
+import { resolveCrossDeviceFileOwner } from "../core/file-target";
+import { agentState } from "../workspace/agents";
+import { AgentGlyph } from "../workspace/avatar";
+import { Icon } from "../ui/icons";
+import { Menu, Tool } from "../ui/Tool";
+import type { Content } from "../layout";
+import type { StudioProps } from "./types";
+import type { Workspace, AgentInfo } from "../state/useServer";
+
+type Actor = { workspace: Workspace; agent: AgentInfo };
+type Lens = { owner: string; id: string; origin: string; paused: boolean };
+export function agentResource(
+  { workspace, agent }: Actor,
+  surfaces: SurfaceInfo[],
+  server: StudioProps["server"],
+): Content | undefined {
+  const screen = surfaces.find(
+    (s) => s.controller?.workspaceId === workspace.id && s.controller.agentId === agent.id,
+  );
+  if (screen)
+    return { kind: "screen", hostId: screen.hostId, surfaceId: screen.id, title: screen.title };
+  for (let i = workspace.messages.length - 1; i >= 0; i--) {
+    const msg = workspace.messages[i];
+    if (msg.kind !== "agent" || msg.agentId !== agent.id) continue;
+    const events = msg.events ?? [];
+    for (let j = events.length - 1; j >= 0; j--) {
+      const event = events[j];
+      if (event.kind !== "tool_use") continue;
+      const path = event.toolInput?.file_path ?? event.toolInput?.file_paths?.[0];
+      if (path) {
+        const target = resolveCrossDeviceFileOwner({
+          refPath: path,
+          sourceWsId: workspace.id,
+          workspaces: server.workspaces,
+          projects: server.projects,
+          hosts: server.hosts,
+        });
+        if (target.kind === "workspace")
+          return { kind: "file", owner: target.workspaceId, ref: { path } };
+      }
+      const command = event.toolInput?.command;
+      if (command && event.toolUseId)
+        return {
+          kind: "trace",
+          trace: {
+            id: event.toolUseId,
+            command,
+            title: event.toolName ?? "Command",
+            output: event.toolResult ?? "",
+            durationMs: event.durationMs,
+            error: event.toolResultIsError,
+          },
+        };
+    }
+    break;
+  }
+  if (workspace.view)
+    return {
+      kind: "plugin",
+      owner: workspace.id,
+      viewId: workspace.view.viewId,
+      title: workspace.name,
+    };
+}
+
+export function usePerspective(
+  { server, controllers: { session, inspector } }: StudioProps,
+  scope: string,
+) {
+  const [lens, set] = useState<Lens>();
+  const [carry, setCarry] = useState<Content>();
+  const { surfaces } = useContext(SurfaceContext);
+  const actors = inspector.tasks.sessions
+    .filter((w) => w.archivedAt == null && w.view?.mode !== "standalone")
+    .flatMap((workspace) => workspace.agents.map((agent) => ({ workspace, agent })));
+  const current = actors.find((a) => a.workspace.id === lens?.owner && a.agent.id === lens?.id);
+  const { activeWs, selectMember } = session;
+  const following = current && current.workspace.id === activeWs?.id ? current : undefined;
+  const paused = !!lens?.paused;
+  function hold() {
+    set((prev) => (prev && !prev.paused ? { ...prev, paused: true } : prev));
+  }
+  function leave(next?: string) {
+    if (lens) selectMember(null);
+    set(undefined);
+    if (next && next !== activeWs?.id) session.openWorkspace(next);
+  }
+  function choose(actor?: Actor, keep?: Content) {
+    if (!actor) {
+      setCarry(keep);
+      leave(lens?.origin);
+      return;
+    }
+    const { workspace, agent } = actor;
+    if (lens && actor.workspace.id !== lens.owner) selectMember(null);
+    set({
+      owner: workspace.id,
+      id: agent.id,
+      origin: lens?.origin ?? activeWs?.id ?? workspace.id,
+      paused: false,
+    });
+    if (workspace.id !== activeWs?.id) session.openWorkspace(workspace.id);
+  }
+  const watching = !!following;
+  useLayoutEffect(() => {
+    if (!lens) return;
+    if (!watching) {
+      set(undefined);
+      return;
+    }
+    selectMember(lens.id);
+  }, [lens, watching, selectMember]);
+  useEffect(() => {
+    if (!watching || paused) return;
+    const onSelection = () => {
+      const selection = getSelection();
+      if (
+        selection &&
+        !selection.isCollapsed &&
+        document.querySelector("main")?.contains(selection.anchorNode)
+      )
+        hold();
+    };
+    document.addEventListener("selectionchange", onSelection);
+    return () => document.removeEventListener("selectionchange", onSelection);
+  }, [watching, paused]);
+  const latest =
+    following &&
+    following.workspace.messages
+      .slice()
+      .reverse()
+      .find((m) => m.kind === "agent" && m.agentId === following.agent.id);
+  const details = following && !paused && latest?.detail === "summary" ? latest.id : undefined;
+  const { onLoadDetails } = session;
+  useEffect(() => {
+    if (details && server.connected) onLoadDetails(details);
+  }, [details, server.connected, server.connectionGeneration, onLoadDetails]);
+  const resource = following && !paused ? agentResource(following, surfaces, server) : undefined;
+  return {
+    actors,
+    following,
+    paused,
+    hold,
+    choose,
+    leave,
+    resource,
+    carry,
+    setCarry,
+    scope: following ? JSON.stringify([scope, following.workspace.id, following.agent.id]) : scope,
+  };
+}
+
+export function Perspective({
+  view,
+  selection,
+}: {
+  view: ReturnType<typeof usePerspective>;
+  selection?: Content;
+}) {
+  const { actors, following, choose, hold, paused } = view;
+  const visible = actors.slice(0, 3);
+  if (following && !visible.includes(following)) visible[2] = following;
+  const list = [undefined, ...visible];
+  const active = list.indexOf(following);
+  const [preview, setPreview] = useState<number>();
+  const drag = useRef<{ x: number; start: number; moved: boolean }>(null);
+  const bar = useRef<HTMLDivElement>(null);
+  const index = preview ?? active;
+  const selected = list[index];
+  useLayoutEffect(() => {
+    bar.current?.children[active]?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [active]);
+  return (
+    <>
+      <div
+        className="perspectives"
+        role="group"
+        ref={bar}
+        aria-label="Perspective"
+        onKeyDown={(e) => {
+          if (e.key === "Escape") {
+            drag.current = null;
+            setPreview(undefined);
+            return;
+          }
+          const next = {
+            ArrowLeft: (active + list.length - 1) % list.length,
+            ArrowRight: (active + 1) % list.length,
+            Home: 0,
+            End: list.length - 1,
+          }[e.key];
+          if (next !== undefined) {
+            e.preventDefault();
+            choose(list[next]);
+            (bar.current?.children[next] as HTMLElement)?.focus({ preventScroll: true });
+          }
+        }}
+        onPointerMove={(e) => {
+          const start = drag.current;
+          if (!start || !e.buttons || (!start.moved && Math.abs(e.clientX - start.x) < 5)) return;
+          if (!start.moved) e.currentTarget.setPointerCapture?.(e.pointerId);
+          start.moved = true;
+          setPreview(
+            Math.max(
+              0,
+              Math.min(list.length - 1, start.start + Math.round((e.clientX - start.x) / 34)),
+            ),
+          );
+        }}
+        onPointerUp={() => {
+          if (drag.current?.moved) choose(selected);
+          setPreview(undefined);
+        }}
+        onPointerCancel={() => {
+          drag.current = null;
+          setPreview(undefined);
+        }}
+      >
+        {list.map((actor, i) => {
+          const label = actor
+            ? `Follow ${actor.agent.name} · ${actor.workspace.name}`
+            : "Workspace";
+          return (
+            <button
+              type="button"
+              key={actor ? JSON.stringify([actor.workspace.id, actor.agent.id]) : "workspace"}
+              aria-label={label}
+              title={label}
+              tabIndex={i === active ? 0 : -1}
+              aria-pressed={i === index}
+              onPointerDown={(e) => {
+                if (e.button === 0) drag.current = { x: e.clientX, start: i, moved: false };
+              }}
+              onClick={(e) => {
+                if (!e.detail || !drag.current?.moved) choose(actor);
+              }}
+            >
+              {actor ? (
+                <AgentGlyph agent={actor.agent} size={15} />
+              ) : (
+                <Icon name="view" size={15} />
+              )}
+              <span>{actor?.agent.name ?? "Workspace"}</span>
+            </button>
+          );
+        })}
+      </div>
+      {actors.length > visible.length && (
+        <Menu
+          label="All agents"
+          items={actors.map(({ workspace, agent }) => ({
+            key: JSON.stringify([workspace.id, agent.id]),
+            label: [agent.name, workspace.name].join(" · "),
+            run: () => choose({ workspace, agent }),
+          }))}
+        />
+      )}
+      {following && (
+        <div className="follow-actions">
+          <Tool
+            label={paused ? "Resume following" : "Pause following"}
+            icon={paused ? "play" : "pause"}
+            onClick={() => (paused ? choose(following) : hold())}
+          />
+          <small>{paused ? "Paused" : agentState(following.agent)}</small>
+          <Tool
+            label="Keep in workspace"
+            icon="pin"
+            disabled={!selection}
+            onClick={() => choose(undefined, selection)}
+          />
+        </div>
+      )}
+    </>
+  );
+}

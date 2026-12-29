@@ -102,12 +102,13 @@ export const DEFAULT_BRANCH = /^(main|master)$/;
 export function fileRoots(sessions: Workspace[]): FileRoot[] {
   const live = sessions.filter((w) => w.archivedAt == null && !w.task && w.cwd);
   const multipleHosts = new Set(live.map((w) => w.hostId)).size > 1;
-  const seen = new Set<string>();
+  const seen = new Map<string, Set<string>>();
   const out: FileRoot[] = [];
   for (const w of live) {
-    const key = JSON.stringify([w.hostId, w.cwd]);
-    if (seen.has(key)) continue;
-    seen.add(key);
+    const paths = seen.get(w.hostId) ?? new Set<string>();
+    if (paths.has(w.cwd)) continue;
+    paths.add(w.cwd);
+    seen.set(w.hostId, paths);
     const name = w.cwd.split(/[\\/]/).filter(Boolean).pop() ?? w.cwd;
     const label = w.git?.branch ? `${name} · ${w.git.branch}` : name;
     out.push({

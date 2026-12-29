@@ -2,10 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { fileTarget, type FileRef } from "../../chat/fileRef";
 import { resolveCrossDeviceFileOwner } from "../file-target";
 import { fileRoots, scopeSessions } from "../../panels/scope";
-import type { SessionInfo } from "../../shell/BoardStage";
+import type { SessionInfo } from "../../project/BoardStage";
 import { isAgentActive } from "../../workspace/agents";
 import { useFlag } from "../navigation";
 import type { WorkspaceContext } from "./useWorkspaceControllers";
+import { useStableRows } from "./useStableRows";
 
 export type InspectorController = ReturnType<typeof useInspectorController>;
 export function useInspectorController({
@@ -92,25 +93,17 @@ export function useInspectorController({
       nav.patch({ board: undefined }, "replace");
   }, [server.initialized, boardProjectId, boardProject, nav]);
   const closeBoard = useCallback(() => nav.patch({ board: undefined }, "close"), [nav]);
-  const sessionsKey = workspaces
-    .map((w) => {
-      const state =
-        w.archivedAt != null ? "archived" : w.agents.some(isAgentActive) ? "working" : "idle";
-      return `${w.id}\u0000${w.name}\u0000${state}`;
-    })
-    .join("\u0001");
+  const sessions = useStableRows(
+    workspaces.map((w): SessionInfo & { id: string } => ({
+      id: w.id,
+      name: w.name,
+      state: w.archivedAt != null ? "archived" : w.agents.some(isAgentActive) ? "working" : "idle",
+    })),
+    (a, b) => a.id === b.id && a.name === b.name && a.state === b.state,
+  );
   const boardSessions = useMemo(
-    () =>
-      new Map(
-        sessionsKey
-          .split("\u0001")
-          .filter(Boolean)
-          .map((entry) => {
-            const [id, name, state] = entry.split("\u0000");
-            return [id, { name, state } as SessionInfo];
-          }),
-      ),
-    [sessionsKey],
+    () => new Map(sessions.map(({ id, name, state }) => [id, { name, state }])),
+    [sessions],
   );
   const boardLead =
     boardProject?.leadWorkspaceId && workspaces.some((w) => w.id === boardProject.leadWorkspaceId)

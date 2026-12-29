@@ -1,6 +1,4 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { archivedWorkspaces, groupWorkspaces } from "../../sidebar/groups";
-import { orderedLimits } from "../../sidebar/quota";
 import type { Project, Workspace } from "../../state/useServer";
 import { workerDevices } from "../conversation";
 import { useFlag } from "../navigation";
@@ -10,7 +8,7 @@ import type { WorkspaceContext } from "./useWorkspaceControllers";
 export type WorkspaceTree = ReturnType<typeof useWorkspaceTree>;
 
 export function useWorkspaceTree(
-  { server, nav, activeWs, activeProject, device, missingDevice }: WorkspaceContext,
+  { server, nav, activeWs, activeProject, device }: WorkspaceContext,
   {
     activeWsId,
     sortedWorkspaces,
@@ -25,35 +23,9 @@ export function useWorkspaceTree(
     hosts,
     connected,
     connectionGeneration,
-    systemStatus,
-    setDefaultAccount,
     searchServer,
     searchResults,
   } = server;
-  const groups = useMemo(() => groupWorkspaces(workspaces, projects), [workspaces, projects]);
-  const archived = useMemo(() => archivedWorkspaces(workspaces, projects), [workspaces, projects]);
-  const [groupOverrides, setGroupOverrides] = useState<Record<string, boolean>>(() => {
-    try {
-      return JSON.parse(localStorage.getItem("wsGroupOverrides") ?? "{}") as Record<
-        string,
-        boolean
-      >;
-    } catch {
-      return {};
-    }
-  });
-  const toggleGroup = useCallback((key: string, expanded: boolean) => {
-    setGroupOverrides((prev) => saveGroups({ ...prev, [key]: expanded }));
-  }, []);
-  const group = groups.find((entry) => entry.workspaces.some((w) => w.id === activeWsId));
-  useEffect(() => {
-    if (!activeWsId || !group) return;
-    setGroupOverrides((prev) =>
-      prev[group.key] === false ? saveGroups({ ...prev, [group.key]: true }) : prev,
-    );
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- Only a workspace switch undoes a manual collapse.
-  }, [activeWsId]);
-
   const [searchQuery, setSearchQuery] = useState("");
   const historyKey = nav.getSnapshot().key;
   useLayoutEffect(() => {
@@ -74,28 +46,6 @@ export function useWorkspaceTree(
       jumpToMessage(wsId, msgId);
     },
     [nav, jumpToMessage, searchQuery],
-  );
-
-  const deviceQuota = device?.quota;
-  const remoteDevice = device?.type === "remote";
-  const metrics =
-    activeWs && remoteDevice && connected && device.connected ? device.metrics : undefined;
-  const hasDeviceUsage =
-    (remoteDevice || server.managedCenter) &&
-    !!(device?.accounts?.length || deviceQuota?.some((q) => q.fiveHour || q.sevenDay || q.credits));
-  const sidebarStatus = useMemo(() => {
-    if (missingDevice) return null;
-    if (remoteDevice || !systemStatus)
-      return metrics || hasDeviceUsage ? { metrics, quota: deviceQuota ?? [] } : null;
-    return deviceQuota ? { ...systemStatus, quota: deviceQuota } : systemStatus;
-  }, [systemStatus, missingDevice, deviceQuota, hasDeviceUsage, remoteDevice, metrics]);
-  const quota = sidebarStatus?.quota;
-  const limits = useMemo(() => orderedLimits(quota ?? []), [quota]);
-  const selectAccount = useCallback(
-    (account: string | null) => {
-      if (!missingDevice) setDefaultAccount(account, device?.id);
-    },
-    [device?.id, missingDevice, setDefaultAccount],
   );
 
   const [deletingProjectId, setDeletingProjectId] = useState<string | null>(null);
@@ -130,21 +80,6 @@ export function useWorkspaceTree(
   const onArchiveProject = useCallback((id: string) => archiveProject(id, true), [archiveProject]);
   const onRestoreProject = useCallback((id: string) => archiveProject(id, false), [archiveProject]);
   const renameProject = server.renameProject;
-  const renameBoardProject = useCallback(
-    (name: string) => {
-      if (nav.route.board) renameProject(nav.route.board, name);
-    },
-    [nav, renameProject],
-  );
-  const archiveBoardProject = useCallback(
-    (archived: boolean) => {
-      if (nav.route.board) archiveProject(nav.route.board, archived);
-    },
-    [nav, archiveProject],
-  );
-  const deleteBoardProject = useCallback(() => {
-    if (nav.route.board) askDeleteProject(nav.route.board);
-  }, [nav, askDeleteProject]);
 
   const [createHost, setCreateHost] = useState<string>();
   const [createInPath, setCreateInPath] = useState<string>();
@@ -248,20 +183,11 @@ export function useWorkspaceTree(
     workspaces,
     projects,
     hosts,
-    groups,
-    archived,
-    groupOverrides,
-    toggleGroup,
     searchQuery,
     setSearchQuery,
     searchHits,
     openSearchHit,
     deviceChats: sortedWorkspaces.filter((w) => w.id !== activeWsId && w.archivedAt == null),
-    sidebarStatus,
-    limits,
-    accounts: missingDevice ? [] : (device?.accounts ?? server.accounts),
-    defaultAccount: remoteDevice ? (device.defaultAccount ?? null) : server.defaultAccount,
-    selectAccount,
     deletingProject,
     deleteProjectBody,
     askDeleteProject,
@@ -269,9 +195,6 @@ export function useWorkspaceTree(
     closeDeleteProject,
     renameProject,
     bindProjectFolder: server.bindProjectFolder,
-    renameBoardProject,
-    archiveBoardProject,
-    deleteBoardProject,
     onArchiveProject,
     onRestoreProject,
     purgeBody,
@@ -307,13 +230,6 @@ export function useWorkspaceTree(
     confirmUpgrade,
     onReplayDemo,
   };
-}
-
-function saveGroups(overrides: Record<string, boolean>) {
-  try {
-    localStorage.setItem("wsGroupOverrides", JSON.stringify(overrides));
-  } catch {}
-  return overrides;
 }
 
 function projectDeletionBody(workspaces: Workspace[], project: Project) {

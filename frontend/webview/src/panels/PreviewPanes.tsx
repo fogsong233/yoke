@@ -1,0 +1,1117 @@
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type MouseEvent,
+  type ReactNode,
+} from "react";
+import type { ShareTarget } from "agent-team-wire/protocol/shares";
+import { RAW_LIMIT } from "agent-team-wire/protocol/files";
+import { copyText } from "../chat/clipboard";
+import { FileOpenContext, fileTarget, type FileRef } from "../chat/fileRef";
+import { MdBlock, ProsePathContext } from "../chat/markdown";
+import { deviceLabel } from "../core/device-label";
+import { DRIVE, folderPath } from "../core/file-path";
+import { useTransient } from "../core/navigation";
+import { formatSize, utf8Length } from "../format";
+import {
+  DiffView,
+  parseDiff,
+  pickRows,
+  type ChangedFile,
+  type ChangeStatus,
+  type Changes,
+  type FileDiff,
+} from "../panels/ChangesView";
+import {
+  CodeView,
+  ImagePreview,
+  languageFor,
+  type CodeQuote,
+  type FileView,
+} from "../panels/FilesPanel";
+import { DownloadAction, FileTransfer } from "../transfer/FileTransfer";
+import { saveBlob } from "../transfer/file-transfer";
+import { fileQuery, resolveFileTarget, type FileRoot } from "../core/file-target";
+import { HtmlPreview, isHtmlPath } from "../panels/htmlPreview";
+import { FileIcon, Icon as TreeIcon } from "../panels/Icon";
+import { fileUrl, gitUrl, joinPath, useResource, type TreeRevision } from "./fileResources";
+import type { PickedLines } from "../panels/selection";
+import { AgentTasks, hasWork, type TaskActions } from "../panels/SessionTasks";
+import type { HostInfo, Workspace } from "../state/useServer";
+import { DeviceSurfaces, useAndroidDevices } from "../surface/DeviceSurfaces";
+import { Icon } from "../ui/icons";
+
+const SOURCE_LINE_HEIGHT = 18;
+const NO_ROOTS: FileRoot[] = [];
+type Quote = (quote: CodeQuote) => void;
+type Folder = Extract<FileView, { kind: "dir" }>;
+
+function workspacePath(cwd: string, value: string) {
+  const path = folderPath(value);
+  if (path.startsWith("/") || DRIVE.test(path) || path === "~" || path.startsWith("~/"))
+    return path;
+  const base = folderPath(cwd || ".");
+  if (!path || path === ".") return base;
+  if (path === ".." || path.startsWith("../") || path.startsWith("./")) {
+    const pieces = path.split("/");
+    let parent = base;
+    while (pieces[0] === ".." || pieces[0] === ".") {
+      if (pieces.shift() === "..") parent = parentPath(parent, false);
+    }
+    return pieces.length ? folderPath(joinPath(parent, pieces.join("/"))) : parent;
+  }
+  return folderPath(joinPath(base, path));
+}
+
+function parentPath(value: string, shared: boolean) {
+  const path = folderPath(value).replace(/\/+$/, "");
+  const sep = path.lastIndexOf("/");
+  if (shared) return sep < 0 ? "." : path.slice(0, sep);
+  if (DRIVE.test(value) && sep <= 2) return folderPath(value).slice(0, 3);
+  if (/^\/\/[^/]+\/[^/]+$/.test(path)) return path;
+  if (value.startsWith("/")) return sep <= 0 ? "/" : path.slice(0, sep);
+  return sep < 0 ? "." : path.slice(0, sep);
+}
+
+function relativeTo(root: string, path: string) {
+  const base = folderPath(root).replace(/\/+$/, "");
+  const full = folderPath(path).replace(/\/+$/, "");
+  if (base === full) return "";
+  if (base === "." && !full.startsWith("/") && !DRIVE.test(full)) return full;
+  return full.startsWith(base + "/") ? full.slice(base.length + 1) : undefined;
+}
+
+function nameOf(path: string) {
+  return folderPath(path).split("/").filter(Boolean).at(-1) ?? path;
+}
+
+function DockIcon({ icon, label, onClick }: { icon: string; label: string; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      className="yoke-dock-icon"
+      aria-label={label}
+      title={label}
+      onClick={onClick}
+    >
+      <Icon name={icon} size={14} />
+    </button>
+  );
+}
+
+function RootPicker({
+  roots,
+  selected,
+  onSelect,
+}: {
+  roots: FileRoot[];
+  selected?: FileRoot;
+  onSelect: (root: FileRoot) => void;
+}) {
+  if (roots.length < 2) return null;
+  return (
+    <select
+      className="yoke-dock-roots"
+      aria-label="Folder"
+      value={selected?.wsId ?? selected?.path ?? ""}
+      onChange={(event) => {
+        const folder = roots.find((root) => (root.wsId ?? root.path) === event.currentTarget.value);
+        if (folder) onSelect(folder);
+      }}
+    >
+      {!selected && (
+        <option value="" disabled>
+          Elsewhere
+        </option>
+      )}
+      {roots.map((root) => (
+        <option key={root.wsId ?? root.path} value={root.wsId ?? root.path}>
+          {root.label}
+        </option>
+      ))}
+    </select>
+  );
+}
+
+export function FileExplorer({
+  owner,
+  hostId,
+  cwd = ".",
+  git,
+  revision: externalRevision,
+  roots = NO_ROOTS,
+  target,
+  sequence,
+  onOpen,
+  onAsk,
+  onNotify,
+  previewOnly = false,
+}: {
+  owner: string | ShareTarget;
+  hostId: string;
+  cwd?: string;
+  git?: Workspace["git"];
+  revision?: TreeRevision;
+  roots?: FileRoot[];
+  target: FileRef;
+  sequence?: string;
+  onOpen: (ref: FileRef, owner?: string) => void;
+  onAsk?: Quote;
+  onNotify: (message: string) => void;
+  previewOnly?: boolean;
+}) {
+  const shared = typeof owner !== "string";
+  const query = fileQuery(owner);
+  const [uploads, refresh] = useState(0);
+  const revision = useMemo(
+    () => ({ externalRevision, uploads, dirty: git?.dirty }),
+    [externalRevision, uploads, git?.dirty],
+  );
+  const result = useResource<FileView>(fileUrl(query, target.path), revision);
+  const view = result && "value" in result ? result.value : undefined;
+  const resolved =
+    view?.path ?? (result && "error" in result && result.path ? result.path : target.path);
+  const path =
+    shared || (view?.ref && view.path === view.ref)
+      ? folderPath(resolved)
+      : workspacePath(cwd, resolved);
+  const parent = parentPath(path, shared);
+  const selection = shared ? undefined : resolveFileTarget({ path, roots, hostId, wsId: owner });
+  const base = folderPath(
+    selection?.root?.path ??
+      (shared || relativeTo(cwd, path) !== undefined || !view
+        ? cwd
+        : view.kind === "dir"
+          ? path
+          : parent),
+  );
+  const dir = view?.kind === "dir";
+  const isPdf =
+    !!view &&
+    /\.pdf$/i.test(path) &&
+    (view.kind === "binary" ||
+      (view.kind === "text" && view.content.slice(0, 1024).includes("%PDF-")));
+  const rawPdfUrl = isPdf && view.size < RAW_LIMIT ? fileUrl(query, path, true) : undefined;
+  const canGoUp = path !== parent && (!shared || path !== ".");
+  const treePath = relativeTo(base, path) !== undefined ? path : base;
+  const changes = useResource<Changes>(
+    git && !previewOnly ? gitUrl(query, selection?.dir ?? cwd) : undefined,
+    revision,
+  );
+  const statuses = useMemo(
+    () =>
+      changes && "value" in changes
+        ? new Map(
+            changes.value.files.map((f) => [
+              joinPath(folderPath(changes.value.top), f.path).replace(/\/+$/, ""),
+              f.status,
+            ]),
+          )
+        : undefined,
+    [changes],
+  );
+
+  const open = (next: string) => onOpen({ path: next });
+  const toolbar = (controls: ReactNode) => (
+    <div className="yoke-file-bar">
+      <button
+        className="yoke-dock-icon"
+        aria-label="Parent folder"
+        title="Parent folder"
+        disabled={!canGoUp}
+        data-yoke-file-back={canGoUp && (!dir || relativeTo(base, path) !== "") ? "" : undefined}
+        onClick={() => open(parent)}
+      >
+        <TreeIcon name="up" />
+      </button>
+      {(!previewOnly || dir) && (
+        <RootPicker
+          roots={roots}
+          selected={selection?.root}
+          onSelect={(root) => onOpen({ path: folderPath(root.path) }, root.wsId)}
+        />
+      )}
+      <Breadcrumbs
+        base={base}
+        path={path}
+        showRoot={roots.length < 2 || !selection?.root}
+        onOpen={open}
+      />
+      {controls}
+      {rawPdfUrl && (
+        <a
+          className="yoke-dock-icon"
+          href={rawPdfUrl}
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="Open PDF in new tab"
+          title="Open PDF in new tab"
+        >
+          <Icon name="external" size={14} />
+        </a>
+      )}
+      <DockIcon
+        icon="copy"
+        label="Copy path"
+        onClick={() =>
+          void copyText(path).then((copied) =>
+            onNotify(copied ? "Path copied" : "Could not copy the path"),
+          )
+        }
+      />
+      {view && view.kind === "text" && view.path === view.ref && !view.truncated ? (
+        <DownloadAction onClick={() => saveBlob([view.content], nameOf(path))} />
+      ) : view && (selection?.canUpload || !dir) ? (
+        <FileTransfer
+          key={path}
+          ws={selection?.ws ?? owner}
+          hostId={hostId}
+          path={selection?.path ?? path}
+          download={
+            view.kind === "dir" ? undefined : { size: view.size, raw: fileUrl(query, path, true) }
+          }
+          refresh={() => refresh((n) => n + 1)}
+        />
+      ) : null}
+    </div>
+  );
+
+  return (
+    <div className="yoke-file-explorer" data-preview={!dir} data-preview-only={previewOnly}>
+      {dir && toolbar(null)}
+      {(!previewOnly || dir) && (
+        <FileTree
+          key={base}
+          query={query}
+          root={base}
+          selected={treePath}
+          directory={dir ? { ...view, path } : undefined}
+          revision={revision}
+          statuses={statuses}
+          onOpen={open}
+        />
+      )}
+      {!dir && (
+        <div className="yoke-file-preview">
+          {view?.kind === "text" && !isPdf ? (
+            <TextPreview
+              key={JSON.stringify([path, sequence, target.line, target.endLine])}
+              view={view}
+              path={path}
+              raw={fileUrl(query, path, true)}
+              target={target}
+              shared={shared}
+              toolbar={toolbar}
+              onOpen={onOpen}
+              onAsk={onAsk}
+            />
+          ) : (
+            <>
+              {toolbar(null)}
+              {!result && (
+                <p className="file-note" role="status">
+                  Loading…
+                </p>
+              )}
+              {result && "error" in result && (
+                <p className="file-note file-error" role="alert">
+                  {result.error}
+                </p>
+              )}
+              {view?.kind === "image" &&
+                (view.size < RAW_LIMIT ? (
+                  <ImageFile key={path} src={fileUrl(query, path, true)} path={path} />
+                ) : (
+                  <p className="file-note">Image · {formatSize(view.size)} · Download to view</p>
+                ))}
+              {isPdf &&
+                (rawPdfUrl ? (
+                  <PdfFile key={path} src={rawPdfUrl} title={nameOf(path)} />
+                ) : (
+                  <p className="file-note">PDF · {formatSize(view.size)} · Download to view</p>
+                ))}
+              {view?.kind === "binary" && !isPdf && (
+                <p className="file-note">Binary file · {formatSize(view.size)}</p>
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function Breadcrumbs({
+  base,
+  path,
+  showRoot,
+  onOpen,
+}: {
+  base: string;
+  path: string;
+  showRoot: boolean;
+  onOpen: (path: string) => void;
+}) {
+  const crumbs = useRef<HTMLElement>(null);
+  useLayoutEffect(() => {
+    if (crumbs.current) crumbs.current.scrollLeft = crumbs.current.scrollWidth;
+  }, [path]);
+  const rest = relativeTo(base, path);
+  const parts = rest?.split("/").filter(Boolean) ?? [];
+  const ancestors = [
+    ...(showRoot ? [base] : []),
+    ...parts.slice(0, -1).map((_, i) => joinPath(base, parts.slice(0, i + 1).join("/"))),
+  ];
+  return (
+    <nav className="yoke-file-crumbs" aria-label="File path" title={path} ref={crumbs}>
+      {parts.length > 0 &&
+        ancestors.map((folder) => (
+          <span key={folder}>
+            <button onClick={() => onOpen(folder)}>{nameOf(folder)}</button>
+            <Icon name="chevron" size={10} />
+          </span>
+        ))}
+      <bdi aria-current="location">
+        {rest === undefined ? path : (parts.at(-1) ?? nameOf(base))}
+      </bdi>
+    </nav>
+  );
+}
+
+interface TreeProps {
+  query: string;
+  selected: string;
+  directory?: Folder;
+  revision: TreeRevision;
+  statuses?: Map<string, ChangeStatus>;
+  onOpen: (path: string) => void;
+}
+
+function FileTree({ root, ...props }: TreeProps & { root: string }) {
+  const [expanded, setExpanded] = useState<Set<string>>(new Set());
+  const { selected, onOpen } = props;
+  const isDirectory = !!props.directory;
+  useEffect(() => {
+    const rest = relativeTo(root, selected);
+    if (!rest) return;
+    const parts = rest.split("/");
+    const dirs = parts
+      .slice(0, isDirectory ? parts.length : -1)
+      .map((_, i) => joinPath(root, parts.slice(0, i + 1).join("/")));
+    setExpanded((open) =>
+      dirs.every((dir) => open.has(dir)) ? open : new Set([...open, ...dirs]),
+    );
+  }, [root, selected, isDirectory]);
+
+  function toggle(path: string) {
+    const next = new Set(expanded);
+    if (!next.delete(path)) {
+      next.add(path);
+      onOpen(path);
+    }
+    setExpanded(next);
+  }
+
+  return (
+    <div className="yoke-file-tree" aria-label="File explorer" role="group">
+      <TreeBranch {...props} path={root} depth={0} expanded={expanded} toggle={toggle} />
+    </div>
+  );
+}
+
+function TreeBranch({
+  path,
+  depth,
+  expanded,
+  toggle,
+  ...props
+}: TreeProps & {
+  path: string;
+  depth: number;
+  expanded: Set<string>;
+  toggle: (path: string) => void;
+}) {
+  const { query, directory, revision, selected, statuses, onOpen } = props;
+  const current = directory && relativeTo(path, directory.path) === "" ? directory : undefined;
+  const result = useResource<FileView>(current ? undefined : fileUrl(query, path), revision);
+  const data =
+    current ??
+    (result && "value" in result && result.value.kind === "dir" ? result.value : undefined);
+  if (!data)
+    return (
+      <p className="file-note">
+        {result && "error" in result ? result.error : result ? "Folder unavailable." : "Loading…"}
+      </p>
+    );
+  return (
+    <>
+      {data.entries.map((entry) => {
+        const full = joinPath(path, entry.name);
+        const open = expanded.has(full);
+        const status = statuses?.get(folderPath(full));
+        return (
+          <div key={entry.name}>
+            <button
+              className="yoke-file-row"
+              aria-expanded={entry.dir ? open : undefined}
+              aria-current={relativeTo(full, selected) === "" ? "location" : undefined}
+              title={entry.dir ? full : `${full} · ${formatSize(entry.size)}`}
+              style={{ "--yoke-file-depth": depth } as CSSProperties}
+              onClick={() => (entry.dir ? toggle(full) : onOpen(full))}
+            >
+              <span className="yoke-file-caret">
+                {entry.dir && <Icon name={open ? "chevronDown" : "chevron"} size={12} />}
+              </span>
+              <FileIcon name={entry.name} dir={entry.dir} />
+              <bdi>{entry.name}</bdi>
+              {status && <StatusMark status={status} />}
+            </button>
+            {entry.dir && open && (
+              <TreeBranch
+                {...props}
+                path={full}
+                depth={depth + 1}
+                expanded={expanded}
+                toggle={toggle}
+              />
+            )}
+          </div>
+        );
+      })}
+      {!data.entries.length && <p className="file-note">Empty folder</p>}
+      {data.truncated && <p className="file-note">Only the first entries are listed.</p>}
+    </>
+  );
+}
+
+const CHANGE_LETTER: Record<ChangeStatus, string> = {
+  added: "A",
+  modified: "M",
+  deleted: "D",
+  renamed: "R",
+  untracked: "U",
+};
+function StatusMark({ status }: { status: ChangeStatus }) {
+  return (
+    <span className="yoke-file-status" data-status={status} title={status}>
+      {CHANGE_LETTER[status]}
+    </span>
+  );
+}
+
+function ImageFile({ src, path }: { src: string; path: string }) {
+  return <ImagePreview src={src} path={path} />;
+}
+
+function PdfFile({ src, title }: { src: string; title: string }) {
+  return (
+    <div className="file-pdf">
+      <iframe className="file-pdf-frame" src={src} title={title} />
+    </div>
+  );
+}
+
+function useLineSelection() {
+  const [manual, setManual] = useState<PickedLines | null>(null);
+  const [native, setNative] = useState<PickedLines | null>(null);
+  const anchor = useRef<number | undefined>(undefined);
+  const pick = useCallback((lines: PickedLines | null) => {
+    if (lines) {
+      anchor.current = undefined;
+      setManual(null);
+    }
+    setNative(lines);
+  }, []);
+  const clear = () => {
+    document.getSelection()?.removeAllRanges();
+    anchor.current = undefined;
+    setManual(null);
+    setNative(null);
+  };
+  function choose(
+    index: number,
+    range: boolean,
+    read: (start: number, end: number) => PickedLines | null,
+  ) {
+    if (!range || anchor.current === undefined) anchor.current = index;
+    document.getSelection()?.removeAllRanges();
+    setNative(null);
+    setManual(read(Math.min(index, anchor.current), Math.max(index, anchor.current)));
+  }
+  return { manual, picked: native ?? manual, pick, choose, clear };
+}
+
+function QuoteBar({
+  picked,
+  source,
+  onAsk,
+  clear,
+}: {
+  picked: PickedLines;
+  source: boolean;
+  onAsk: () => void;
+  clear: () => void;
+}) {
+  return (
+    <div className="yoke-quote-bar">
+      <span>
+        L{picked.from}
+        {picked.to > picked.from && `–${picked.to}`}
+      </span>
+      <button
+        className="yoke-quote-ask"
+        onMouseDown={(event) => event.preventDefault()}
+        onClick={onAsk}
+      >
+        {source ? "Add to draft" : "Ask in chat"}
+      </button>
+      <button
+        className="yoke-dock-icon"
+        data-yoke-clear-lines=""
+        aria-label="Clear line selection"
+        title="Clear line selection"
+        onClick={clear}
+      >
+        <Icon name="close" size={13} />
+      </button>
+    </div>
+  );
+}
+
+function TextPreview({
+  view,
+  path,
+  raw,
+  target,
+  shared,
+  toolbar,
+  onOpen,
+  onAsk,
+}: {
+  view: Extract<FileView, { kind: "text" }>;
+  path: string;
+  raw: string;
+  target: FileRef;
+  shared: boolean;
+  toolbar: (actions: ReactNode) => ReactNode;
+  onOpen: (ref: FileRef) => void;
+  onAsk?: Quote;
+}) {
+  const lang = languageFor(path);
+  const markdown = lang === "markdown";
+  const html = isHtmlPath(path);
+  const previewable = markdown || html;
+  const [source, setSource] = useState(!!target.line);
+  const [wrap, setWrap] = useState(false);
+  const selection = useLineSelection();
+  const lines = useMemo(() => view.content.replace(/\n$/, "").split("\n"), [view.content]);
+  const chooseLine = (index: number, range: boolean) =>
+    selection.choose(index, range, (start, end) => ({
+      from: start + 1,
+      to: end + 1,
+      text: lines.slice(start, end + 1).join("\n"),
+    }));
+  const clickLine = (event: MouseEvent<HTMLDivElement>) => {
+    if (
+      !onAsk ||
+      wrap ||
+      !(event.target instanceof Element) ||
+      !event.target.closest(".code-view-inner")
+    )
+      return;
+    const gutter = event.currentTarget.querySelector(".code-gutter");
+    const native = document.getSelection();
+    if (!gutter || (!event.shiftKey && native && !native.isCollapsed)) return;
+    const index = Math.floor(
+      (event.clientY - gutter.getBoundingClientRect().top) / SOURCE_LINE_HEIGHT,
+    );
+    if (index >= 0 && index < lines.length) chooseLine(index, event.shiftKey);
+  };
+  function canOpen(ref: string) {
+    return !shared || !(DRIVE.test(ref) || ref.startsWith("/") || ref.startsWith("~"));
+  }
+  function openRef(value: string) {
+    const ref = fileTarget(value);
+    if (!canOpen(ref.path)) return;
+    if (DRIVE.test(ref.path) || ref.path.startsWith("/") || ref.path.startsWith("~"))
+      return onOpen(ref);
+    const notesAt =
+      view.ref && path.endsWith(view.ref)
+        ? path.slice(0, path.length - view.ref.length)
+        : undefined;
+    if (view.ref && !/^\.\.?\//.test(ref.path)) {
+      const inNotes = notesAt !== undefined && /^notes(\/|$)/.test(ref.path);
+      return onOpen({ ...ref, path: inNotes ? notesAt + ref.path : ref.path });
+    }
+    let resolved = parentPath(path, shared);
+    for (const part of folderPath(ref.path).split("/")) {
+      if (part === "..") resolved = parentPath(resolved, shared);
+      else if (part && part !== ".") resolved = joinPath(resolved, part);
+    }
+    onOpen({ ...ref, path: resolved || "." });
+  }
+  const manual = selection.manual;
+  const picked = selection.picked;
+  return (
+    <>
+      {toolbar(
+        <>
+          {previewable && (
+            <button
+              className="yoke-dock-button"
+              onClick={() => {
+                selection.clear();
+                setSource((old) => !old);
+              }}
+            >
+              {source ? "Preview" : "Source"}
+            </button>
+          )}
+          {(!previewable || source) && (
+            <button
+              type="button"
+              className="yoke-dock-button"
+              aria-pressed={wrap}
+              onClick={() => {
+                selection.clear();
+                setWrap(!wrap);
+              }}
+            >
+              Wrap
+            </button>
+          )}
+          <button
+            type="button"
+            className="yoke-dock-button"
+            onClick={() => void copyText(view.content)}
+          >
+            Copy
+          </button>
+        </>,
+      )}
+      {html && !source ? (
+        <HtmlPreview
+          content={view.content}
+          truncated={view.truncated}
+          size={view.size}
+          rawUrl={raw}
+          title={nameOf(path)}
+          onShowSource={() => {
+            selection.clear();
+            setSource(true);
+          }}
+        />
+      ) : markdown && !source ? (
+        <div className="file-markdown message-content">
+          <ProsePathContext.Provider value={canOpen}>
+            <FileOpenContext.Provider value={openRef}>
+              <MdBlock>{view.content}</MdBlock>
+            </FileOpenContext.Provider>
+          </ProsePathContext.Provider>
+        </div>
+      ) : (
+        <div
+          className="yoke-source"
+          aria-label="File source"
+          role="group"
+          tabIndex={0}
+          data-picked={!!manual}
+          style={
+            manual
+              ? ({
+                  "--yoke-first-line": manual.from - 1,
+                  "--yoke-line-count": manual.to - manual.from + 1,
+                } as CSSProperties)
+              : undefined
+          }
+          onMouseDown={(event) => {
+            if (onAsk && event.shiftKey) event.preventDefault();
+          }}
+          onClick={clickLine}
+          onKeyDown={(event) => {
+            if (
+              !onAsk ||
+              wrap ||
+              event.target !== event.currentTarget ||
+              !["ArrowUp", "ArrowDown"].includes(event.key)
+            )
+              return;
+            event.preventDefault();
+            const step = event.key === "ArrowDown" ? 1 : -1;
+            const index = manual
+              ? step > 0
+                ? manual.to
+                : manual.from - 2
+              : (target.line ?? 1) - 1;
+            chooseLine(Math.max(0, Math.min(lines.length - 1, index)), event.shiftKey);
+          }}
+        >
+          <CodeView
+            content={view.content}
+            lang={lang}
+            target={target}
+            onPick={onAsk && selection.pick}
+            exactSelection={shared}
+            wrap={wrap}
+          />
+        </div>
+      )}
+      {view.truncated && (!html || source) && (
+        <p className="file-note">
+          Showing the first {formatSize(utf8Length(view.content))} of {formatSize(view.size)}.
+        </p>
+      )}
+      {picked && onAsk && (
+        <QuoteBar
+          picked={picked}
+          source={shared}
+          clear={selection.clear}
+          onAsk={() => {
+            onAsk({ ...picked, path, lang });
+            selection.clear();
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+export function ChangedPreview({
+  owner,
+  dir,
+  changes,
+  changed,
+  revision,
+  onOpen,
+  onAsk,
+  onBack,
+}: {
+  owner: string;
+  dir: string;
+  changes: Pick<Changes, "top" | "against">;
+  changed: ChangedFile;
+  revision?: TreeRevision;
+  onOpen: (ws: string, path: string) => void;
+  onAsk: Quote;
+  onBack?: () => void;
+}) {
+  const query = new URLSearchParams({
+    ws: owner,
+    dir,
+    path: changed.path,
+    against: changes.against,
+  });
+  if (changed.oldPath) query.set("old", changed.oldPath);
+  if (changed.status === "untracked") query.set("untracked", "1");
+  const result = useResource<FileDiff>(`api/diff/file?${query.toString()}`, revision);
+  const diff = result && "value" in result ? result.value : undefined;
+  const path = joinPath(folderPath(changes.top), changed.path);
+  const [split, setSplit] = useState(false);
+  return (
+    <div className="yoke-file-preview">
+      <div className="yoke-file-bar">
+        {onBack && (
+          <button
+            className="yoke-dock-icon"
+            data-yoke-file-back=""
+            aria-label="All changes"
+            title="All changes"
+            onClick={onBack}
+          >
+            <TreeIcon name="up" />
+          </button>
+        )}
+        <bdi className="yoke-change-path" title={path}>
+          {changed.path}
+        </bdi>
+        {changed.status !== "deleted" && (
+          <button className="yoke-dock-button" onClick={() => onOpen(owner, path)}>
+            Open
+          </button>
+        )}
+        <div className="diff-mode" role="group" aria-label="Diff layout">
+          <button
+            type="button"
+            className="yoke-dock-button"
+            aria-pressed={!split}
+            onClick={() => setSplit(false)}
+          >
+            Unified
+          </button>
+          <button
+            type="button"
+            className="yoke-dock-button"
+            aria-pressed={split}
+            onClick={() => setSplit(true)}
+          >
+            Split
+          </button>
+        </div>
+      </div>
+      {!result && (
+        <p className="file-note" role="status">
+          Loading…
+        </p>
+      )}
+      {result && "error" in result && (
+        <p className="file-note file-error" role="alert">
+          {result.error}
+        </p>
+      )}
+      {diff &&
+        (split ? (
+          <DiffView diff={diff} lang={languageFor(path)} split />
+        ) : (
+          <SelectableDiff key={query.toString()} diff={diff} path={path} onAsk={onAsk} />
+        ))}
+    </div>
+  );
+}
+
+function SelectableDiff({ diff, path, onAsk }: { diff: FileDiff; path: string; onAsk: Quote }) {
+  const selection = useLineSelection();
+  const rows = useMemo(() => parseDiff(diff.diff), [diff.diff]);
+  const [range, setRange] = useState<[number, number]>();
+  const picked = selection.picked;
+  const clear = () => {
+    setRange(undefined);
+    selection.clear();
+  };
+  return (
+    <>
+      <div
+        className="yoke-source"
+        role="group"
+        aria-label="File diff"
+        data-picked={!!selection.manual && !!range}
+        style={
+          range
+            ? ({
+                "--yoke-first-line": range[0],
+                "--yoke-line-count": range[1] - range[0] + 1,
+              } as CSSProperties)
+            : undefined
+        }
+        onMouseDown={(event) => {
+          if (event.shiftKey) event.preventDefault();
+        }}
+        onClick={(event) => {
+          if (
+            !(event.target instanceof Element) ||
+            (!event.shiftKey && document.getSelection()?.isCollapsed === false)
+          )
+            return;
+          const row = event.target.closest<HTMLElement>("[data-row]");
+          if (!row) return;
+          selection.choose(Number(row.dataset.row), event.shiftKey, (first, last) => {
+            const lines = pickRows(rows.slice(first, last + 1));
+            setRange(lines ? [first, last] : undefined);
+            return lines;
+          });
+        }}
+      >
+        <DiffView diff={diff} lang={languageFor(path)} onPick={selection.pick} />
+      </div>
+      {picked && (
+        <QuoteBar
+          picked={picked}
+          source={false}
+          clear={clear}
+          onAsk={() => {
+            onAsk({ ...picked, path, lang: "diff" });
+            clear();
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+export function TasksPane({ sessions, actions }: { sessions: Workspace[]; actions: TaskActions }) {
+  const sections = sessions.filter(
+    (workspace) => workspace.archivedAt == null && workspace.agents.some(hasWork),
+  );
+  return (
+    <div className="yoke-dock-list">
+      {!sections.length && <p className="file-note">No background tasks or wake-ups.</p>}
+      {sections.map((workspace) => (
+        <section key={workspace.id} className="yoke-task-session" aria-label={workspace.name}>
+          <h3>{workspace.name}</h3>
+          {workspace.agents.filter(hasWork).map((agent) => (
+            <div key={agent.id} className="yoke-task-agent">
+              <h4>{agent.name}</h4>
+              <AgentTasks session={workspace} agent={agent} actions={actions} />
+            </div>
+          ))}
+        </section>
+      ))}
+    </div>
+  );
+}
+
+export function DevicePane({
+  hosts,
+  connected,
+  workspace,
+  chats,
+  worker,
+  onConversation,
+  onStart,
+  onSearch,
+  onAsk,
+  onNotify,
+}: {
+  hosts: HostInfo[];
+  connected: boolean;
+  workspace?: Workspace;
+  chats: Workspace[];
+  worker?: { name: string; devices: readonly { id: string }[] };
+  onConversation: (id: string) => void;
+  onStart: (id: string, worker: boolean) => void;
+  onSearch?: () => void;
+  onAsk?: Quote;
+  onNotify: (message: string) => void;
+}) {
+  const [choice, setChoice] = useState<ShareTarget>();
+  const phones = useAndroidDevices();
+  const [file, setFile] = useState<FileRef>({ path: "." });
+  const back = () => setChoice(undefined);
+  useTransient(back, !!choice);
+  if (choice) {
+    const host = hosts.find((h) => h.id === choice.device);
+    const share =
+      connected && host?.connected
+        ? host.shares?.find((s) => s.id === choice.share && s.version === choice.version)
+        : undefined;
+    const name =
+      host && share
+        ? `${deviceLabel(host, hosts)} · ${deviceLabel(share, host.shares ?? [])}`
+        : undefined;
+    return (
+      <>
+        <div className="yoke-device-path">
+          <button className="yoke-dock-button" data-yoke-device-back="" onClick={back}>
+            Devices
+          </button>
+          <bdi title={name}>{name}</bdi>
+        </div>
+        {name ? (
+          <FileExplorer
+            owner={choice}
+            hostId={choice.device}
+            target={file}
+            onOpen={setFile}
+            onAsk={onAsk && ((quote) => onAsk({ ...quote, source: name }))}
+            onNotify={onNotify}
+          />
+        ) : (
+          <p className="file-note file-error" role="alert">
+            Shared folder unavailable. Select an online device to try again.
+          </p>
+        )}
+      </>
+    );
+  }
+  return (
+    <div className="yoke-dock-list">
+      {onSearch && (
+        <button className="yoke-device-row yoke-device-search" onClick={onSearch}>
+          <Icon name="search" size={14} />
+          Search across devices
+        </button>
+      )}
+      <DeviceSurfaces
+        outsideHosts={hosts}
+        empty={!hosts.length && <p className="file-note">No devices found.</p>}
+      />
+      {hosts.map((host) => {
+        const name = deviceLabel(host, hosts);
+        const online = connected && host.connected;
+        const conversations = chats.filter((chat) => chat.hostId === host.id);
+        return (
+          <section key={host.id} className="yoke-device-section" aria-label={name}>
+            <div className="yoke-device-heading">
+              <Icon name="hosts" size={14} />
+              <strong>{name}</strong>
+              {workspace?.hostId === host.id && <span>Current chat</span>}
+              <span className="yoke-device-status" data-online={online}>
+                {online ? "Online" : "Offline"}
+              </span>
+            </div>
+            <DeviceSurfaces
+              hostId={host.id}
+              workspaceId={
+                workspace?.hostId === host.id && !workspace.archivedAt ? workspace.id : undefined
+              }
+            />
+            {online && host.taskChat && (
+              <div className="yoke-device-actions">
+                <button
+                  className="yoke-dock-button"
+                  aria-label={`New chat on ${name}`}
+                  onClick={() => onStart(host.id, false)}
+                >
+                  New chat
+                </button>
+                {worker?.devices.some((device) => device.id === host.id) && (
+                  <button
+                    className="yoke-dock-button"
+                    aria-label={`New worker on ${name}`}
+                    onClick={() => onStart(host.id, true)}
+                  >
+                    New worker · {worker.name}
+                  </button>
+                )}
+              </div>
+            )}
+            {conversations.length > 0 && (
+              <details>
+                <summary>Other chats ({conversations.length})</summary>
+                {conversations.map((chat) => (
+                  <button
+                    key={chat.id}
+                    className="yoke-device-row"
+                    onClick={() => onConversation(chat.id)}
+                  >
+                    <bdi>{chat.name}</bdi>
+                    {chat.project && <span>{chat.project}</span>}
+                  </button>
+                ))}
+              </details>
+            )}
+            {online &&
+              host.shares?.map((share) => (
+                <button
+                  key={share.id}
+                  className="yoke-device-row"
+                  aria-label={`${deviceLabel(share, host.shares ?? [])} read-only`}
+                  onClick={() => {
+                    setFile({ path: "." });
+                    setChoice({ device: host.id, share: share.id, version: share.version });
+                  }}
+                >
+                  <FileIcon name={share.label} dir />
+                  <bdi>{deviceLabel(share, host.shares ?? [])}</bdi>
+                  <span>read-only</span>
+                </button>
+              ))}
+            {online && !phones.has(host.id) && !host.shares && (
+              <p className="file-note">Update this device to share folders.</p>
+            )}
+            {online && !phones.has(host.id) && host.shares?.length === 0 && (
+              <p className="file-note">
+                No folders shared. Add a read-only folder under <code>node.shares</code> in this
+                device’s <code>config.toml</code>.
+              </p>
+            )}
+          </section>
+        );
+      })}
+    </div>
+  );
+}

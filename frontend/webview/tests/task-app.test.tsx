@@ -101,8 +101,9 @@ describe("temporary conversations", () => {
     const conversation = task("t1", { agents: [agent] });
     const { sock, recv } = boot([conversation], [], "t1", devices);
     fireEvent.click(screen.getByLabelText("Allow file search"));
-    fireEvent.change(screen.getByLabelText("Mac (m1)"), { target: { value: "books" } });
-    fireEvent.click(screen.getByRole("button", { name: "Allow once" }));
+    const consent = within(screen.getByRole("dialog", { name: "Allow task search" }));
+    fireEvent.change(consent.getByLabelText("Mac (m1)"), { target: { value: "books" } });
+    fireEvent.click(consent.getByRole("button", { name: "Allow once" }));
     const requestId = sock.frames().find((f) => f.type === "grant_task_search")!.requestId;
     const file = { path: "books/course.pdf", revision: "a".repeat(64), size: 300, modified: 1 };
     recv({
@@ -113,9 +114,10 @@ describe("temporary conversations", () => {
       state: "done",
       runs: [{ device: "m1", status: "done", result: { files: [file], partial: false } }],
     });
-    fireEvent.click(screen.getByText(/Books · 1 match/));
+    const results = within(screen.getByRole("group", { name: "Selected folders" }));
+    fireEvent.click(results.getByText(/Books · 1 match/));
     const open = () => {
-      fireEvent.click(screen.getByRole("button", { name: "Extract images" }));
+      fireEvent.click(results.getByRole("button", { name: "Extract images" }));
       const dialog = within(screen.getByRole("dialog", { name: "Extract images" }));
       fireEvent.click(dialog.getByRole("radio"));
       for (const grant of dialog.getAllByRole("checkbox")) fireEvent.click(grant);
@@ -249,28 +251,26 @@ describe("temporary conversations", () => {
     expect(results().queryByText("Retry missing devices")).toBeNull();
   });
 
+  function openUpgrade() {
+    fireEvent.click(screen.getByLabelText("Move to project", { selector: "button" }));
+    return within(screen.getByRole("dialog", { name: "Upgrade to project" }));
+  }
+
   it("cancels an upgrade without sending and upgrades without renaming", () => {
     const t = task("t1");
     const { sock } = boot([t], [], "t1");
-    fireEvent.click(screen.getByRole("button", { name: "Move to project" }));
-    const dialog = () =>
-      within(document.querySelector('[aria-label="Upgrade to project"]') as HTMLElement);
-    fireEvent.click(dialog().getByRole("button", { name: "Cancel" }));
-    expect(document.querySelector('[aria-label="Upgrade to project"]')).toBeNull();
+    fireEvent.click(openUpgrade().getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("dialog", { name: "Upgrade to project" })).toBeNull();
     expect(sock.frames().some((f) => f.type === "promote_task")).toBe(false);
 
-    fireEvent.click(screen.getByRole("button", { name: "Move to project" }));
-    fireEvent.click(dialog().getByRole("button", { name: "Upgrade" }));
+    fireEvent.click(openUpgrade().getByRole("button", { name: "Upgrade" }));
     expect(sock.frames()).toContainEqual({ type: "promote_task", workspaceId: "t1", name: "t1" });
   });
 
   it("includes an optional workspace folder when provided during upgrade", () => {
     const t = task("chord");
     const { sock, recv } = boot([t], [], "chord");
-    fireEvent.click(screen.getByRole("button", { name: "Move to project" }));
-    const dialog = within(
-      document.querySelector('[aria-label="Upgrade to project"]') as HTMLElement,
-    );
+    const dialog = openUpgrade();
     expect(dialog.queryByText(/fresh sessions/i)).toBeNull();
     const folder = dialog.getByLabelText("Workspace folder (optional)");
     fireEvent.change(folder, {
@@ -295,10 +295,7 @@ describe("temporary conversations", () => {
 
   it("keeps the conversation name when the project name is cleared", () => {
     const { sock } = boot([task("Study")], [], "Study");
-    fireEvent.click(screen.getByRole("button", { name: "Move to project" }));
-    const dialog = within(
-      document.querySelector('[aria-label="Upgrade to project"]') as HTMLElement,
-    );
+    const dialog = openUpgrade();
     fireEvent.change(dialog.getByLabelText("Project name"), { target: { value: "   " } });
     fireEvent.click(dialog.getByRole("button", { name: "Upgrade" }));
     expect(sock.frames()).toContainEqual({
@@ -311,8 +308,7 @@ describe("temporary conversations", () => {
   it("requires a new folder review when another agent joins the conversation", () => {
     const lead = task("Study");
     const { sock, recv } = boot([lead], [], lead.id);
-    fireEvent.click(screen.getByRole("button", { name: "Move to project" }));
-    const dialog = within(screen.getByRole("dialog", { name: "Upgrade to project" }));
+    const dialog = openUpgrade();
     fireEvent.change(dialog.getByLabelText("Workspace folder (optional)"), {
       target: { value: "/study" },
     });
@@ -437,7 +433,9 @@ describe("task projects", () => {
       [],
       "current",
     );
-    const warning = () => document.querySelector(".chat-pane .folder-activity bdi")?.textContent;
+    const warning = () =>
+      screen.getByRole("region", { name: "Chat" }).querySelector(".folder-activity bdi")
+        ?.textContent;
     expect(warning()).toBe("Docs");
     const state = (state: string) =>
       recv({ type: "agent_state", workspaceId: "other", agentId: "a", state });
@@ -501,7 +499,7 @@ describe("task projects", () => {
     }
   });
 
-  it("binds a folder to an existing folderless task project from the header and Files panel", () => {
+  it("binds a folder to an existing folderless task project from the Files panel", () => {
     const lead = task("chord", {
       hostId: "local",
       projectLink: { projectId: "tp1", role: "lead" },
@@ -512,11 +510,9 @@ describe("task projects", () => {
       lead.id,
     );
 
-    // 1. Explorer Files panel shows Bind folder CTA for a folderless task project
-    fireEvent.click(screen.getByRole("button", { name: "Files" }));
-    const explorer = within(screen.getByRole("complementary", { name: "Explorer" }));
-    expect(explorer.getByText("No workspace folder")).toBeTruthy();
-    fireEvent.click(explorer.getByRole("button", { name: "Bind folder" }));
+    const files = within(screen.getByRole("region", { name: "Files" }));
+    expect(files.getByText("No project folder bound.")).toBeTruthy();
+    fireEvent.click(files.getByRole("button", { name: "Bind folder" }));
 
     const dialog = within(screen.getByRole("dialog", { name: "Bind folder · chord" }));
     expect(dialog.getByRole<HTMLButtonElement>("button", { name: "Bind folder" }).disabled).toBe(
@@ -551,9 +547,8 @@ describe("task projects", () => {
     });
     const project = taskProject({ leadWorkspaceId: lead.id });
     const { sock, recv } = boot([lead, worker, remote], [project], lead.id);
-    fireEvent.click(screen.getByRole("button", { name: "Files" }));
-    const explorer = within(screen.getByRole("complementary", { name: "Explorer" }));
-    fireEvent.click(explorer.getByRole("button", { name: "Bind folder" }));
+    const files = within(screen.getByRole("region", { name: "Files" }));
+    fireEvent.click(files.getByRole("button", { name: "Bind folder" }));
     const dialog = within(screen.getByRole("dialog", { name: "Bind folder · TaskP" }));
     fireEvent.change(dialog.getByLabelText("Folder path"), { target: { value: "/study" } });
     const submit = dialog.getByRole<HTMLButtonElement>("button", { name: "Bind folder" });

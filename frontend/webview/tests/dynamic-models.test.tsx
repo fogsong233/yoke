@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render } from "@testing-library/react";
-import { AddAgentForm } from "../src/shell/AgentPopover";
+import { AddAgentForm } from "../src/chat/AgentPopover";
 import { ModelPicker, modelsForHost } from "../src/workspace/ModelPicker";
 import { TaskDialog } from "../src/workspace/TaskDialog";
 import type { AgentPreset, HostInfo, ModelOption } from "../src/state/useServer";

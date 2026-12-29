@@ -10,8 +10,8 @@ import {
 } from "agent-team-wire/protocol/permissions";
 import { deviceLabel } from "../core/device-label";
 import type { useServer, Workspace } from "../state/useServer";
-import { OperationDialog } from "../shell/OperationDialog";
-import { ShellIcon } from "../shell/icons";
+import { OperationDialog } from "../ui/OperationDialog";
+import { Icon } from "../ui/icons";
 import {
   inheritedRestrictions,
   presets,
@@ -69,12 +69,10 @@ function scopeLabel(server: Server, scope: PermissionScope) {
 }
 export function PermissionsButton({
   server,
-  rail,
   open,
   onClick,
 }: {
   server: Server;
-  rail: boolean;
   open: boolean;
   onClick: () => void;
 }) {
@@ -83,16 +81,16 @@ export function PermissionsButton({
   return (
     <button
       type="button"
-      className={`permissions-button ${rail ? "rail-button" : "shell-icon"}`}
+      className="permissions-button icon-button"
       aria-haspopup="dialog"
       aria-label={label}
       title={label}
       aria-expanded={open}
       onClick={onClick}
     >
-      <ShellIcon name="shield" />
+      <Icon name="shield" />
       {count > 0 && (
-        <span className="rail-count" aria-hidden="true">
+        <span className="permission-count" aria-hidden="true">
           {count}
         </span>
       )}
@@ -151,7 +149,7 @@ function AccessList({
         <div className="permission-actions">
           <button
             type="button"
-            className="shell-action"
+            className="text-button"
             onClick={() =>
               inspect({
                 workspaceId: entry.workspaceId,
@@ -389,7 +387,7 @@ function PolicyEditor({
           <button
             key={name}
             type="button"
-            className="shell-action"
+            className="text-button"
             aria-pressed={sameModes(modes, preset)}
             disabled={stale}
             onClick={() => change(preset)}
@@ -472,7 +470,7 @@ export function PermissionsDialog({ onClose, ...context }: Context & { onClose: 
       <div className="permission-navigation">
         <button
           type="button"
-          className="shell-action"
+          className="text-button"
           ref={focus}
           aria-pressed={!policies}
           onClick={() => setPolicies(false)}
@@ -481,7 +479,7 @@ export function PermissionsDialog({ onClose, ...context }: Context & { onClose: 
         </button>
         <button
           type="button"
-          className="shell-action"
+          className="text-button"
           aria-pressed={policies}
           onClick={() => inspect(scope ?? {})}
         >
@@ -490,11 +488,11 @@ export function PermissionsDialog({ onClose, ...context }: Context & { onClose: 
         {server.connected && server.permissionsEnabled && (
           <button
             type="button"
-            className="shell-icon"
+            className="icon-button"
             aria-label="Refresh permissions"
             onClick={() => server.sendPermission({ type: "permissions_list" })}
           >
-            <ShellIcon name="refresh" />
+            <Icon name="refresh" />
           </button>
         )}
       </div>

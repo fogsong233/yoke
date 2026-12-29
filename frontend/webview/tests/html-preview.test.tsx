@@ -8,7 +8,7 @@ import {
   isHtmlPath,
 } from "../src/panels/htmlPreview";
 import { FilesPanel, type FileView } from "../src/panels/FilesPanel";
-import { FileExplorer } from "../src/shell/PreviewPanes";
+import { FileExplorer } from "../src/panels/PreviewPanes";
 
 describe("htmlPreview helpers", () => {
   it("matches .html and .htm paths case-insensitively", () => {

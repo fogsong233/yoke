@@ -1,6 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import type { ShellProps } from "../src/shell/types";
+import type { StudioProps } from "../src/studio/types";
 import { useWorkspaceControllers } from "../src/core/controllers/useWorkspaceControllers";
 import { NavigationContext, useNavigation } from "../src/core/navigation";
 import {
@@ -12,8 +12,8 @@ import {
   type Project,
   type Workspace,
 } from "../src/state/useServer";
-import { Composer } from "../src/shell/Composer";
-import { StreamView } from "../src/shell/StreamView";
+import { Composer } from "../src/chat/Composer";
+import { StreamView } from "../src/chat/StreamView";
 import { mockOutbox, picture } from "./ack-store";
 import { FakeSocket } from "./fakeSocket";
 
@@ -91,7 +91,7 @@ function StageProbe() {
   const server = useServer();
   const { nav, route } = useNavigation("ws-main");
   const { controllers, drafts } = useWorkspaceControllers(server, nav, true, false);
-  const props: ShellProps = { nav, server, controllers, drafts, openSettings: () => undefined };
+  const props: StudioProps = { nav, server, controllers, drafts, openSettings: () => undefined };
   return (
     <NavigationContext.Provider value={nav}>
       <main className="yoke-root">
