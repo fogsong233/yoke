@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import type { HostInfo } from "../state/useServer";
+import { PairingCode } from "./PairingCode";
 import { Surface } from "../ui/Surface";
 import "./device-registry.css";
 
@@ -303,6 +304,7 @@ export function DeviceRegistry({ hosts }: { hosts?: HostInfo[] }) {
                   {copiedField === "token" ? "Copied" : "Copy token"}
                 </button>
               </div>
+              <PairingCode url={centerUrl} id={issued.id} token={issued.token} />
             </Surface>
           )}
 

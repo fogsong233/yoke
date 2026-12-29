@@ -12,6 +12,10 @@
     "frontend/webview"
   ],
   "scripts": {
+    "build:desktop": "npm --prefix frontend/desktop run build --",
+    "smoke:desktop": "npm --prefix frontend/desktop run smoke",
+    "test:desktop": "npm --prefix frontend/desktop test",
+    "build:desktop-native": "node scripts/build-desktop-native.mjs",
     "build:kernel": "node wire/rust/build.mjs",
     "build": "npm run build -w avionics && npm run build:frontend && node scripts/build.mjs",
     "start": "node dist/server.js",

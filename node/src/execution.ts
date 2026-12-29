@@ -76,6 +76,11 @@ export class ExecutionNode {
   private readonly shares: DeviceShares;
   private readonly pdf: PdfJobs;
   private reconnectTimer?: NodeJS.Timeout;
+
+  get connected() {
+    return this.channel.connected;
+  }
+
   constructor(
     private base: string,
     private readonly services: DeviceServices,

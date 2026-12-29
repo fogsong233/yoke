@@ -80,6 +80,11 @@ it("renders secret and dynamic devices, creates one-time credentials with copy, 
   // One-time credentials card appears with URL, ID, Token, warning, and copy action
   const tokenEl = await screen.findByTestId("issued-device-token");
   expect(tokenEl.textContent).toBe("one-time-plain-token-value");
+  const pairing = () => screen.queryByRole("img", { name: "Yoke Desktop pairing code" });
+  expect(pairing()).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Show pairing code" }));
+  expect(pairing()?.querySelector("path")?.getAttribute("d")?.length).toBeGreaterThan(100);
+  expect(pairing()?.outerHTML).not.toContain("one-time-plain-token-value");
   expect(screen.getByText(window.location.origin)).toBeTruthy();
   expect(screen.getByText(/cannot be viewed again after closing/i)).toBeTruthy();
 
@@ -120,6 +125,7 @@ it("renders secret and dynamic devices, creates one-time credentials with copy, 
     expect(screen.queryByText("android-phone")).toBeNull();
   });
   expect(screen.queryByTestId("issued-device-token")).toBeNull();
+  expect(pairing()).toBeNull();
   expect(fetch.mock.calls[3][0]).toBe("api/registered-nodes/android-phone");
   expect(fetch.mock.calls[3][1]?.method).toBe("DELETE");
 });
