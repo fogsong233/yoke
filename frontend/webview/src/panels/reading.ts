@@ -31,9 +31,25 @@ type Reading = {
 
 export const ReadingContext = createContext<Reading | undefined>(undefined);
 
+function invalidate<T>(snapshot: Snapshot<T>) {
+  const saved = snapshot.current;
+  if (saved?.revision !== undefined) snapshot.current = { ...saved, revision: undefined };
+}
+
+export function leaveReading(reading?: Reading) {
+  if (!reading) return;
+  invalidate(reading.file);
+  invalidate(reading.diff);
+}
+
 // Only retain loaded data for open tabs. Project and agent layouts reuse numeric
 // tab ids, so the scope must be part of the key. Contents never enter layout storage.
-export function useReadings(scope: string, panes: Group[], workspaces: Workspace[]) {
+export function useReadings(
+  scope: string,
+  panes: Group[],
+  workspaces: Workspace[],
+  project = scope,
+) {
   const [scopes] = useState(() => new Map<string, Map<string, Reading>>());
   const owners = useMemo(() => new Map(workspaces.map((w) => [w.id, w])), [workspaces]);
   const readings = useMemo(() => {
@@ -77,13 +93,17 @@ export function useReadings(scope: string, panes: Group[], workspaces: Workspace
     return next;
   }, [owners, panes, scope, scopes]);
   useLayoutEffect(() => {
-    // A pane keeps its active tab when hidden by layout or perspective changes.
-    // Switching tabs invalidates freshness even if the Git dirty count hasn't moved.
+    // A project visit spans both Workspace and Agent perspectives.
+    return () => {
+      for (const entries of scopes.values())
+        for (const record of entries.values()) leaveReading(record);
+    };
+  }, [project, scopes]);
+  useLayoutEffect(() => {
     for (const pane of panes) {
       for (const tab of pane.tabs) {
         if (pane.active === tab.id || (tab.kind !== "file" && tab.kind !== "diff")) continue;
-        const saved = readings.get(tab.id)?.[tab.kind].current;
-        if (saved) saved.revision = undefined;
+        leaveReading(readings.get(tab.id));
       }
     }
     scopes.set(scope, readings);

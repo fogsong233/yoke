@@ -4,7 +4,7 @@ import type { FileRef } from "../chat/fileRef";
 import { AgentPopover } from "../chat/AgentPopover";
 import { Canvas, type Content, type Tab } from "../layout";
 import { useDock } from "../layout/dock";
-import { ReadingContext, useReadings } from "../panels/reading";
+import { leaveReading, ReadingContext, useReadings } from "../panels/reading";
 import { TreeProvider } from "../panels/TreeProvider";
 import { useTreeHandles } from "../panels/Resources";
 import { ContentView, tabTitle } from "../panels/ContentView";
@@ -45,7 +45,7 @@ export function Studio(app: StudioProps) {
   const dock = useDock(scope);
   const view = usePerspective(app, scope);
   const { canvas, close, plugin, pluginTitle, chat, standalone } = useDestinations(app, view, dock);
-  const readings = useReadings(canvas.scope, canvas.panes, server.workspaces);
+  const readings = useReadings(canvas.scope, canvas.panes, server.workspaces, scope);
   const mode = useColorMode();
   const trees = useTreeHandles();
   const [palette, setPalette] = useState<"quick" | "history">();
@@ -280,6 +280,7 @@ export function Studio(app: StudioProps) {
               render={render}
               onOpen={() => setPalette("quick")}
               onActivate={activate}
+              onMergedTabLeave={(tab) => leaveReading(readings.get(tab.id))}
               onClose={close}
               icon={(tab) => {
                 const agent =

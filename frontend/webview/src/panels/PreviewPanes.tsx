@@ -40,7 +40,14 @@ import { saveBlob } from "../transfer/file-transfer";
 import { fileQuery, resolveFileTarget, type FileRoot } from "../core/file-target";
 import { HtmlPreview, isHtmlPath } from "../panels/htmlPreview";
 import { FileIcon, Icon as TreeIcon } from "../panels/Icon";
-import { fileUrl, gitUrl, joinPath, useResource, type TreeRevision } from "./fileResources";
+import {
+  fileUrl,
+  gitUrl,
+  joinPath,
+  usePreviewResource,
+  useResource,
+  type TreeRevision,
+} from "./fileResources";
 import { ReadingContext, useReadingScroll } from "./reading";
 import type { PickedLines } from "../panels/selection";
 import { AgentTasks, hasWork, type TaskActions } from "../panels/SessionTasks";
@@ -175,9 +182,11 @@ export function FileExplorer({
     [externalRevision, uploads, git?.dirty],
   );
   const reading = useContext(ReadingContext);
-  const result = useResource<FileView>(fileUrl(query, target.path), revision, {
-    snapshot: reading?.file,
-  });
+  const { result, verified, retry } = usePreviewResource<FileView>(
+    fileUrl(query, target.path),
+    revision,
+    reading?.file,
+  );
   const view = result && "value" in result ? result.value : undefined;
   const resolved =
     view?.path ?? (result && "error" in result && result.path ? result.path : target.path);
@@ -311,6 +320,7 @@ export function FileExplorer({
               raw={fileUrl(query, path, true)}
               target={target}
               shared={shared}
+              verified={verified}
               toolbar={toolbar}
               onOpen={onOpen}
               onAsk={onAsk}
@@ -345,6 +355,7 @@ export function FileExplorer({
               )}
             </>
           )}
+          {retry && <VerificationAlert retry={retry} />}
         </div>
       )}
     </div>
@@ -564,20 +575,30 @@ function useLineSelection(content: string) {
   };
 }
 
+function VerificationAlert({ retry }: { retry: () => void }) {
+  return (
+    <div className="preview-verification" role="alert">
+      Could not verify the latest version. Showing cached content.
+      <button className="yoke-dock-button" type="button" onClick={retry}>
+        Retry
+      </button>
+    </div>
+  );
+}
+
 function QuoteBar({
   picked,
   source,
-  resource,
+  verified,
   onAsk,
   clear,
 }: {
   picked: PickedLines;
   source: boolean;
-  resource: "file" | "diff";
+  verified: boolean;
   onAsk: () => void;
   clear: () => void;
 }) {
-  const snapshot = useContext(ReadingContext)?.[resource].current;
   return (
     <div className="yoke-quote-bar">
       <span>
@@ -586,7 +607,7 @@ function QuoteBar({
       </span>
       <button
         className="yoke-quote-ask"
-        disabled={!!snapshot && snapshot.revision === undefined}
+        disabled={!verified}
         onMouseDown={(event) => event.preventDefault()}
         onClick={onAsk}
       >
@@ -611,6 +632,7 @@ function TextPreview({
   raw,
   target,
   shared,
+  verified,
   toolbar,
   onOpen,
   onAsk,
@@ -620,6 +642,7 @@ function TextPreview({
   raw: string;
   target: FileRef;
   shared: boolean;
+  verified: boolean;
   toolbar: (actions: ReactNode) => ReactNode;
   onOpen: (ref: FileRef) => void;
   onAsk?: Quote;
@@ -805,7 +828,7 @@ function TextPreview({
         <QuoteBar
           picked={picked}
           source={shared}
-          resource="file"
+          verified={verified}
           clear={selection.clear}
           onAsk={() => {
             onAsk({ ...picked, path, lang });
@@ -845,9 +868,11 @@ export function ChangedPreview({
   if (changed.oldPath) query.set("old", changed.oldPath);
   if (changed.status === "untracked") query.set("untracked", "1");
   const reading = useContext(ReadingContext);
-  const result = useResource<FileDiff>(`api/diff/file?${query.toString()}`, revision, {
-    snapshot: reading?.diff,
-  });
+  const { result, verified, retry } = usePreviewResource<FileDiff>(
+    `api/diff/file?${query.toString()}`,
+    revision,
+    reading?.diff,
+  );
   const diff = result && "value" in result ? result.value : undefined;
   const path = joinPath(folderPath(changes.top), changed.path);
   const [split, setSplit] = useState(reading?.split ?? false);
@@ -909,13 +934,30 @@ export function ChangedPreview({
         (split ? (
           <DiffView diff={diff} lang={languageFor(path)} split />
         ) : (
-          <SelectableDiff key={query.toString()} diff={diff} path={path} onAsk={onAsk} />
+          <SelectableDiff
+            key={query.toString()}
+            diff={diff}
+            path={path}
+            verified={verified}
+            onAsk={onAsk}
+          />
         ))}
+      {retry && <VerificationAlert retry={retry} />}
     </div>
   );
 }
 
-function SelectableDiff({ diff, path, onAsk }: { diff: FileDiff; path: string; onAsk: Quote }) {
+function SelectableDiff({
+  diff,
+  path,
+  verified,
+  onAsk,
+}: {
+  diff: FileDiff;
+  path: string;
+  verified: boolean;
+  onAsk: Quote;
+}) {
   const selection = useLineSelection(diff.diff);
   const rows = useMemo(() => parseDiff(diff.diff), [diff.diff]);
   const { range, picked, clear } = selection;
@@ -956,7 +998,7 @@ function SelectableDiff({ diff, path, onAsk }: { diff: FileDiff; path: string; o
         <QuoteBar
           picked={picked}
           source={false}
-          resource="diff"
+          verified={verified}
           clear={clear}
           onAsk={() => {
             onAsk({ ...picked, path, lang: "diff" });

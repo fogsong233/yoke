@@ -399,8 +399,21 @@
   font: 500 12px var(--font-ui);
 }
 
-.yoke-root .canvas-content .yoke-quote-ask:hover {
+.yoke-root .canvas-content .yoke-quote-ask:hover:not(:disabled) {
   background: var(--accent-solid-hover);
+}
+
+.preview-verification {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 4px 8px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-chrome);
+  color: var(--warn);
+  font-size: 12px;
 }
 
 .yoke-root :is(.canvas-content, .yoke-board) .file-image-view {

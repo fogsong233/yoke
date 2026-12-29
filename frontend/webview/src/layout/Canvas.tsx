@@ -16,6 +16,7 @@ export type CanvasProps = {
   actions?: (tab: Tab) => ReactNode;
   icon?: (tab: Tab) => ReactNode;
   onActivate?: (tab: Tab) => void;
+  onMergedTabLeave?: (tab: Tab) => void;
   onClose?: (removed: Tab[]) => void;
   onOpen?: () => void;
   empty?: ReactNode;
@@ -26,7 +27,7 @@ export function Canvas(props: CanvasProps) {
 }
 
 function Surface(props: CanvasProps) {
-  const { canvas, render, onActivate, onOpen, empty } = props;
+  const { canvas, render, onActivate, onMergedTabLeave, onOpen, empty } = props;
   const { layout, drag } = canvas;
   const root = useRef<HTMLDivElement>(null);
   const id = useId();
@@ -40,6 +41,12 @@ function Surface(props: CanvasProps) {
   const [preview, setPreview] = useState<{ id: number; ratio: number }>();
   const track = usePointerTrack(canvas.scope, layout);
   const frame = arrange(layout, size, narrow, preview);
+  const mergedTab = useRef<Tab>(undefined);
+  useLayoutEffect(() => {
+    const previous = mergedTab.current;
+    if (frame.compact && previous && previous.id !== canvas.active) onMergedTabLeave?.(previous);
+    mergedTab.current = frame.compact ? canvas.selection : undefined;
+  }, [canvas.active, canvas.selection, frame.compact, onMergedTabLeave]);
 
   useLayoutEffect(() => {
     const element = root.current!;

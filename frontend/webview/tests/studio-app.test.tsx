@@ -67,7 +67,12 @@ const workspaces = [
   }),
 ];
 
-function boot(entries = workspaces, hash = "#/workspace/lead", permissions = false) {
+function boot(
+  entries = workspaces,
+  hash = "#/workspace/lead",
+  permissions = false,
+  projects = [project],
+) {
   history.replaceState(null, "", hash);
   const view = render(<App />);
   const socket = FakeSocket.instances.at(-1)!;
@@ -76,7 +81,7 @@ function boot(entries = workspaces, hash = "#/workspace/lead", permissions = fal
   receive({
     type: "init",
     workspaces: entries,
-    projects: [project],
+    projects,
     hosts,
     config: {
       capabilities: { projectPlugins: true, permissions },
@@ -405,6 +410,104 @@ it("leaves the last chat closed on project return until Sessions explicitly open
   fireEvent.click(sessions().getByRole("button", { name: /实现会话/ }));
   expect(screen.getByRole("tab", { name: "实现会话", selected: true })).toBeTruthy();
 });
+
+it.each([
+  ["file", "compact"],
+  ["diff", "compact"],
+  ["file", "project"],
+  ["diff", "project"],
+] as const)(
+  "rechecks a %s after switching %s tabs with unchanged Git status",
+  async (kind, journey) => {
+    const compact = journey === "compact";
+    vi.stubGlobal("innerWidth", compact ? 580 : 1280);
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: compact && query === "(width < 900px)",
+      media: query,
+    }));
+    const original = fetch;
+    const path = "test.ts";
+    const change = { path, status: "modified", added: 1, removed: 0 };
+    const body = (text: string) =>
+      kind === "file"
+        ? { kind: "text", content: text, path, size: 6, truncated: false }
+        : { path, diff: `@@ -0,0 +1 @@\n+${text}`, binary: false, truncated: false };
+    let complete!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => {
+      complete = resolve;
+    });
+    const read = vi
+      .fn<() => Promise<Response>>()
+      .mockResolvedValueOnce(Response.json(body("before")))
+      .mockReturnValue(pending);
+    vi.stubGlobal("fetch", (url: string, options: RequestInit) => {
+      const { pathname, searchParams } = new URL(url, location.href);
+      if (pathname === "/api/diff")
+        return Promise.resolve(
+          Response.json({
+            files: [change],
+            top: "/repo",
+            against: "HEAD",
+            truncated: false,
+          }),
+        );
+      const target = searchParams.get("path");
+      return target === path || target === "/repo/test.ts" ? read() : original(url, options);
+    });
+    const lead = { ...workspaces[0], git: { ...workspaces[0].git!, dirty: 1 } };
+    const other = {
+      ...project,
+      id: "p2",
+      name: "Other project",
+      root: "/other",
+      leadWorkspaceId: "other",
+    };
+    const second = workspace("other", {
+      cwd: other.root,
+      project: other.name,
+      projectLink: { projectId: other.id, role: "lead" },
+    });
+    const { container } = boot([lead, second], "#/workspace/lead", false, [project, other]);
+    if (compact) fireEvent.click(screen.getByRole("button", { name: "Open navigation" }));
+    const sidebar = compact ? within(screen.getByRole("dialog", { name: "Navigation" })) : dock();
+    if (kind === "diff") fireEvent.click(sidebar.getByRole("button", { name: "Show Changes" }));
+    fireEvent.click(await sidebar.findByText(path));
+    const reader = () => container.querySelector(kind === "file" ? ".code-view" : ".diff-view");
+    const quote = () => screen.queryByRole<HTMLButtonElement>("button", { name: "Ask in chat" });
+    await waitFor(() => expect(reader()?.textContent).toContain("before"));
+    fireEvent.click(reader()!.querySelector(kind === "file" ? ".code-gutter" : ".diff-add")!, {
+      clientY: 1,
+    });
+    expect(quote()!.disabled).toBe(false);
+    expect(read).toHaveBeenCalledTimes(1);
+    if (compact) {
+      expect(container.querySelector(".studio-canvas")?.getAttribute("data-compact")).toBe("true");
+      expect(screen.getAllByRole("tablist")).toHaveLength(1);
+      expect(screen.getAllByRole("tab")).toHaveLength(2);
+      const group = reader()!.closest(".canvas-group")!.getAttribute("aria-label");
+      fireEvent.click(screen.getByRole("tab", { name: "实现会话" }));
+      expect(reader()).toBeNull();
+      expect(container.querySelector(".canvas-group")!.getAttribute("aria-label")).not.toBe(group);
+      fireEvent.click(screen.getByRole("tab", { name: path }));
+    } else {
+      choose(other.name);
+      expect(reader()).toBeNull();
+      choose("Yoke project");
+    }
+    expect(read).toHaveBeenCalledTimes(2);
+    const cached = reader();
+    expect(cached?.textContent).toContain("before");
+    expect(quote()!.disabled).toBe(true);
+    fireEvent.click(quote()!);
+    await act(async () => {
+      complete(Response.json(body("after!")));
+      await pending;
+    });
+    expect(reader()).toBe(cached);
+    expect(reader()?.textContent).toContain("after!");
+    expect(quote()).toBeNull();
+  },
+);
 
 it("keeps a file's scroll, quote and loaded content through maximize, narrow and follow", async () => {
   const original = fetch;

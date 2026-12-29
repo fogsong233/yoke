@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useLayoutEffect, useMemo, useState } from "react";
 import { useStableRows } from "../core/controllers/useStableRows";
 import type { Workspace } from "../state/useServer";
 import { reconcile } from "../state/reconcile";
@@ -82,9 +82,48 @@ export function mergeResource<T>(
   return previous.value === value ? previous : { value };
 }
 
-export type Snapshot<T> = {
-  current?: { url: string; revision?: TreeRevision; result: Resource<T> };
-};
+type Preview<T> = { url: string; revision?: TreeRevision; result: Resource<T> };
+export type Snapshot<T> = { current?: Preview<T> };
+
+export function usePreviewResource<T>(
+  url: string,
+  revision: TreeRevision = 0,
+  snapshot?: Snapshot<T>,
+) {
+  const [local] = useState<Snapshot<T>>({});
+  const cache = snapshot ?? local;
+  const [settled, setSettled] = useState<{ entry: Preview<T>; revision: TreeRevision }>();
+  const entry = cache.current;
+  const result = entry?.url === url ? entry.result : undefined;
+  // Only a successful read of this revision authorizes quoting the cached selection.
+  const verified =
+    !!result &&
+    "value" in result &&
+    entry?.revision !== undefined &&
+    reconcile(entry.revision, revision) === entry.revision;
+  const failed =
+    !verified && !!result && settled?.entry === entry && settled?.revision === revision;
+  useLayoutEffect(() => {
+    if (verified || failed) return;
+    const controller = new AbortController();
+    void getResource<T>(url, controller.signal).then((incoming) => {
+      if (controller.signal.aborted || cache.current !== entry) return;
+      const next = {
+        url,
+        revision: "value" in incoming ? revision : undefined,
+        result: mergeResource(result, incoming),
+      };
+      cache.current = next;
+      setSettled({ entry: next, revision });
+    });
+    return () => controller.abort();
+  }, [url, revision, cache, entry, result, verified, failed]);
+  return {
+    result,
+    verified,
+    retry: failed && "value" in result ? () => setSettled(undefined) : undefined,
+  };
+}
 
 export function useResource<T>(
   url: string | undefined,
@@ -92,38 +131,19 @@ export function useResource<T>(
   {
     online = true,
     cache,
-    snapshot,
     merge,
   }: {
     online?: boolean;
     cache?: Map<string, Resource<T>>;
-    snapshot?: Snapshot<T>;
     merge?: (previous: T, incoming: T) => T;
   } = {},
 ) {
   const [state, setState] = useState<{ url: string; result: Resource<T> }>();
   useEffect(() => {
     if (!url || !online) return;
-    const saved = snapshot?.current;
-    if (
-      saved?.url === url &&
-      "value" in saved.result &&
-      saved.revision !== undefined &&
-      reconcile(saved.revision, revision) === saved.revision
-    )
-      return;
     const controller = new AbortController();
     void getResource<T>(url, controller.signal).then((result) => {
       if (controller.signal.aborted) return;
-      if (snapshot) {
-        const next = mergeResource(saved?.url === url ? saved.result : undefined, result, merge);
-        // A stale response on transport failure should be retried next time.
-        if ("value" in result || "error" in next)
-          snapshot.current = { url, revision, result: next };
-        if (saved?.result !== next || (saved.revision === undefined && "value" in result))
-          setState({ url, result: next });
-        return;
-      }
       if (cache) cache.set(url, mergeResource(cache.get(url), result, merge));
       setState((prev) => {
         const next =
@@ -133,10 +153,8 @@ export function useResource<T>(
       });
     });
     return () => controller.abort();
-  }, [url, revision, online, cache, snapshot, merge]);
-  // The same relative URL can refer to a different directory after the workspace moves.
-  const active = snapshot ? snapshot.current : state;
-  return url ? (cache?.get(url) ?? (active?.url === url ? active.result : undefined)) : undefined;
+  }, [url, revision, online, cache, merge]);
+  return url ? (cache?.get(url) ?? (state?.url === url ? state.result : undefined)) : undefined;
 }
 
 export const fileUrl = (query: string, path: string, raw = false) =>

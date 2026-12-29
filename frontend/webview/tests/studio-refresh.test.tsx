@@ -118,13 +118,17 @@ it.each(["file", "diff"])(
       fireEvent.click(reader.querySelector(kind === "file" ? ".code-gutter" : ".diff-add")!, {
         clientY: 1,
       });
-    const button = () => screen.queryByRole("button", { name: "Ask in chat" });
+    const button = () => screen.queryByRole<HTMLButtonElement>("button", { name: "Ask in chat" });
     select();
     expect(button()).toBeTruthy();
     ui.rerender(view(1));
+    expect(button()!.disabled).toBe(true);
+    fireEvent.click(button()!);
+    expect(ask).not.toHaveBeenCalled();
     await requests[1].complete(body("before"));
-    expect(button()).toBeTruthy();
+    expect(button()!.disabled).toBe(false);
     ui.rerender(view(2));
+    expect(button()!.disabled).toBe(true);
     await requests[2].complete(body("after"));
     expect(button()).toBeNull();
     expect(reader.closest(".yoke-source")?.getAttribute("data-picked")).toBe("false");
@@ -435,61 +439,76 @@ const archived = {
   projectLink: { projectId: "p", role: "worker" },
 };
 
+async function openReader(kind: "file" | "diff") {
+  const requests = serve();
+  const ask = vi.fn();
+  const path = "source.txt";
+  const props = { owner: session.id, onOpen: vi.fn(), onAsk: ask };
+  const changes = { top: session.cwd, against: "HEAD" };
+  const changed = { path, added: 1, removed: 0, status: "modified" as const };
+  const tabs: Tab[] = [
+    kind === "file"
+      ? { kind, owner: session.id, id: "1", ref: { path } }
+      : { kind, owner: session.id, id: "1", dir: ".", changes, file: changed },
+    { kind: "chat", id: "2", owner: session.id },
+  ];
+  function Reader({
+    active,
+    compact = false,
+    connection = 1,
+    manual = 0,
+  }: {
+    active: string;
+    compact?: boolean;
+    connection?: number;
+    manual?: number;
+  }) {
+    const readings = useReadings("project", [{ kind: "group", id: 0, active, tabs }], [session]);
+    const revision = useTreeRevision(session, connection, manual);
+    if (compact || active !== "1") return null;
+    return (
+      <ReadingContext.Provider value={readings.get("1")}>
+        {kind === "file" ? (
+          <FileExplorer
+            {...props}
+            previewOnly
+            hostId={session.hostId}
+            target={{ path }}
+            onNotify={vi.fn()}
+            revision={revision}
+          />
+        ) : (
+          <ChangedPreview
+            {...props}
+            dir="."
+            changes={changes}
+            changed={changed}
+            revision={revision}
+          />
+        )}
+      </ReadingContext.Provider>
+    );
+  }
+  const body = (content: string) =>
+    kind === "file"
+      ? { kind: "text", path, content, size: content.length, truncated: false }
+      : { path, diff: `@@ -0,0 +1 @@\n+${content}`, binary: false, truncated: false };
+  const ui = render(<Reader active="1" />);
+  await requests[0].complete(body("before"));
+  const reader = () => ui.container.querySelector(kind === "file" ? ".code-view" : ".diff-view")!;
+  const select = () =>
+    fireEvent.click(reader().querySelector(kind === "file" ? ".code-gutter" : ".diff-add")!, {
+      clientY: 1,
+    });
+  const button = () => screen.queryByRole<HTMLButtonElement>("button", { name: "Ask in chat" });
+  select();
+  return { ask, body, button, reader, Reader, requests, select, ui };
+}
+
 it.each(["file", "diff"] as const)(
   "revalidates a revisited %s when an external edit leaves the Git dirty count unchanged",
   async (kind) => {
-    const requests = serve();
-    const ask = vi.fn();
-    const path = "source.txt";
-    const props = { owner: session.id, onOpen: vi.fn(), onAsk: ask };
-    const changes = { top: session.cwd, against: "HEAD" };
-    const changed = { path, added: 1, removed: 0, status: "modified" as const };
-    const tabs: Tab[] = [
-      kind === "file"
-        ? { kind, owner: session.id, id: "1", ref: { path } }
-        : { kind, owner: session.id, id: "1", dir: ".", changes, file: changed },
-      { kind: "chat", id: "2", owner: session.id },
-    ];
-    function Reader({ active, compact = false }: { active: string; compact?: boolean }) {
-      const readings = useReadings("project", [{ kind: "group", id: 0, active, tabs }], [session]);
-      const revision = useTreeRevision(session, 1, 0);
-      if (compact || active !== "1") return null;
-      return (
-        <ReadingContext.Provider value={readings.get("1")}>
-          {kind === "file" ? (
-            <FileExplorer
-              {...props}
-              previewOnly
-              hostId={session.hostId}
-              target={{ path }}
-              onNotify={vi.fn()}
-              revision={revision}
-            />
-          ) : (
-            <ChangedPreview
-              {...props}
-              dir="."
-              changes={changes}
-              changed={changed}
-              revision={revision}
-            />
-          )}
-        </ReadingContext.Provider>
-      );
-    }
-    const body = (content: string) =>
-      kind === "file"
-        ? { kind: "text", path, content, size: content.length, truncated: false }
-        : { path, diff: `@@ -0,0 +1 @@\n+${content}`, binary: false, truncated: false };
-    const ui = render(<Reader active="1" />);
-    await requests[0].complete(body("before"));
-    const reader = () => ui.container.querySelector(kind === "file" ? ".code-view" : ".diff-view")!;
-    const select = () =>
-      fireEvent.click(reader().querySelector(kind === "file" ? ".code-gutter" : ".diff-add")!, {
-        clientY: 1,
-      });
-    const button = () => screen.queryByRole<HTMLButtonElement>("button", { name: "Ask in chat" });
-    select();
+    const { ask, body, button, reader, Reader, requests, select, ui } = await openReader(kind);
     ui.rerender(<Reader active="1" compact />);
     ui.rerender(<Reader active="1" />);
     expect(requests).toHaveLength(1);
@@ -514,6 +533,58 @@ it.each(["file", "diff"] as const)(
     expect(ask).toHaveBeenCalledWith(
       expect.objectContaining({ text: kind === "file" ? "after!" : "+after!" }),
     );
+  },
+);
+
+it.each(["file", "diff"] as const)(
+  "blocks a %s quote until the latest manual or reconnect read completes",
+  async (kind) => {
+    const { ask, body, button, reader, Reader, requests, ui } = await openReader(kind);
+    const stable = watch(ui.container, reader());
+    ui.rerender(<Reader active="1" manual={1} />);
+    expect(button()!.disabled).toBe(true);
+    fireEvent.click(button()!);
+    expect(ask).not.toHaveBeenCalled();
+    ui.rerender(<Reader active="1" manual={2} />);
+    expect(requests[1].signal.aborted).toBe(true);
+    await requests[1].complete(body("stale!"));
+    expect(reader().textContent).toContain("before");
+    expect(button()!.disabled).toBe(true);
+    await requests[2].complete(body("before"));
+    expect(button()!.disabled).toBe(false);
+    stable();
+
+    ui.rerender(<Reader active="1" manual={2} compact />);
+    ui.rerender(<Reader active="1" manual={2} compact connection={2} />);
+    ui.rerender(<Reader active="1" manual={2} connection={2} />);
+    expect(button()!.disabled).toBe(true);
+    fireEvent.click(button()!);
+    expect(ask).not.toHaveBeenCalled();
+    await requests[3].complete(body("after!"));
+    expect(button()).toBeNull();
+  },
+);
+
+it.each(["file", "diff"] as const)(
+  "keeps a failed %s revisit readable and retries validation before quoting",
+  async (kind) => {
+    const { ask, body, button, reader, Reader, requests, ui } = await openReader(kind);
+    ui.rerender(<Reader active="2" />);
+    ui.rerender(<Reader active="1" />);
+    const retryCheck = watch(ui.container, reader());
+    await requests[1].complete({ error: "Unavailable" }, 503);
+    expect(reader().textContent).toContain("before");
+    expect(button()!.disabled).toBe(true);
+    const retry = () => screen.queryByRole("button", { name: "Retry" });
+    expect(screen.getByRole("alert").textContent).toContain("Could not verify");
+    fireEvent.click(retry()!);
+    expect(retry()).toBeNull();
+    expect(button()!.disabled).toBe(true);
+    await requests[2].complete(body("before"));
+    expect(button()!.disabled).toBe(false);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(ask).not.toHaveBeenCalled();
+    retryCheck();
   },
 );
 
