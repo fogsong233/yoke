@@ -1,4 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
+import { VIDEO_STALL_MS } from "agent-team-wire/kernel/bindings";
 import { PeerPool } from "agent-team-wire/transport/pool";
 import { LinkLost, type Route } from "agent-team-wire/transport/route";
 import {
@@ -17,6 +18,7 @@ import type {
   SurfaceRequest,
 } from "../src/surface/types";
 
+const anyWatchId: unknown = expect.stringMatching(/^\S{1,256}$/);
 const local = { hostId: "phone", surfaceId: "android:screen" };
 const remote = { hostId: "desktop", surfaceId: "browser:default" };
 const bytes = new Uint8Array([40, 21, 10]).buffer;
@@ -50,6 +52,11 @@ function center() {
   return {
     link,
     packets: () => link.send.mock.calls.map(([packet]) => packet),
+    watchId: () =>
+      link.send.mock.calls
+        .map(([packet]) => packet)
+        .filter((p) => p.type === "surface_watch")
+        .at(-1)?.requestId,
     receive: (packet: unknown) => receive?.(packet),
     reply(type: string, packet: unknown) {
       const reply = replies.get(type);
@@ -143,7 +150,9 @@ it("routes a matching native host through its bridge and pairs binary frames on 
   const connectPeer = vi.fn();
   const seen = vi.fn<(event: SurfaceEvent) => void>();
   const watch = createSurfaceTransport({ center: central.link, connectPeer }).watch(local, seen);
-  expect(localNode.packets()).toEqual([{ type: "surface_watch", ...local, tier: "direct" }]);
+  expect(localNode.packets()).toEqual([
+    { type: "surface_watch", requestId: anyWatchId, ...local, tier: "direct" },
+  ]);
   expect(central.link.send).not.toHaveBeenCalled();
   expect(central.link.subscribe).not.toHaveBeenCalled();
   expect(connectPeer).not.toHaveBeenCalled();
@@ -272,7 +281,7 @@ it("deduplicates msgId and seq across a native disconnect and Center fallback", 
   });
   central.receive({ ...frame(local, "server", 1), data: "KBUK" });
   expect(central.packets().slice(0, 2)).toEqual([
-    { type: "surface_watch", ...local, tier: "server" },
+    { type: "surface_watch", requestId: anyWatchId, ...local, tier: "server" },
     { type: "surface_snapshot", ...local },
   ]);
   expect(seen.mock.calls.flat().map((event) => event.type)).toEqual([
@@ -394,7 +403,7 @@ it("unwatches a local bridge that throws during an input before starting the fal
   expect(watch.input("test", { type: "text", text: "discarded" })).toBe(false);
   expect(localNode.packets().at(-1)).toEqual({ type: "surface_unwatch", ...local });
   expect(central.packets()).toEqual([
-    { type: "surface_watch", ...local, tier: "server" },
+    { type: "surface_watch", requestId: anyWatchId, ...local, tier: "server" },
     { type: "surface_snapshot", ...local },
   ]);
   watch.close();
@@ -443,17 +452,22 @@ it("authenticates an optional loopback through its WebSocket protocol and falls 
   expect(Socket.last.url).toBe("ws://127.0.0.1:7777/surface");
   expect(Socket.last.protocols).toEqual(["arteam-surface", "bearer.test-local-token"]);
   Socket.last.onopen?.();
-  expect(Socket.last.send).toHaveBeenCalledWith(
-    JSON.stringify({
-      type: "surface_watch",
-      ...local,
-      tier: "direct",
-    }),
-  );
+  expect(Socket.last.send).toHaveBeenCalledOnce();
+  expect(JSON.parse(Socket.last.send.mock.calls[0][0] as string)).toEqual({
+    type: "surface_watch",
+    ...local,
+    tier: "direct",
+    requestId: anyWatchId,
+  });
   expect(central.link.send).not.toHaveBeenCalled();
   Socket.last.onclose?.();
   expect(Socket.last.close).toHaveBeenCalledOnce();
-  expect(central.packets()[0]).toEqual({ type: "surface_watch", ...local, tier: "server" });
+  expect(central.packets()[0]).toEqual({
+    type: "surface_watch",
+    requestId: anyWatchId,
+    ...local,
+    tier: "server",
+  });
   watch.close();
   window.__ARTEAM_LOCAL_NODE__.baseUrl = "https://example.com/socket";
   expect(detectLocalNode()).toBeUndefined();
@@ -484,7 +498,9 @@ it("uses a peer-pool TURN path on another host and downgrades to a snapshot if i
   const watch = createSurfaceTransport({ center: central.link, connectPeer }).watch(remote, seen);
   try {
     await vi.waitFor(() =>
-      expect(central.packets()).toEqual([{ type: "surface_watch", ...remote, tier: "relay" }]),
+      expect(central.packets()).toEqual([
+        { type: "surface_watch", requestId: anyWatchId, ...remote, tier: "relay" },
+      ]),
     );
     const header = frame(remote, "relay", 1);
     packet?.(header);
@@ -493,7 +509,7 @@ it("uses a peer-pool TURN path on another host and downgrades to a snapshot if i
     drop?.();
     expect(central.packets().slice(1)).toEqual([
       { type: "surface_unwatch", ...remote },
-      { type: "surface_watch", ...remote, tier: "server" },
+      { type: "surface_watch", requestId: anyWatchId, ...remote, tier: "server" },
       { type: "surface_snapshot", ...remote },
     ]);
     expect(seen.mock.calls.flat().slice(-2)).toEqual([
@@ -524,6 +540,40 @@ const desktopMedia = {
   getTracks: () => [{ kind: "video", readyState: "live", muted: false }],
 } as unknown as MediaStream;
 
+it.each(["mismatch leaves", "compatible stays", "compatible leaves", "pending stays"] as const)(
+  "isolates layout reports on a shared desktop when %s",
+  async (caseName) => {
+    vi.useFakeTimers();
+    const central = center();
+    const close = vi.fn();
+    const connectPeer = vi
+      .fn<ConnectSurfacePeer>()
+      .mockResolvedValue({ route: "direct", close, media: desktopMedia });
+    const transport = createSurfaceTransport({ center: central.link, connectPeer });
+    const open = () => transport.watch(monitor, vi.fn(), { surface: desktop, onControl: vi.fn() });
+    const first = open();
+    const second = open();
+    await vi.advanceTimersByTimeAsync(0);
+    first.videoFrame!(desktopMedia, "compatible");
+    if (caseName !== "pending stays") second.videoFrame!(desktopMedia, "compatible");
+    first.videoFrame!(desktopMedia, "mismatch");
+    if (caseName === "mismatch leaves" || caseName === "pending stays") first.close();
+    await vi.advanceTimersByTimeAsync(VIDEO_STALL_MS + 1);
+    expect(close).not.toHaveBeenCalled();
+    expect(central.packets().map((packet) => packet.type)).toEqual(["surface_watch"]);
+    if (caseName === "compatible leaves") {
+      second.close();
+      await vi.advanceTimersByTimeAsync(VIDEO_STALL_MS - 1);
+      expect(close).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(close).toHaveBeenCalledOnce();
+      expect(central.packets().at(-1)?.type).toBe("surface_snapshot");
+    }
+    first.close();
+    second.close();
+  },
+);
+
 it("redials a lost desktop without replacing its snapshot watch on failed attempts", async () => {
   vi.useFakeTimers();
   const central = center();
@@ -544,21 +594,34 @@ it("redials a lost desktop without replacing its snapshot watch on failed attemp
   expect(options).toMatchObject({ kind: "desktop", stream: "video" });
   expect(options?.selected).toBeTypeOf("function");
   watch.videoFrame!(desktopMedia, "compatible");
+  const requestId = central.watchId();
   lost();
   expect(signal.aborted).toBe(true);
   expect(first.close).toHaveBeenCalledOnce();
   expect(central.packets()).toEqual([
-    { type: "surface_watch", ...monitor, tier: "direct" },
+    { type: "surface_watch", requestId: anyWatchId, ...monitor, tier: "direct" },
     { type: "surface_unwatch", ...monitor },
-    { type: "surface_watch", ...monitor, tier: "server" },
+    { type: "surface_watch", requestId: anyWatchId, ...monitor, tier: "server" },
     { type: "surface_snapshot", ...monitor },
   ]);
+  central.receive({
+    type: "surface_error",
+    operation: "surface_watch",
+    ...monitor,
+    requestId,
+    code: "media",
+  });
   await vi.advanceTimersByTimeAsync(1000);
   expect(connectPeer).toHaveBeenCalledTimes(2);
   expect(central.packets()).toHaveLength(4);
   expect(watch.snapshot()).toBe(true);
   await vi.advanceTimersByTimeAsync(3000);
-  expect(central.packets().at(-1)).toEqual({ type: "surface_watch", ...monitor, tier: "relay" });
+  expect(central.packets().at(-1)).toEqual({
+    type: "surface_watch",
+    requestId: anyWatchId,
+    ...monitor,
+    tier: "relay",
+  });
   central.reply("surface_snapshot", { ...frame(monitor, "server", 1), data: "KBUK" });
   lost();
   expect(seen).toHaveBeenLastCalledWith({ type: "route", tier: "relay" });
@@ -569,6 +632,43 @@ it("redials a lost desktop without replacing its snapshot watch on failed attemp
   expect(connectPeer).toHaveBeenCalledTimes(3);
   expect(second.close).toHaveBeenCalledOnce();
 });
+
+it.each(["media", "denied"] as const)(
+  "scopes %s from the snapshot route during a background redial",
+  async (code) => {
+    vi.useFakeTimers();
+    const central = center();
+    const first = { route: "direct" as const, media: desktopMedia, close: vi.fn() };
+    const second = { route: "direct" as const, media: desktopMedia, close: vi.fn() };
+    const connectPeer = vi
+      .fn<ConnectSurfacePeer>()
+      .mockResolvedValueOnce(first)
+      .mockImplementationOnce(() => {
+        central.receive({
+          type: "surface_error",
+          operation: "surface_watch",
+          ...monitor,
+          requestId: central.watchId(),
+          code,
+        });
+        return Promise.resolve(second);
+      });
+    const watch = createSurfaceTransport({ center: central.link, connectPeer }).watch(
+      monitor,
+      vi.fn(),
+      { surface: desktop, onControl: vi.fn() },
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    watch.videoFrame!(desktopMedia, "compatible");
+    connectPeer.mock.calls[0][2]();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(second.close).toHaveBeenCalledTimes(code === "denied" ? 1 : 0);
+    expect(central.packets().at(-1)?.type).toBe(
+      code === "denied" ? "surface_unwatch" : "surface_watch",
+    );
+    watch.close();
+  },
+);
 
 it.each(["offline", "unavailable", "denied", "never started", "exhausted"])(
   "stops desktop retries when %s",
@@ -588,7 +688,13 @@ it.each(["offline", "unavailable", "denied", "never started", "exhausted"])(
     await vi.advanceTimersByTimeAsync(0);
     if (reason !== "never started") watch.videoFrame!(desktopMedia, "compatible");
     if (reason === "denied")
-      central.receive({ type: "surface_error", operation: "surface_watch", ...monitor });
+      central.receive({
+        type: "surface_error",
+        operation: "surface_watch",
+        requestId: central.watchId(),
+        code: "denied",
+        ...monitor,
+      });
     else connectPeer.mock.calls[0][2]();
     if (reason === "offline") central.connect(false);
     if (reason === "unavailable")
@@ -687,7 +793,9 @@ it("shows Direct for its own peer path when the node encodes for a concurrent TU
   packet?.(header);
   packet?.(bytes);
   expect(seen).toHaveBeenLastCalledWith({ type: "frame", meta: header.meta, bytes });
-  expect(central.packets()).toEqual([{ type: "surface_watch", ...remote, tier: "direct" }]);
+  expect(central.packets()).toEqual([
+    { type: "surface_watch", requestId: anyWatchId, ...remote, tier: "direct" },
+  ]);
   watch.close();
 });
 
@@ -835,7 +943,7 @@ it.each([true, false])(
       central.receive({ type: "surface_state", surface });
     }
     expect(central.packets().slice(-2)).toEqual([
-      { type: "surface_watch", ...remote, tier: "server" },
+      { type: "surface_watch", requestId: anyWatchId, ...remote, tier: "server" },
       { type: "surface_snapshot", ...remote },
     ]);
     const header = frame(remote, "server", 1);
@@ -904,6 +1012,7 @@ it.each(["media", "denied"] as const)(
     central.receive({
       type: "surface_error",
       operation: "surface_watch",
+      requestId: central.watchId(),
       ...monitor,
       code,
       message: "Same display text",

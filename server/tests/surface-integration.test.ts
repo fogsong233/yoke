@@ -99,6 +99,43 @@ const picture: SurfaceSnapshotReply = {
   },
 };
 
+it("requires a watch identity without aliasing oversized IDs to an existing request", () => {
+  const sessions = new SurfaceSessions<string>();
+  const notify = vi.fn();
+  const send = vi.fn();
+  const key = "a".repeat(256);
+  sessions.connect("client", { canWatch: () => false, canControl: () => false }, send, vi.fn());
+  const device = sessions.router.connectDevice({
+    hostId: target.hostId,
+    notify,
+    snapshot: vi.fn(),
+    close: vi.fn(),
+  });
+  try {
+    device.register(info);
+    for (const [requestId, code, echoed] of [
+      [undefined, "unavailable", undefined],
+      ["", "unavailable", ""],
+      [" ", "unavailable", " "],
+      ["a".repeat(257), "unavailable", undefined],
+      [key, "denied", key],
+    ]) {
+      sessions.route("client", { type: "surface_watch", ...target, tier: "server", requestId });
+      expect(send).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          type: "surface_error",
+          operation: "surface_watch",
+          code,
+          requestId: echoed,
+        }),
+      );
+    }
+    expect(notify).not.toHaveBeenCalled();
+  } finally {
+    sessions.close();
+  }
+});
+
 it("keeps snapshots scoped, forwards each watch, and withholds pending and observer credentials", async () => {
   const sessions = new SurfaceSessions<string>();
   const send = vi.fn<(message: SurfaceNodeNotification) => void | Promise<void>>();
@@ -120,9 +157,24 @@ it("keeps snapshots scoped, forwards each watch, and withholds pending and obser
   sessions.connect("direct", access, direct, vi.fn());
   try {
     device.register(info, 0);
-    sessions.route("server", { type: "surface_watch", ...target, tier: "server" });
-    sessions.route("relay", { type: "surface_watch", ...target, tier: "relay" });
-    sessions.route("direct", { type: "surface_watch", ...target, tier: "direct" });
+    sessions.route("server", {
+      type: "surface_watch",
+      requestId: crypto.randomUUID(),
+      ...target,
+      tier: "server",
+    });
+    sessions.route("relay", {
+      type: "surface_watch",
+      requestId: crypto.randomUUID(),
+      ...target,
+      tier: "relay",
+    });
+    sessions.route("direct", {
+      type: "surface_watch",
+      requestId: crypto.randomUUID(),
+      ...target,
+      tier: "direct",
+    });
     expect(send.mock.calls.map(([event]) => event)).toEqual(
       ["server", "relay", "relay"].map((tier) => ({ type: "surface_watch", ...target, tier })),
     );

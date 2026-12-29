@@ -66,6 +66,10 @@ function harness() {
 
 type Client = ReturnType<ReturnType<typeof harness>["client"]>;
 
+function watchRequest(tier: string, surfaceId = target.surfaceId) {
+  return { ...target, surfaceId, type: "surface_watch", requestId: crypto.randomUUID(), tier };
+}
+
 function request(holder: SurfaceLease["holder"], ttlMs = 1000) {
   return { ...target, type: "surface_lease_grant", holder, ttlMs, workspaceId: "workspace" };
 }
@@ -93,7 +97,7 @@ afterEach(() => {
 it("a phone can end only its own current grant without dropping viewers or the connection", () => {
   const { router, device, client, close, attach } = harness();
   const viewer = client(true, "ai");
-  void viewer.handle({ ...target, type: "surface_watch", tier: "server" });
+  void viewer.handle(watchRequest("server"));
   const first = grant(viewer, "ai");
   device.endLease(info.id, first.leaseId);
   expect(() => viewer.authorizeAi(target, first.leaseId)).toThrow();
@@ -113,7 +117,7 @@ describe("SurfaceRouter", () => {
     device.register(info, 1);
     const owner = client(true, "human");
     const other = client(true, "human");
-    const watch = { ...target, type: "surface_watch", tier: "server" };
+    const watch = watchRequest("server");
     void owner.handle(watch);
     void other.handle(watch);
     const lease = grant(owner, "human");
@@ -150,7 +154,7 @@ describe("SurfaceRouter", () => {
         type: "surface_register",
         surface: { ...info, id, kind: "android", projection },
       });
-    const watch = { ...target, surfaceId: id, type: "surface_watch", tier: "server" };
+    const watch = watchRequest("server", id);
     const request = { ...target, surfaceId: id, type: "surface_snapshot" };
     const first = client(true);
     const second = client(true);
@@ -177,7 +181,7 @@ describe("SurfaceRouter", () => {
   it("retries a dismissed phone prompt on explicit rewatch even with other viewers", () => {
     const { client, device, router, notify } = harness();
     const screen = { ...info, id: "android:screen", kind: "android" };
-    const watch = { ...target, surfaceId: screen.id, type: "surface_watch", tier: "server" };
+    const watch = watchRequest("server", screen.id);
     const first = client(true);
     const second = client(true);
     const project = (projection: string) =>
@@ -194,7 +198,12 @@ describe("SurfaceRouter", () => {
     expect(notify).toHaveBeenCalledTimes(1);
     void second.handle(watch);
     expect(notify).toHaveBeenCalledTimes(2);
-    expect(notify).toHaveBeenLastCalledWith(watch);
+    expect(notify).toHaveBeenLastCalledWith({
+      ...target,
+      surfaceId: screen.id,
+      type: "surface_watch",
+      tier: "server",
+    });
     project("active");
     void second.handle(watch);
     expect(notify).toHaveBeenCalledTimes(2);
@@ -255,9 +264,7 @@ describe("SurfaceRouter", () => {
       surfaces: [{ ...info, controlMode: "idle" }],
     });
     expect(() => viewer.handle(request("ai"))).toThrow("control access denied");
-    expect(() => executor.handle({ ...target, type: "surface_watch", tier: "direct" })).toThrow(
-      "watch access denied",
-    );
+    expect(() => executor.handle(watchRequest("direct"))).toThrow("watch access denied");
     const lease = grant(executor, "ai");
     expect(executor.authorizeAi(target, lease.leaseId)).toEqual(lease);
     expect(() => other.authorizeAi(target, lease.leaseId)).toThrow("control lease required");
@@ -377,10 +384,10 @@ describe("SurfaceRouter", () => {
     const relay = client(true);
     const server = client(true);
     const watch = (tier: string) => ({ ...target, type: "surface_watch", tier });
-    void server.handle(watch("server"));
-    void direct.handle(watch("direct"));
-    void direct.handle(watch("direct"));
-    void relay.handle(watch("relay"));
+    void server.handle(watchRequest("server"));
+    void direct.handle(watchRequest("direct"));
+    void direct.handle(watchRequest("direct"));
+    void relay.handle(watchRequest("relay"));
     expect(device.viewers(info.id).map((viewer) => viewer.tier)).toEqual([
       "server",
       "direct",
@@ -407,7 +414,7 @@ describe("SurfaceRouter", () => {
     const viewer = client(true, "human");
     const other = client(true, "human");
     const ai = client(true, "ai");
-    const watch = { ...target, type: "surface_watch", tier: "direct" };
+    const watch = watchRequest("direct");
     const unwatch = { ...target, type: "surface_unwatch" };
     void viewer.handle(watch);
     void other.handle(watch);
@@ -437,7 +444,7 @@ describe("SurfaceRouter", () => {
     vi.useFakeTimers();
     const { client, notify, close, router } = harness();
     const human = client(true, "human");
-    void human.handle({ ...target, type: "surface_watch", tier: "direct" });
+    void human.handle(watchRequest("direct"));
     grant(human, "human");
     notify.mockImplementationOnce(() => {
       throw Error("transport failed");
@@ -455,7 +462,7 @@ describe("SurfaceRouter", () => {
     const { client, notify, router } = harness();
     const ai = client(false, "ai");
     const human = client(true, "human");
-    void human.handle({ ...target, type: "surface_watch", tier: "direct" });
+    void human.handle(watchRequest("direct"));
     grant(ai, "ai");
     notify.mockImplementationOnce(() => {
       void human.handle({ ...target, type: "surface_unwatch" });
@@ -517,7 +524,7 @@ describe("SurfaceRouter", () => {
     const { client, notify, router } = harness();
     const ai = client(false, "ai");
     const human = client(true, "human");
-    void human.handle({ ...target, type: "surface_watch", tier: "direct" });
+    void human.handle(watchRequest("direct"));
     const lease = grant(ai, "ai");
     human.access.canControl.mockImplementationOnce(() => {
       void human.handle({ ...target, type: "surface_unwatch" });
@@ -538,7 +545,7 @@ describe("SurfaceRouter", () => {
     const viewer = client(true);
     const request = { ...target, type: "surface_snapshot" };
     await expect(viewer.handle(request)).rejects.toThrow("requires a server watch");
-    void viewer.handle({ ...target, type: "surface_watch", tier: "server" });
+    void viewer.handle(watchRequest("server"));
     await expect(viewer.handle(request)).resolves.toEqual(snapshot);
     let respond!: (value: SurfaceSnapshotReply) => void;
     pull.mockReturnValueOnce(
@@ -548,7 +555,7 @@ describe("SurfaceRouter", () => {
     );
     const pending = viewer.handle(request);
     void viewer.handle({ ...target, type: "surface_unwatch" });
-    void viewer.handle({ ...target, type: "surface_watch", tier: "server" });
+    void viewer.handle(watchRequest("server"));
     respond(snapshot);
     await expect(pending).rejects.toThrow("watch ended");
     router.close();
@@ -558,7 +565,7 @@ describe("SurfaceRouter", () => {
     vi.useFakeTimers();
     const { client, device, attach, notify, router } = harness();
     const ai = client(true, "ai");
-    void ai.handle({ ...target, type: "surface_watch", tier: "relay" });
+    void ai.handle(watchRequest("relay"));
     const old = grant(ai, "ai");
     ai.disconnect();
     expect(notify.mock.calls.slice(-2).map(([m]) => m)).toEqual([

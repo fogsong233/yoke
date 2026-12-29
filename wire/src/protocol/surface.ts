@@ -196,6 +196,9 @@ const surfacePeerBinding = surfacePeerRef.omit({ page: true }).extend({
   owner: browserOwner,
 });
 const watch = z.object({ type: z.literal("surface_watch"), ...target, tier });
+const watchRequest = watch.extend({ requestId: id, peer: surfacePeerRef.optional() });
+export type SurfaceWatchRequest = z.infer<typeof watchRequest>;
+export type SurfaceWatchFailureCode = "media" | "denied" | "unavailable";
 const unwatch = z.object({ type: z.literal("surface_unwatch"), ...target });
 const grant = z.object({
   type: z.literal("surface_lease_grant"),
@@ -258,7 +261,7 @@ export type DelegateSurface = z.infer<typeof delegateSurface>;
 export const surfaceClientMessage = z.discriminatedUnion("type", [
   z.object({ type: z.literal("surface_list"), hostId: id.optional(), requestId }),
   delegateSurface,
-  watch.extend({ peer: surfacePeerRef.optional() }),
+  watchRequest,
   unwatch,
   grant,
   revoke,

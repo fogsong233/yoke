@@ -13,6 +13,7 @@ import type {
   SurfaceRouteTier,
 } from "../src/surface/types";
 
+const anyWatchId: unknown = expect.stringMatching(/^\S{1,256}$/);
 const phone: SurfaceInfo = {
   id: "android:screen",
   hostId: "phone",
@@ -273,7 +274,7 @@ it("subscribes only while the preview is open and blocks pointer and keyboard in
   expect(button("View screen").getAttribute("aria-expanded")).toBe("false");
   fireEvent.click(button("View screen"));
   expect(live.packets()).toEqual([
-    { type: "surface_watch", ...target, tier: "server" },
+    { type: "surface_watch", requestId: anyWatchId, ...target, tier: "server" },
     { type: "surface_snapshot", ...target },
   ]);
   expect(screen.getByText("View only")).toBeTruthy();
@@ -347,7 +348,9 @@ it("uses one server watch and first snapshot across viewers, never after closing
   );
   live.state(undefined, { ...phone, projection: "requesting" });
   live.state(undefined, standby);
-  expect(live.packets()).toEqual([{ type: "surface_watch", ...target, tier: "server" }]);
+  expect(live.packets()).toEqual([
+    { type: "surface_watch", requestId: anyWatchId, ...target, tier: "server" },
+  ]);
   const reopen = () => {
     fireEvent.click(screen.getAllByRole("button", { name: "Close preview" })[1]);
     fireEvent.click(button("View screen"));
@@ -355,7 +358,12 @@ it("uses one server watch and first snapshot across viewers, never after closing
   reopen();
   reopen();
   expect(live.packets()).toEqual(
-    Array(2).fill({ type: "surface_watch", ...target, tier: "server" }),
+    Array(2).fill({
+      type: "surface_watch",
+      requestId: anyWatchId,
+      ...target,
+      tier: "server",
+    }),
   );
   live.state(undefined, { ...phone, projection: "active" });
   live.state(undefined, { ...phone, projection: "active" });
@@ -646,7 +654,7 @@ it("cancels a folded takeover and waits for fresh control state before allowing 
   fireEvent.click(first.getByRole("button", { name: "Close preview" }));
   expect(live.packets().slice(-3)).toEqual([
     { type: "surface_unwatch", ...target },
-    { type: "surface_watch", ...target, tier: "server" },
+    { type: "surface_watch", requestId: anyWatchId, ...target, tier: "server" },
     { type: "surface_snapshot", ...target },
   ]);
   live.frame(1);
@@ -935,7 +943,7 @@ it("uses a modal dialog when enlarged and preserves the underlying watch and foc
     expect(input().value).toBe("");
     expect(
       live.packets().filter(({ type }) => type === "surface_watch" || type === "surface_unwatch"),
-    ).toEqual([{ type: "surface_watch", ...target, tier: "server" }]);
+    ).toEqual([{ type: "surface_watch", requestId: anyWatchId, ...target, tier: "server" }]);
   } finally {
     window.removeEventListener("keydown", inspectorGuard);
     for (const key of ["showModal", "close"]) {

@@ -770,6 +770,9 @@ it.each(["recovered", "denied"])("cancels desktop mismatch recovery when %s", as
       notify({
         type: "surface_error",
         operation: "surface_watch",
+        requestId: send.mock.calls
+          .map(([packet]) => packet)
+          .find((packet) => packet.type === "surface_watch")?.requestId,
         code: "denied",
         hostId: surface.hostId,
         surfaceId: surface.id,

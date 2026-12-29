@@ -114,6 +114,9 @@ export function monitorVideo(
     clearTimeout(startup);
     clearTimeout(muted);
     muted = undefined;
+    clearMismatch();
+  }
+  function clearMismatch() {
     clearTimeout(mismatch);
     mismatch = undefined;
   }
@@ -137,5 +140,5 @@ export function monitorVideo(
         break;
     }
   }, listeners.signal);
-  return { stop, decoded, invalidated };
+  return { stop, decoded, invalidated, clearMismatch };
 }

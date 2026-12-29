@@ -86,12 +86,8 @@ export type SurfacePeerRef = { page: string; link: string; channel: string };
 
 export type SurfaceRequest =
   | import("agent-team-wire/protocol/surface").DelegateSurface
-  | (SurfaceTarget &
-      (
-        | SurfaceAction
-        | { type: "surface_watch"; tier: SurfaceRouteTier; peer?: SurfacePeerRef }
-        | { type: "surface_unwatch" }
-      ))
+  | import("agent-team-wire/protocol/surface").SurfaceWatchRequest
+  | (SurfaceTarget & (SurfaceAction | { type: "surface_unwatch" }))
   | { type: "surface_list"; hostId?: string; requestId?: string };
 
 export type SurfaceEvent =

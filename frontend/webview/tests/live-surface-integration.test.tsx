@@ -8,6 +8,7 @@ import { SurfaceProvider } from "../src/surface/SurfaceProvider";
 import { createSurfaceCenter } from "../src/surface/center";
 import { FakeSocket } from "./fakeSocket";
 
+const anyWatchId: unknown = expect.stringMatching(/^\S{1,256}$/);
 const SAMPLE_JPEG_BASE64 = btoa(
   String.fromCharCode(255, 216, 255, 192, 0, 11, 8, 1, 104, 2, 128, 1, 1, 17, 0, 255, 217),
 );
@@ -98,7 +99,9 @@ it("waits for Android projection, requests the first server frame, refreshes and
   expect(screen.queryByRole("button", { name: "Take control" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "View screen" }));
   await screen.findByText("Snapshot");
-  expect(sent("surface_watch")).toEqual([{ type: "surface_watch", ...target, tier: "server" }]);
+  expect(sent("surface_watch")).toEqual([
+    { type: "surface_watch", requestId: anyWatchId, ...target, tier: "server" },
+  ]);
   state("requesting");
   expect(screen.getByText("Waiting for phone approval")).toBeTruthy();
   expect(screen.getByText(/sharing notification/)).toBeTruthy();
@@ -209,6 +212,7 @@ it("drives LiveViewport controls end-to-end through useServer, SurfaceProvider, 
   await waitFor(() =>
     expect(socket.frames()).toContainEqual({
       type: "surface_watch",
+      requestId: anyWatchId,
       hostId: "desktop",
       surfaceId: "browser:default",
       tier: "server",

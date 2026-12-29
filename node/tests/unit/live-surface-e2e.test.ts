@@ -246,6 +246,7 @@ it.each([
 
         client.send({
           type: "surface_watch",
+          requestId: randomUUID(),
           hostId,
           surfaceId,
           tier: "direct",
@@ -269,7 +270,13 @@ it.each([
           { timeout: 6000 },
         );
       } else {
-        client.send({ type: "surface_watch", hostId, surfaceId, tier: "server" });
+        client.send({
+          type: "surface_watch",
+          requestId: randomUUID(),
+          hostId,
+          surfaceId,
+          tier: "server",
+        });
         const snapId = randomUUID();
         client.send({ type: "surface_snapshot", hostId, surfaceId, requestId: snapId });
         const frame = await client.waitFor(
@@ -362,7 +369,13 @@ it.each([
       await client.waitFor((msg) => msg.requestId === "after-unwatch");
       expect(cdp.clients.size).toBe(1);
       expect(commands).not.toContain("Target.closeTarget");
-      client.send({ type: "surface_watch", hostId, surfaceId, tier: "server" });
+      client.send({
+        type: "surface_watch",
+        requestId: randomUUID(),
+        hostId,
+        surfaceId,
+        tier: "server",
+      });
       client.send({ type: "surface_list", hostId, requestId: "after-rewatch" });
       await client.waitFor((msg) => msg.requestId === "after-rewatch");
       expect(commands.filter((c) => c === "Target.createTarget")).toHaveLength(1);

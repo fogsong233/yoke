@@ -87,6 +87,29 @@ it("reports a persistent layout mismatch once without extending its deadline", (
   expect(lost).toHaveBeenCalledOnce();
 });
 
+it.each(["startup", "muted"] as const)(
+  "keeps the %s deadline when a mismatched viewer leaves",
+  (phase) => {
+    vi.useFakeTimers();
+    const { receiver, track, pc } = connection();
+    const lost = vi.fn();
+    const monitor = monitorVideo(observeVideo(receiver), lost);
+    if (phase === "muted") {
+      monitor.decoded();
+      pc.dispatchEvent(Object.assign(new Event("track"), { track }));
+      track.dispatchEvent(new Event("mute"));
+    }
+    monitor.invalidated();
+    monitor.clearMismatch();
+    const deadline = phase === "muted" ? VIDEO_STALL_MS : 100_000;
+    vi.advanceTimersByTime(deadline - 1);
+    expect(lost).not.toHaveBeenCalled();
+    vi.advanceTimersByTime(1);
+    expect(lost).toHaveBeenCalledWith("media");
+    expect(lost).toHaveBeenCalledOnce();
+  },
+);
+
 it("keeps the first frame deadline through live track, unmute and ICE connected events", () => {
   vi.useFakeTimers();
   const { receiver, track, pc } = connection();

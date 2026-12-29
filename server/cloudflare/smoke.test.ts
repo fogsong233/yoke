@@ -291,7 +291,7 @@ void test("Cloudflare authenticates both sockets and restores history and queued
     { ...android, controlMode: "idle", geometryEpoch: 1 },
   ]);
   const target = { hostId: android.hostId, surfaceId: android.id };
-  send("surface_watch", { ...target, tier: "server" });
+  send("surface_watch", { ...target, tier: "server", requestId: "screen-watch" });
   send("surface_snapshot", { ...target, requestId: "android-frame" });
   await wait(() => frames.some((f) => f.requestId === "android-frame"));
   assert.deepEqual(

@@ -1,6 +1,10 @@
 import { MediaRecovery } from "agent-team-wire/kernel/machines";
-import type { SurfaceInputReceipt } from "agent-team-wire/protocol/surface";
+import type {
+  SurfaceInputReceipt,
+  SurfaceWatchFailureCode,
+} from "agent-team-wire/protocol/surface";
 import * as K from "agent-team-wire/kernel/bindings";
+import { peerId } from "agent-team-wire/transport/pooled-client";
 import { PeerFailure, type Route } from "agent-team-wire/transport/route";
 import type { PeerPool, PooledPath } from "agent-team-wire/transport/pool";
 import { monitorVideo, type ObserveVideo } from "../transport/desktop-video";
@@ -61,7 +65,7 @@ type SurfaceDedupers = {
 };
 type OpenWatch = {
   send(action: TransportAction): boolean;
-  videoFrame?(stream: MediaStream, status: VideoFrameStatus): void;
+  videoFrame?(stream: MediaStream, status: VideoFrameStatus | "pending"): void;
   snapshot(revision: number): boolean;
   retryProjection(): void;
   close(): void;
@@ -267,7 +271,7 @@ function watchRemote(
     monitor?: ReturnType<typeof monitorVideo>;
     video?: MediaStream;
     offMedia?: () => void;
-    lost(failure?: "denied" | "media" | "unavailable"): void;
+    lost(failure?: SurfaceWatchFailureCode): void;
   };
   const { receive, acceptsState } = events;
   const { deduper: control } = connection.control(target);
@@ -276,7 +280,7 @@ function watchRemote(
   let online: boolean | undefined;
   let available = true;
   let tier: SurfaceRouteTier | undefined;
-  let watchSent = false;
+  let watchId: string | undefined;
   let replyEpoch = 0;
   let peer: Attempt | undefined;
   let decodeCenter: ReceivePacket | undefined;
@@ -327,15 +331,15 @@ function watchRemote(
   }
 
   function unwatch() {
-    if (!watchSent) return true;
-    if (!write({ type: "surface_unwatch", ...target })) return false;
-    watchSent = false;
-    return true;
+    if (!watchId) return true;
+    watchId = undefined;
+    return write({ type: "surface_unwatch", ...target });
   }
 
   function markOffline() {
     if (online === false) return;
     online = false;
+    watchId = undefined;
     recovery.step(K.VIDEO_CLOSE);
     invalidateReplies();
     tier = undefined;
@@ -351,13 +355,16 @@ function watchRemote(
 
   function sendWatch(next: SurfaceRouteTier) {
     const ref = peer?.connection?.ref;
-    if (!write({ type: "surface_watch", ...target, tier: next, ...(ref && { peer: ref }) })) {
+    const requestId = peerId();
+    watchId = requestId;
+    if (
+      !write({ type: "surface_watch", ...target, requestId, tier: next, ...(ref && { peer: ref }) })
+    ) {
       unwatch();
       disconnect();
       return false;
     }
-    if (online) watchSent = true;
-    return tier === next;
+    return tier === next && watchId === requestId;
   }
 
   function advertise(next: SurfaceRouteTier) {
@@ -387,7 +394,6 @@ function watchRemote(
   function connectionChanged(connected: boolean) {
     if (closed) return;
     if (!connected) {
-      watchSent = false;
       markOffline();
       return;
     }
@@ -399,6 +405,21 @@ function watchRemote(
     online = true;
     decodeCenter = surfaceReceiver(target, false, (packet, msgId, seq, timestamp) => {
       if (packet.type === "surface_input_receipt") return receive(packet);
+      if (packet.type === "watch-error") {
+        // A snapshot watch can coexist with a new peer that is still dialing.
+        if (packet.requestId !== watchId || (tier === "server" && packet.code === "media")) return;
+        if (peer) peer.lost(packet.code);
+        else if (packet.code !== "media") {
+          clearTimeout(retryTimer);
+          recovery.step(K.VIDEO_DENIED);
+          invalidateReplies();
+          tier = undefined;
+          if (!unwatch()) disconnect();
+          else receive({ type: "disconnected" });
+          receive({ type: "error", operation: "surface_watch", code: packet.code });
+        }
+        return;
+      }
       if (packet.type === "error") {
         if (tier && (tier === "server" || packet.operation !== "surface_snapshot")) receive(packet);
         return;
@@ -432,6 +453,7 @@ function watchRemote(
     if (available !== wasAvailable) invalidateReplies();
     if (!available && wasAvailable) {
       recovery.step(K.VIDEO_CLOSE);
+      watchId = undefined;
       tier = undefined;
       stopPeer();
       media.resetEpoch();
@@ -466,7 +488,7 @@ function watchRemote(
       )
         deliverMedia(packet, msgId, seq, timestamp);
     });
-    const lost = (failure: "denied" | "media" | "mismatch" | "unavailable" = "media") => {
+    const lost = (failure: SurfaceWatchFailureCode | "mismatch" = "media") => {
       if (peer !== attempt) return;
       // Before selection, the connection pool itself exhausts the routes.
       // Once selected, a direct control path can still lose the media leg.
@@ -540,7 +562,9 @@ function watchRemote(
         const forward = (stream: MediaStream | null) => {
           if (peer !== attempt || closed) return;
           const event = mediaEvent(stream);
-          attempt.video = event.hasVideo && stream ? stream : undefined;
+          const video = event.hasVideo && stream ? stream : undefined;
+          if (attempt.video !== video) attempt.monitor?.clearMismatch();
+          attempt.video = video;
           receive(event);
         };
         if (connection.onMedia) {
@@ -558,37 +582,13 @@ function watchRemote(
   }
 
   const unsubscribe = connection.subscribe((packet) => {
-    if (closed || !online) return;
-    if (
-      packet &&
-      typeof packet === "object" &&
-      "type" in packet &&
-      packet.type === "surface_error" &&
-      "operation" in packet &&
-      packet.operation === "surface_watch" &&
-      "hostId" in packet &&
-      packet.hostId === target.hostId &&
-      "surfaceId" in packet &&
-      packet.surfaceId === target.surfaceId
-    ) {
-      clearTimeout(retryTimer);
-      const reason =
-        "code" in packet && (packet.code === "media" || packet.code === "denied")
-          ? packet.code
-          : "unavailable";
-      if (peer) peer.lost(reason);
-      else if (reason !== "media") {
-        recovery.step(K.VIDEO_DENIED);
-        receive({ type: "disconnected" });
-        tier = undefined;
-        receive({ type: "error", operation: "surface_watch", code: reason });
-      }
-    } else decodeCenter?.(packet);
+    if (!closed && online) decodeCenter?.(packet);
   }, connectionChanged);
   connectionChanged(center.connected());
   return {
     videoFrame(stream, status) {
       if (peer?.video !== stream || !peer.monitor) return;
+      if (status === "pending") return peer.monitor.clearMismatch();
       if (status === "mismatch") return peer.monitor.invalidated();
       peer.monitor.decoded();
       recovery.step(K.VIDEO_FRAME);
@@ -633,7 +633,7 @@ function watchRemote(
     },
     snapshot,
     retryProjection() {
-      if (!closed && online && tier && watchSent) sendWatch(tier);
+      if (!closed && online && tier && watchId) sendWatch(tier);
     },
     close() {
       if (closed) return;
@@ -688,7 +688,9 @@ function openSurfaceWatch(
 
   function sendWatch(attempt: Attempt) {
     try {
-      attempt.send?.(JSON.stringify({ type: "surface_watch", ...target, tier: "direct" }));
+      attempt.send?.(
+        JSON.stringify({ type: "surface_watch", ...target, tier: "direct", requestId: peerId() }),
+      );
     } catch {
       attempt.lost();
     }
@@ -811,6 +813,7 @@ function shareWatch(
   retired: (waitingForState: boolean) => void,
 ) {
   const viewers = new Set<Viewer>();
+  const displays = new Map<Viewer, VideoFrameStatus>();
   const latest = new Map<SurfaceEvent["type"], SurfaceEvent>();
   const retiredLayouts = new Map<number, Pick<SurfaceInfo, "width" | "height">>();
   let watch: OpenWatch | undefined;
@@ -834,6 +837,22 @@ function shareWatch(
   function emit(event: SurfaceEvent) {
     latest.set(event.type, event);
     for (const viewer of viewers) viewer.receive(event);
+  }
+
+  function reportLayout(
+    viewer: Viewer,
+    report?: { stream: MediaStream; status: VideoFrameStatus },
+  ) {
+    const media = latest.get("media");
+    if (media?.type !== "media" || !media.hasVideo || !media.stream) return;
+    if (report) {
+      if (media.stream !== report.stream) return;
+      displays.set(viewer, report.status);
+      if (report.status === "compatible") return watch?.videoFrame?.(media.stream, "compatible");
+    } else if (!displays.delete(viewer)) return;
+    // Removing a mismatched viewer cannot confirm a frame for another player.
+    for (const status of displays.values()) if (status === "compatible") return;
+    watch?.videoFrame?.(media.stream, displays.size ? "mismatch" : "pending");
   }
 
   function invalidateFrame() {
@@ -1001,6 +1020,12 @@ function shareWatch(
         control.stateChanged(event.surface);
         stateChanged(event.surface, event.geometryEpoch);
         return;
+      case "media": {
+        const previous = latest.get("media");
+        if (!event.hasVideo || previous?.type !== "media" || previous.stream !== event.stream)
+          displays.clear();
+        break;
+      }
       case "disconnected":
         clearTimeout(rotationTimer);
         canRetryProjection = false;
@@ -1008,6 +1033,7 @@ function shareWatch(
         geometryEpoch = undefined;
         unconfirmedLayout = undefined;
         candidate = undefined;
+        displays.clear();
         latest.clear();
         control.reset();
         break;
@@ -1075,7 +1101,7 @@ function shareWatch(
         return viewers.has(viewer) && control.input(viewer, leaseId, input, epoch);
       },
       videoFrame(stream, status) {
-        if (viewers.has(viewer)) watch?.videoFrame?.(stream, status);
+        if (viewers.has(viewer)) reportLayout(viewer, { stream, status });
       },
       snapshot() {
         if (!viewers.has(viewer) || !watch?.snapshot(revision)) return false;
@@ -1084,6 +1110,7 @@ function shareWatch(
       },
       close() {
         if (!viewers.delete(viewer)) return;
+        reportLayout(viewer);
         const restart = control.leave(viewer);
         if (!viewers.size) {
           clearTimeout(rotationTimer);

@@ -1,4 +1,5 @@
 import { LinkLost, PeerFailure } from "agent-team-wire/transport/route";
+import type { SurfaceWatchFailureCode } from "agent-team-wire/protocol/surface";
 import { SurfaceRouter, SurfaceWatchFailure, type SurfaceClientAccess } from "./router";
 
 type Send = (message: unknown) => void | Promise<void>;
@@ -65,24 +66,26 @@ export class SurfaceSessions<Socket> {
       return false;
     const session = this.sessions.get(socket);
     if (!session) return true;
+    const requestId =
+      "requestId" in raw && typeof raw.requestId === "string" && raw.requestId.length <= 256
+        ? raw.requestId
+        : undefined;
     const failed = (error: unknown) => {
+      const code: SurfaceWatchFailureCode =
+        error instanceof SurfaceWatchFailure
+          ? error.code
+          : error instanceof LinkLost
+            ? "media"
+            : error instanceof PeerFailure && error.code === "denied"
+              ? "denied"
+              : "unavailable";
       void session.send({
         type: "surface_error",
         operation: raw.type,
-        code:
-          error instanceof SurfaceWatchFailure
-            ? error.code
-            : error instanceof LinkLost
-              ? "media"
-              : error instanceof PeerFailure && error.code === "denied"
-                ? "denied"
-                : "unavailable",
+        code,
         hostId: "hostId" in raw ? raw.hostId : undefined,
         surfaceId: "surfaceId" in raw ? raw.surfaceId : undefined,
-        requestId:
-          "requestId" in raw && typeof raw.requestId === "string"
-            ? raw.requestId.slice(0, 256)
-            : undefined,
+        requestId,
         message:
           error instanceof Error && error.name !== "ZodError"
             ? error.message

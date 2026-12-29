@@ -75,7 +75,12 @@ function setup(allowed = () => true, confirm?: () => Promise<void>) {
       state: () => {},
     });
   const viewer = connect();
-  const watch = { type: "surface_watch", ...target, tier: "server" };
+  const watch = {
+    type: "surface_watch",
+    requestId: crypto.randomUUID(),
+    ...target,
+    tier: "server",
+  };
   const grant = {
     type: "surface_delegate",
     workspaceId: lead.id,

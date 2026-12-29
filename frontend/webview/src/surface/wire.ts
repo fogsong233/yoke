@@ -1,5 +1,8 @@
 import { kernel } from "agent-team-wire/kernel/runtime";
-import type { SurfaceInputReceipt } from "agent-team-wire/protocol/surface";
+import type {
+  SurfaceInputReceipt,
+  SurfaceWatchFailureCode,
+} from "agent-team-wire/protocol/surface";
 import { readInputReceipt } from "agent-team-wire/protocol/input-receipt";
 import type {
   SurfaceEvent,
@@ -12,6 +15,7 @@ import type {
 
 type SurfacePacket =
   | SurfaceInputReceipt
+  | { type: "watch-error"; code: SurfaceWatchFailureCode; requestId: string }
   | Extract<SurfaceEvent, { type: "state" | "frame" | "overlay" | "listed" | "error" }>;
 type DeduplicationScope = SurfacePacket["type"] | "preview-frame";
 export type ReceiveSurfacePacket = (
@@ -318,10 +322,17 @@ export function surfaceReceiver(
     if (
       type === "surface_error" &&
       hostId === target.hostId &&
-      message.surfaceId === target.surfaceId &&
-      (message.operation === "surface_lease_grant" || message.operation === "surface_snapshot")
+      message.surfaceId === target.surfaceId
     ) {
-      receive({ type: "error", operation: message.operation });
+      const { operation, code, requestId } = message;
+      if (operation === "surface_lease_grant" || operation === "surface_snapshot")
+        receive({ type: "error", operation });
+      else if (!scoped && operation === "surface_watch" && typeof requestId === "string")
+        receive({
+          type: "watch-error",
+          requestId,
+          code: code === "media" || code === "denied" ? code : "unavailable",
+        });
       return;
     }
     if (type === "surface_list" && Array.isArray(message.surfaces)) {

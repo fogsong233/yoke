@@ -123,7 +123,7 @@ async function probe() {
     await reply(task.id, "after");
     await wait(() => done(task.id, "after reply"));
     const target = { hostId: host.id, surfaceId: "android:screen" };
-    await send("surface_watch", { ...target, tier: "server" });
+    await send("surface_watch", { ...target, tier: "server", requestId: "screen-watch" });
     await wait(() =>
       frames.some(
         (f) =>
