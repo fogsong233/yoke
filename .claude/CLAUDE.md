@@ -1,6 +1,6 @@
 # agent-team — Project Guide
 
-A self-hosted panel that runs Claude (via `@anthropic-ai/claude-agent-sdk`), Codex (via `codex app-server`, the binary of the pinned `@openai/codex`), Cursor (via `@cursor/sdk`, its agent loop in the server's own process) and agy (Google's Antigravity CLI, via its ACP server `agy acp`, the user's own install and Google login) agents in per-folder workspaces. `avionics/` holds the harness library, `wire/` the protocol, `node/` the execution node, `server/` the centers, and `frontend/` the Webview and Android clients.
+A self-hosted panel that runs Claude (via `@anthropic-ai/claude-agent-sdk`), Codex (via `codex app-server`, the binary of the pinned `@openai/codex`), Cursor (via `@cursor/sdk`, its agent loop in the server's own process) and agy (Google's Antigravity CLI, via its ACP server `agy acp`, the user's own install and Google login) agents in per-folder workspaces. `avionics/` holds the harness library, `wire/` the protocol, `node/` the execution node, `server/` the centers, and `frontend/` the Studio, Desktop and Android clients.
 
 Detailed knowledge lives in skills — load them from `.claude/skills/` at the moments their descriptions state, don't work from memory:
 
@@ -34,7 +34,7 @@ Detailed knowledge lives in skills — load them from `.claude/skills/` at the m
 See [Architecture](../docs/architecture.md) for source ownership, dependency directions and build entries.
 
 - `avionics/src/` contains standalone harness drivers and their model catalog.
-- `wire/rust/` owns device registration, reconnect, agent turns, peer framing and file transfer state machines. Update shared scenarios and rule vectors with Rust changes, then run `npm run build:kernel` for Wasm and TS/Kotlin declarations. See [device kernel](../wire/rust/README.md).
+- `wire/rust/` owns configuration source selection, device registration, reconnect, agent turns, peer framing and file transfer state machines. Update shared scenarios and rule vectors with Rust changes, then run `npm run build:kernel` for Wasm and TS/Kotlin declarations. See [device kernel](../wire/rust/README.md).
 - `wire/src/` supplies protocol schemas, Channel, P2P transport and presets to the two centers, Node and Web. Android compiles the kernel directly via Gradle.
 - `node/src/` owns device execution and harness adapters. `surface/` connects the `browser/` and `desktop/` drivers. `surface/` and `transfer/` use the device pool in `transport/` independently.
 - `server/core/` shares `project/`, `workspace/`, `permissions/`, `surface/`, `search/`, `transport/` and `transfer/` across both centers. Tool binding belongs in `project/tool-permissions.ts`, policy evaluation in `permissions/policy.ts`. `server/local/` provides the self-hosted center and native storage. `server/cloudflare/` contains the Worker adapter.

@@ -12,7 +12,7 @@
 
 ## 启动角色
 
-各进程用独立的 `AGENT_TEAM_BASE_DIR` 指向含 `config.toml` 的目录。角色或 `portable` 变更需重启对应进程。使用 Node.js 26 或更新版本，在源码根目录执行一次 `npm ci`，然后按角色构建。
+各进程用独立的 `--config <文件>` 或 `--data-dir <目录>` 指向不同的配置，同时确认 `[storage].data_dir` 互不重叠。已安装的版本可用 `yoke data show` 查看解析结果。详见[安装和存储](install.md)。角色或 `portable` 变更需重启对应进程。使用 Node.js 26 或更新版本，在源码根目录执行一次 `npm ci`，然后按角色构建。
 
 - 纯中心运行 `npm run build:server` 和 `npm run start:server`。可单独复制 `dist/server/` 到目标机器，进入该目录直接运行 `npm start`。目录内包含面板和历史搜索进程，无需安装 Agent SDK。
 - 纯执行设备运行 `npm run build:node` 和 `npm run start:node`。如果只复制 `dist/node/`，在目标机器进入该目录，先运行 `npm ci --omit=dev` 按包内锁文件安装平台依赖，再运行 `npm start`。按所用后端准备 CLI 和登录。
@@ -30,7 +30,7 @@
 
 ### Windows 节点管理
 
-运行 `npm run build:node` 后，可以用 `scripts\yoke-node.cmd` 管理由它启动的独立节点。配置目录按 `-BaseDir`、`AGENT_TEAM_BASE_DIR`、源码根目录的顺序确定。
+运行 `npm run build:node` 后，可以用 `scripts\yoke-node.cmd` 管理由它启动的独立节点。可用 `-BaseDir` 指定配置目录。其余情况使用节点构建产物内的统一解析器，依次读取 `YOKE_CONFIG`、`YOKE_DATA_DIR`、`AGENT_TEAM_BASE_DIR`、用户引导文件，最后回退源码根目录。
 
 `start` 和 `restart` 优先使用源码根目录的 `.pixi\envs\default\node.exe`，再按 PATH 顺序查找可用的 Node.js。启动前会检查版本是否达到 26 并验证能否加载 `node:sqlite`。找不到合适的运行时时，`restart` 会保留当前进程。可在源码根目录运行 `pixi install` 准备环境，无需修改系统 PATH。用 `status` 的 `Runtime` 行确认实际使用的可执行文件。
 
@@ -42,7 +42,7 @@
 .\scripts\yoke-node.cmd stop -BaseDir 'D:\yoke-device'
 ```
 
-`status` 显示运行状态、节点 PID、常驻内存字节数、入口脚本、配置及日志路径。工具在配置目录的 `.agent-team/yoke-node/node.pid` 记录 PID，并核验进程启动时间、可执行文件和命令行。`stop` 先请求节点正常退出，等待超时后才终止已核验的进程。每次启动生成一对标准输出和错误日志，`logs` 会跟随新的日志文件。按 `Ctrl+C` 可退出查看。
+`status` 显示运行状态、节点 PID、常驻内存字节数、入口脚本、配置及日志路径。工具在解析后的数据目录中用 `.agent-team/yoke-node/node.pid` 记录 PID，并核验进程启动时间、可执行文件和命令行。`stop` 先请求节点正常退出，等待超时后才终止已核验的进程。每次启动生成一对标准输出和错误日志，`logs` 会跟随新的日志文件。按 `Ctrl+C` 可退出查看。
 
 运行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\test-yoke-node.ps1` 可在临时目录用替身节点验证生命周期、进程校验和日志切换。
 

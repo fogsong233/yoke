@@ -51,13 +51,13 @@ Compare the start time with the log's timestamp and `dist/server.js` mtime with 
 
 ## Testing a build without touching production
 
-Run a second instance on another port with its **own base dir and its own build**. Without `AGENT_TEAM_BASE_DIR` it would read and write production's data (the repo root's `.agent-team/`); use a separate checkout so its `dist/` belongs to the development instance.
+Run a second instance on another port with its **own base dir and its own build**. Pass an explicit test configuration and verify its `[storage].data_dir` resolves to a private test directory. Otherwise the per-user bootstrap or inherited environment can select production. Use a separate checkout so its `dist/` belongs to the development instance.
 
 ```bash
 D="$PWD/.agent-team/dev-9801"                  # copy config.example.toml to "$D/config.toml"
 npm run build                                # run from the separate development checkout
 npm run demo -- $D                               # optional, on an empty base dir: demo project and history
-AGENT_TEAM_HOST=127.0.0.1 AGENT_TEAM_PORT=9801 AGENT_TEAM_BASE_DIR=$D node dist/server.js > /tmp/agent-team-9801.log 2>&1 &
+AGENT_TEAM_HOST=127.0.0.1 AGENT_TEAM_PORT=9801 node dist/server.js --config "$D/config.toml" > /tmp/agent-team-9801.log 2>&1 &
 ```
 
 Stop it by PID (`kill $!`), never with `pkill -f` on the command line — that pattern matches your own shell. Writing to an agent there starts a real session on the user's account.

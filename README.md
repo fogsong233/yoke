@@ -172,8 +172,17 @@ Unix sockets automatically. On Windows, provide a live named pipe through
 ### Build and run by role
 
 Use Node.js 26 or newer and run `npm ci` once at the repository root. Run the
-following commands there. The local processes read `config.toml` from
-`AGENT_TEAM_BASE_DIR` or the current directory.
+following commands there. For an [installation with a bundled runtime](docs/install.md),
+choose a program directory and a data directory during setup.
+
+All local roles select a configuration file in this order. An explicit
+`--config <file>` or `--data-dir <directory>` takes priority, followed by
+`YOKE_CONFIG`, `YOKE_DATA_DIR`, `AGENT_TEAM_BASE_DIR`, then the user's
+`bootstrap.toml` pointer. Without a selection, source builds use
+`./config.toml` and installed apps use the user's application data directory.
+The pointer stores only the absolute `config_path`. Relative `[storage]`
+paths resolve from that file's directory. The configuration stays in place
+when `yoke data migrate` moves the runtime data. Stop the service first.
 
 | Role                      | Build                    | Run                    | Output                                                      |
 | ------------------------- | ------------------------ | ---------------------- | ----------------------------------------------------------- |
@@ -210,7 +219,7 @@ sessions idle. Run these commands after `npm run build`.
 ```bash
 npm run demo -- .agent-team/dev
 cp config.example.toml .agent-team/dev/config.toml
-AGENT_TEAM_HOST=127.0.0.1 AGENT_TEAM_PORT=9801 AGENT_TEAM_BASE_DIR="$PWD/.agent-team/dev" node dist/server.js
+AGENT_TEAM_HOST=127.0.0.1 AGENT_TEAM_PORT=9801 node dist/server.js --config "$PWD/.agent-team/dev/config.toml"
 ```
 
 CI (`.github/workflows/ci.yml`) runs `check`, `test` and `build` on every push
@@ -273,14 +282,14 @@ A provider name must be a prefix of the model ids routed to it, so
 
 ### Environment
 
-| Variable                       | Default   | Meaning                                 |
-| ------------------------------ | --------- | --------------------------------------- |
-| `AGENT_TEAM_PORT`              | `9800`    | HTTP + WebSocket port                   |
-| `AGENT_TEAM_HOST`              | `0.0.0.0` | Address the server listens on           |
-| `AGENT_TEAM_BASE_DIR`          | cwd       | Where `.agent-team/` is stored          |
-| `AGENT_TEAM_WEB_DIR`           | bundled   | Where the built UI is served from       |
-| `AGENT_TEAM_DEBUG`             | unset     | `1` logs raw CLI payloads               |
-| `AGENT_TEAM_CLAUDE_EXECUTABLE` | the SDK's | The `claude` binary Claude sessions run |
+| Variable                       | Default   | Meaning                                     |
+| ------------------------------ | --------- | ------------------------------------------- |
+| `AGENT_TEAM_PORT`              | `9800`    | HTTP + WebSocket port                       |
+| `AGENT_TEAM_HOST`              | `0.0.0.0` | Address the server listens on               |
+| `AGENT_TEAM_BASE_DIR`          | cwd       | Fallback directory containing `config.toml` |
+| `AGENT_TEAM_WEB_DIR`           | bundled   | Where the built UI is served from           |
+| `AGENT_TEAM_DEBUG`             | unset     | `1` logs raw CLI payloads                   |
+| `AGENT_TEAM_CLAUDE_EXECUTABLE` | the SDK's | The `claude` binary Claude sessions run     |
 
 State (workspaces, `history.db` and its search index, projects and their
 boards, debug snapshots) lives under `.agent-team/` in the base directory.
