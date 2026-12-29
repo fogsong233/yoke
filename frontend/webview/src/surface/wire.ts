@@ -1,5 +1,6 @@
 import { kernel } from "agent-team-wire/kernel/runtime";
-import { surfaceInputReceipt, type SurfaceInputReceipt } from "agent-team-wire/protocol/surface";
+import type { SurfaceInputReceipt } from "agent-team-wire/protocol/surface";
+import { readInputReceipt } from "agent-team-wire/protocol/input-receipt";
 import type {
   SurfaceEvent,
   SurfaceFrameMeta,
@@ -309,13 +310,9 @@ export function surfaceReceiver(
     const layout = geometryEpoch === undefined ? {} : { geometryEpoch };
     const msgId = typeof id === "string" ? id : undefined;
     if (type === "surface_input_receipt") {
-      const parsed = surfaceInputReceipt.safeParse(message);
-      if (
-        parsed.success &&
-        parsed.data.hostId === target.hostId &&
-        parsed.data.surfaceId === target.surfaceId
-      )
-        receive(parsed.data);
+      const receipt = readInputReceipt(message);
+      if (receipt && receipt.hostId === target.hostId && receipt.surfaceId === target.surfaceId)
+        receive(receipt);
       return;
     }
     if (

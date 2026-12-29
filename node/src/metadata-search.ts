@@ -43,7 +43,9 @@ export function allowMetadataSearch(
   grant.throwIfAborted();
   let folder: ScopedFolder;
   try {
-    folder = new ScopedFolder(configPath, root, grant);
+    folder = new ScopedFolder(configPath, root, grant, () => {
+      throw Error("Folder unavailable");
+    });
   } catch {
     throw Error("Folder unavailable");
   }

@@ -1,4 +1,4 @@
-import { TransferFailure } from "agent-team-wire/protocol/failure";
+import { PeerFailure, TransferFailure } from "agent-team-wire/protocol/failure";
 import { configurationFile } from "agent-team-wire/runtime-storage";
 import { allowMetadataSearch } from "./metadata-search";
 import { delegatedSearch } from "agent-team-wire/protocol/task-search";
@@ -19,7 +19,12 @@ import {
   type FileView,
 } from "agent-team-wire/protocol/files";
 import type { LocalEndpoint } from "./transfer/endpoint";
-import { ScopedFolder, sameFile, revoked } from "./scoped-folder";
+import { ScopedFolder, sameFile } from "./scoped-folder";
+
+function revoked(reason: "denied" | "invalid_name" = "denied"): never {
+  if (reason === "invalid_name") throw new TransferFailure(reason);
+  throw new PeerFailure(reason, "Transfer access revoked");
+}
 
 function revision(version: string, path: string, stat: BigIntStats) {
   return createHash("sha256")
@@ -54,6 +59,7 @@ export class DeviceShares {
           configurationFile(this.base, path.join),
           entry.path,
           AbortSignal.any([connection, permission.signal]),
+          revoked,
         );
         const old = this.folders.get(id);
         if (old && old.connection === connection && old.access.matches(access)) {

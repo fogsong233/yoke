@@ -2,7 +2,7 @@ import { PeerFailure, TransferFailure } from "agent-team-wire/protocol/failure";
 import { configurationFile } from "agent-team-wire/runtime-storage";
 import { nodeRtc } from "../transport/rtc";
 import { devicePeerPool } from "../transport/device-pool";
-import { checkName, privateName, sameFile } from "../scoped-folder";
+import { validName, privateName, sameFile } from "../scoped-folder";
 import { FilePeer } from "./file-peer";
 import * as K from "agent-team-wire/kernel/bindings";
 import { FileSession } from "agent-team-wire/kernel/machines";
@@ -32,7 +32,7 @@ async function directory(root: string, dir: string, create: boolean) {
   let created: BigIntStats | undefined;
   const names = dir.split("/");
   for (const [index, name] of names.entries()) {
-    if (!(delivery && index === 0)) checkName(name);
+    if (!(delivery && index === 0) && !validName(name)) throw new TransferFailure("invalid_name");
     folder = path.join(folder, name);
     let made = false;
     if (delivery && create) {
@@ -139,7 +139,7 @@ async function start(
   const name = q.op === "create" ? q.name : q.path.split("/").pop()!;
   const dir =
     q.op === "create" ? q.dir : q.path.includes("/") ? q.path.slice(0, -name.length - 1) : ".";
-  checkName(name);
+  if (!validName(name)) throw new TransferFailure("invalid_name");
   if (scope?.aborted) throw Error("Transfer cancelled");
   const { folder, created } = await directory(root, dir, q.op === "create");
   let t: Transfer;

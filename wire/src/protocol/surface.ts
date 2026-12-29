@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { browserOwner } from "../transport/peer-owner";
+import { inputStatuses, isSurfaceId, isInputSequence } from "./input-receipt";
 
 export type SurfaceKind = "browser" | "android" | "desktop";
 export type SurfaceRouteTier = "direct" | "relay" | "server";
@@ -78,11 +79,7 @@ export const surfaceTakeoverIdleMs = 2000;
 export const maxSurfaceLeaseMs = 5 * 60_000;
 
 const maxDimension = 16_384;
-const id = z
-  .string()
-  .min(1)
-  .max(256)
-  .regex(/^[^\s]+$/u);
+const id = z.string().refine(isSurfaceId);
 const holder = z.enum(["ai", "human"]);
 const tier = z.enum(["direct", "relay", "server"]);
 const dimension = z.int().min(1).max(maxDimension);
@@ -213,7 +210,7 @@ const revoke = z.object({
   leaseId: id.optional(),
   reason: z.string().min(1).max(256).refine(printable),
 });
-const inputSeq = z.number().int().min(1).max(0x7fffffff);
+const inputSeq = z.number().refine(isInputSequence);
 const input = z.object({
   type: z.literal("surface_human_input"),
   inputSeq,
@@ -227,7 +224,7 @@ export const surfaceInputReceipt = z.object({
   ...target,
   leaseId: id,
   inputSeq,
-  status: z.enum(["applied", "stale", "failed", "reset"]),
+  status: z.enum(inputStatuses),
 });
 export type SurfaceInputReceipt = z.infer<typeof surfaceInputReceipt>;
 const snapshot = z.object({ type: z.literal("surface_snapshot"), ...target, requestId });
