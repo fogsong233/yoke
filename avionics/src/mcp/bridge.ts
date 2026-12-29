@@ -29,23 +29,9 @@ function listener(endpoint: McpEndpoint, life: AbortSignal, timeout: number): Mc
   };
 }
 
-async function asTools(name: string, source: McpServerSpec, call: McpCall, signal: AbortSignal) {
+async function asTools(name: string, call: McpCall, signal: AbortSignal) {
   const invoke = (method: string, params: unknown, request = signal) =>
     call({ method, params }, request);
-  if (source.transport === "in_process") {
-    return {
-      ...source,
-      tools: source.tools.map((tool): InProcessTool => ({
-        ...tool,
-        call: (args, request) => {
-          const combined = AbortSignal.any([signal, request]);
-          return invoke("tools/call", { name: tool.name, arguments: args }, combined).then(
-            toolText,
-          );
-        },
-      })),
-    };
-  }
   const info = asRecord(
     await invoke("initialize", {
       protocolVersion: MCP_PROTOCOL_VERSION,
@@ -119,7 +105,7 @@ export async function bridgeMcpServers(
       },
       pending: new Map(),
     };
-    return { name, source, transport, endpoint, route };
+    return { name, transport, endpoint, route };
   });
   const cleanup = routed.map(
     ({ endpoint }) =>
@@ -145,7 +131,7 @@ export async function bridgeMcpServers(
     const socket = stdio.length ? await socketBridge(stdio.map(({ route }) => route)) : undefined;
     if (socket) cleanup.push(() => socket.close());
     const servers = await Promise.all(
-      routed.map(async ({ name, source, transport, route }): Promise<[string, McpServerSpec]> => {
+      routed.map(async ({ name, transport, route }): Promise<[string, McpServerSpec]> => {
         if (transport === "http" && listener) {
           return [
             name,
@@ -157,7 +143,7 @@ export async function bridgeMcpServers(
           ];
         }
         if (transport === "stdio" && socket) return [name, socket.command(route.secret)];
-        return [name, await asTools(name, source, route.call, signal)];
+        return [name, await asTools(name, route.call, signal)];
       }),
     );
     signal.throwIfAborted();

@@ -42,7 +42,9 @@ try {
 
 `turn.metrics` records elapsed milliseconds from handle creation to the first event, first nonblank text, first tool call and completion when those occur. Measure queue time separately around dispatch. `session.state().usage` exposes cumulative counts reported by the driver. Compare the changes in input, cache reads, cache writes and output across equivalent workloads. A missing metric does not establish zero cost.
 
-Successful agy background notifications include up to 512 UTF-8 bytes of the saved output when a full log is available. Explicit output requests and failure diagnostics retain the original tail.
+Native and ACP sessions reuse their processes when settings are unchanged. With host tasks enabled through the agy compatibility layer, successful notifications include up to 512 UTF-8 bytes of saved output when a full log is available. Explicit output requests and failure diagnostics retain the original tail.
+
+Use `allowedTools` to limit the tool descriptions included in a session. For example, pass `{ transport: "stdio", command: "project-mcp", allowedTools: ["current_task", "finish_task"] }` as an MCP server. The bridge used by built-in and ACP drivers matches exact names on each list page and checks the same selection before forwarding calls. Omit the field for all tools, or use an empty array for none. The server must still authorize requests.
 
 ### Managed updates
 

@@ -41,7 +41,7 @@ try {
 
 `turn.metrics` 提供从创建回合句柄到首事件、首段非空文本、首次工具调用及完成的毫秒数，尚未发生的指标留空。排队发生在句柄创建之前，调用方可单独记录等待调度的时间。`session.state().usage` 是会话累计用量，可按回合前后差值分别观察输入、缓存读取、缓存写入和输出。没有驱动报告的数据无法用于推算实际账单。
 
-内置原生会话重复应用相同配置时复用进程。agy 后台任务成功且有日志路径时，自动通知最多附带 512 字节 UTF-8 输出。主动查询、失败和停止通知依然提供原有的输出尾部。
+原生驱动和 ACP 驱动重复应用相同配置时复用进程。通过兼容层启用 agy 宿主后台任务时，成功通知在完整日志可用的情况下最多附带 512 字节 UTF-8 输出。主动查询、失败和停止通知依然提供原有的输出尾部。
 
 ## 目录
 
@@ -116,6 +116,18 @@ try {
 
 ACP 和 stdio MCP 直接启动子进程。Windows 的 JavaScript 入口使用 `command: process.execPath` 并将脚本路径放在 `args` 首项。
 
+用 `allowedTools` 按会话精简工具说明。省略时暴露全部工具，空数组表示不暴露工具。内置驱动和 ACP 使用的 MCP 桥按原始工具名精确筛选每一页清单，并在转发调用前检查同一份名单。服务端仍须对每次调用授权。
+
+```ts
+await session.setMcpServers({
+  project: {
+    transport: "stdio",
+    command: "project-mcp",
+    allowedTools: ["current_task", "report_progress", "finish_task"],
+  },
+});
+```
+
 `SessionSpec.mcpServers` 是按名称索引的服务表。每个服务可以是 `in_process` 回调、`stdio` 程序或 Streamable HTTP 地址。驱动按能力选择传输。比如 Codex 和 agy 通过 stdio 接入，Claude、Cursor、Qoder 也可使用 HTTP。桥接为各 MCP 服务生成独立凭据。网络入口绑定 IPv4 loopback，校验 Host，拒绝携带 Origin 的请求。stdio 桥接在 Linux 使用私有 Unix socket，在 Windows 使用具名管道。调用超时、取消和连接关闭会通知本地工具或向上游传播中断。 [MCP Streamable HTTP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
 
 ## 静默更新
@@ -124,6 +136,6 @@ ACP 和 stdio MCP 直接启动子进程。Windows 的 JavaScript 入口使用 `c
 
 向 `createHarnessUpdater` 提供 `SlotStore`、各 Harness 的 `ReleaseSource`，再把更新器传给 `createAvionics`。发布源提供目标版本、工件地址、SHA-256 和安装入口，并可注入下载、额外校验、安装和握手函数。默认下载使用 HTTPS，默认安装处理单个可执行文件。ACP 命令可使用 `createAcpSmokeProbe`。
 
-更新器定期检查发布源，也支持主动调用 `check` 和 `apply`。通过摘要校验和隔离目录握手后才提交版本槽位。空闲会话随即重新连接，运行中的会话等待当前 Turn 结束，超时后停止该 Harness 的当前 Turn。新槽位连续启动失败达到阈值后恢复 N-1，并发出 `rolled_back`。首次安装失败时回到原来的启动路径。会话切换按驱动持有的进程句柄管理。
+更新器定期检查发布源，也支持主动调用 `check` 和 `apply`。通过摘要校验和隔离目录握手后才提交版本槽位。使用 `idle` 时，驱动仍有工作会延后自动切换，包括 Codex 遗留的子 Agent、命令和持续目标。使用 `drain` 时，运行中的会话等待当前回合结束，超时后会中止该回合。新槽位连续启动失败达到阈值后恢复 N-1，并发出 `rolled_back`。首次安装失败时回到原来的启动路径。
 
 仅 `managed` 托管槽位模式支持自动更新。宿主通过 `harnesses` 为选定驱动提供可信发布源，更新器只安装和切换 `SlotStore` 下的版本槽位。`system` 模式继续使用宿主提供的本机 CLI，Avionics 绝不自动改写其可执行文件。Cursor SDK 随应用依赖更新。Android 可以使用 `NoopUpdater`。宿主关闭时先调用 `avionics.dispose()`，再对自行创建的后台更新器调用 `stop()`。

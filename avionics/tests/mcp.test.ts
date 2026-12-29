@@ -61,6 +61,98 @@ function stdio(server: McpServerSpec) {
   };
 }
 
+it("selects exact tool names for in-process consumers and keeps the server instructions", async () => {
+  const base = { description: "Lookup", inputSchema: {}, call: () => Promise.resolve("ok") };
+  const source = {
+    transport: "in_process",
+    instructions: "Read project details",
+    tools: [
+      { ...base, name: "read" },
+      { ...base, name: "read_all" },
+    ],
+  } as const;
+  const bridge = await bridgeMcpServers(
+    {
+      all: source,
+      some: { ...source, allowedTools: ["read"] },
+      none: { ...source, allowedTools: [] },
+    },
+    ["in_process"],
+  );
+  cleanup.push(() => bridge.close());
+  const { all, some, none } = bridge.servers;
+  if (
+    all.transport !== "in_process" ||
+    some.transport !== "in_process" ||
+    none.transport !== "in_process"
+  )
+    throw new Error("Expected in-process tools");
+  expect(all.tools).toHaveLength(2);
+  expect(none.tools).toHaveLength(0);
+  expect(some.instructions).toBe(source.instructions);
+  expect(some.tools.map((tool) => tool.name)).toEqual(["read"]);
+  expect(await some.tools[0].call({}, new AbortController().signal)).toBe("ok");
+});
+
+it("keeps following HTTP pagination when filtering empties the first page", async () => {
+  const cursors: unknown[] = [];
+  const mock = vi.spyOn(globalThis, "fetch").mockImplementation((_url, init) => {
+    if (typeof init?.body !== "string") throw new Error("Expected JSON body");
+    const { id, method, params } = JSON.parse(init.body) as {
+      id?: number;
+      method: string;
+      params?: { cursor?: string };
+    };
+    if (method === "notifications/initialized")
+      return Promise.resolve(new Response(null, { status: 202 }));
+    const respond = (result: unknown) =>
+      Promise.resolve(Response.json({ jsonrpc: "2.0", id, result }));
+    if (method === "initialize") return respond({ capabilities: { tools: {} } });
+    cursors.push(params?.cursor);
+    return params?.cursor === "next"
+      ? respond({ tools: [{ name: "selected" }, { name: "other" }] })
+      : respond({ tools: [{ name: "unrelated" }], nextCursor: "next" });
+  });
+  cleanup.push(() => Promise.resolve(mock.mockRestore()));
+  const bridge = await bridgeMcpServers(
+    { remote: { transport: "http", url: "https://example.invalid", allowedTools: ["selected"] } },
+    ["in_process"],
+  );
+  cleanup.push(() => bridge.close());
+  const remote = bridge.servers.remote;
+  if (remote.transport !== "in_process") throw new Error("Expected in-process tools");
+  expect(remote.tools.map((tool) => tool.name)).toEqual(["selected"]);
+  expect(cursors).toEqual([undefined, "next"]);
+});
+
+it("omits unselected tools and rejects direct calls before reaching the upstream", async () => {
+  const invoked = vi.fn(() => Promise.resolve("echo"));
+  const allowedTools: string[] = [];
+  const bridge = await bridgeMcpServers(
+    {
+      local: { ...tool(invoked), allowedTools },
+      remote: {
+        transport: "stdio",
+        command: process.execPath,
+        args: [join(__dirname, "fixtures", "stdio-mcp.mjs")],
+        allowedTools,
+      },
+    },
+    ["http"],
+  );
+  cleanup.push(() => bridge.close());
+  allowedTools.push("echo");
+  for (const server of Object.values(bridge.servers)) {
+    await (await http(server, "initialize")).json();
+    expect(await (await http(server, "tools/list")).json()).toMatchObject({
+      result: { tools: [] },
+    });
+    const call = await http(server, "tools/call", { name: "echo", arguments: { text: "test" } });
+    expect(await call.json()).toMatchObject({ result: { isError: true } });
+  }
+  expect(invoked).not.toHaveBeenCalled();
+});
+
 it("serves distinct loopback MCP endpoints and rejects foreign origins, hosts, and tokens", async () => {
   const bridge = await bridgeMcpServers(
     {
