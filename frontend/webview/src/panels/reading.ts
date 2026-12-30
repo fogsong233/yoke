@@ -36,7 +36,7 @@ function invalidate<T>(snapshot: Snapshot<T>) {
   if (saved?.revision !== undefined) snapshot.current = { ...saved, revision: undefined };
 }
 
-export function leaveReading(reading?: Reading) {
+export function invalidateReading(reading?: Reading) {
   if (!reading) return;
   invalidate(reading.file);
   invalidate(reading.diff);
@@ -96,14 +96,14 @@ export function useReadings(
     // A project visit spans both Workspace and Agent perspectives.
     return () => {
       for (const entries of scopes.values())
-        for (const record of entries.values()) leaveReading(record);
+        for (const record of entries.values()) invalidateReading(record);
     };
   }, [project, scopes]);
   useLayoutEffect(() => {
     for (const pane of panes) {
       for (const tab of pane.tabs) {
         if (pane.active === tab.id || (tab.kind !== "file" && tab.kind !== "diff")) continue;
-        leaveReading(readings.get(tab.id));
+        invalidateReading(readings.get(tab.id));
       }
     }
     scopes.set(scope, readings);

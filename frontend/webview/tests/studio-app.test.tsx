@@ -414,6 +414,10 @@ it("leaves the last chat closed on project return until Sessions explicitly open
 it.each([
   ["file", "compact"],
   ["diff", "compact"],
+  ["file", "narrowed"],
+  ["diff", "narrowed"],
+  ["file", "maximized"],
+  ["diff", "maximized"],
   ["file", "project"],
   ["diff", "project"],
 ] as const)(
@@ -480,7 +484,23 @@ it.each([
     });
     expect(quote()!.disabled).toBe(false);
     expect(read).toHaveBeenCalledTimes(1);
-    if (compact) {
+    if (journey === "narrowed" || journey === "maximized") {
+      expect(screen.getAllByRole("tablist")).toHaveLength(2);
+      const chat = screen.getByRole("tab", { name: "实现会话" });
+      fireEvent.click(chat);
+      expect(reader()).toBeTruthy();
+      if (journey === "narrowed") {
+        vi.stubGlobal("innerWidth", 580);
+        fireEvent.resize(window);
+        expect(screen.getAllByRole("tablist")).toHaveLength(1);
+        expect(reader()).toBeNull();
+        fireEvent.click(screen.getByRole("tab", { name: path }));
+      } else {
+        fireEvent.doubleClick(chat);
+        expect(reader()).toBeNull();
+        fireEvent.click(await sidebar.findByText(path));
+      }
+    } else if (compact) {
       expect(container.querySelector(".studio-canvas")?.getAttribute("data-compact")).toBe("true");
       expect(screen.getAllByRole("tablist")).toHaveLength(1);
       expect(screen.getAllByRole("tab")).toHaveLength(2);

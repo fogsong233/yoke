@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type PointerEvent } from "react";
-import type { Content } from "./content";
+import { matches, type Content, type Tab } from "./content";
 import {
   close,
   focused,
@@ -20,6 +20,7 @@ export type StartDrag = (event: PointerEvent, content: Content) => void;
 export function useCanvas(scope: string, initial?: Content) {
   const [layouts, setLayouts] = useState(readLayouts);
   const drag = useRef<StartDrag | null>(null);
+  const beforeActivate = useRef<((tab: Tab) => void) | null>(null);
   const layout = useMemo(
     () => layouts.get(scope) ?? initialLayout(initial),
     [layouts, scope, initial],
@@ -40,12 +41,17 @@ export function useCanvas(scope: string, initial?: Content) {
     });
   }
 
+  function activate(tab?: Tab) {
+    if (tab && tab.id !== current.active) beforeActivate.current?.(tab);
+  }
+
   return {
     scope,
     layout,
     tabs,
     panes,
     drag,
+    beforeActivate,
     selection: selected(current),
     active: current.active,
     maximized: layout.maximized,
@@ -53,12 +59,14 @@ export function useCanvas(scope: string, initial?: Content) {
       drag.current?.(event, content);
     },
     open(content: Content) {
+      activate(tabs.find((tab) => matches(tab, content)));
       change((state) => open(state, content));
     },
     openBeside(chat: Content, content: Content) {
       change((state) => openBeside(state, chat, content));
     },
     select(id: string) {
+      activate(tabs.find((tab) => tab.id === id));
       change((state) => {
         const pane = groups(state.root).find((p) => p.tabs.some((t) => t.id === id));
         return pane ? select(state, pane, id) : state;
@@ -76,6 +84,7 @@ export function useCanvas(scope: string, initial?: Content) {
       );
     },
     commit(next: Layout) {
+      activate(selected(focused(next)));
       change(() => next);
     },
   };

@@ -4,7 +4,7 @@ import type { FileRef } from "../chat/fileRef";
 import { AgentPopover } from "../chat/AgentPopover";
 import { Canvas, type Content, type Tab } from "../layout";
 import { useDock } from "../layout/dock";
-import { leaveReading, ReadingContext, useReadings } from "../panels/reading";
+import { invalidateReading, ReadingContext, useReadings } from "../panels/reading";
 import { TreeProvider } from "../panels/TreeProvider";
 import { useTreeHandles } from "../panels/Resources";
 import { ContentView, tabTitle } from "../panels/ContentView";
@@ -280,7 +280,7 @@ export function Studio(app: StudioProps) {
               render={render}
               onOpen={() => setPalette("quick")}
               onActivate={activate}
-              onMergedTabLeave={(tab) => leaveReading(readings.get(tab.id))}
+              onReveal={(tab) => invalidateReading(readings.get(tab.id))}
               onClose={close}
               icon={(tab) => {
                 const agent =
