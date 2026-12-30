@@ -314,16 +314,21 @@ export class QuotaMonitor {
     this.refreshedAt = Date.now();
     // A read costs no quota; sessions' updates spare even that.
     const fresh = this.codex && Date.now() - this.codex.fetchedAt < QUOTA_INTERVAL_MS;
-    const launch = this.harness?.launch("codex");
-    const codexHome = launch?.runtimeEnv?.CODEX_HOME ?? this.resolveCodexHome();
-    if (!fresh && (!this.harness || launch) && fs.existsSync(path.join(codexHome, "auth.json"))) {
-      const before = this.codex;
-      // A session's update while the read ran is the newer one.
-      void readCodexRateLimits({ ...process.env, CODEX_HOME: codexHome }, launch).then((limits) => {
-        if (limits && this.codex === before) this.noteCodex(limits);
-      });
+    const codexHome =
+      this.harness?.configuredEnvironment("codex")?.CODEX_HOME ?? this.resolveCodexHome();
+    if (!fresh && fs.existsSync(path.join(codexHome, "auth.json"))) {
+      const launch = this.harness?.launch("codex");
+      if (!this.harness || launch) {
+        const before = this.codex;
+        // A session's update while the read ran is the newer one.
+        void readCodexRateLimits({ ...process.env, CODEX_HOME: codexHome }, launch).then(
+          (limits) => {
+            if (limits && this.codex === before) this.noteCodex(limits);
+          },
+        );
+      }
     }
-    if (this.harness?.status("claude").code === "disabled") return;
+    if (this.harness?.enabled("claude") === false) return;
     const sources: Array<{ label: string; token: string }> = [];
 
     const credPath = path.join(os.homedir(), ".claude", ".credentials.json");

@@ -1,12 +1,13 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { HarnessRuntime, type HarnessConfigs } from "avionics";
 import type { ModelOption } from "yoke-wire/presets";
 import { harnessModels } from "../../src/harnesses";
+import { ModelDiscovery } from "../../src/models";
 import { LocalHost } from "../../src/session/host";
 
 it("reserves space for custom ACP models without truncating smaller built-in catalogs", () => {
@@ -34,6 +35,27 @@ it("reserves space for custom ACP models without truncating smaller built-in cat
   expect(models).toHaveLength(500);
   expect(models.filter((model) => model.backend === "acp")).toHaveLength(256);
   expect(models).toEqual(expect.arrayContaining(builtin.slice(-2)));
+});
+
+it("reads the configured Codex model cache without resolving a CLI", async () => {
+  const root = mkdtempSync(join(tmpdir(), "yoke-harness-models-"));
+  const runtime = new HarnessRuntime({
+    config: () => ({ codex: { env: { CODEX_HOME: root }, executable: join(root, "missing") } }),
+  });
+  const launch = vi.spyOn(runtime, "launch");
+  const discovery = new ModelDiscovery({ harness: runtime, autoStart: false });
+  try {
+    writeFileSync(
+      join(root, "models_cache.json"),
+      JSON.stringify({ models: [{ slug: "gpt-cache-fixture", visibility: "list" }] }),
+    );
+    const models = await discovery.refresh({ force: true });
+    expect(models.some((model) => model.id === "gpt-cache-fixture")).toBe(true);
+    expect(launch).not.toHaveBeenCalled();
+  } finally {
+    discovery.close();
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 it("stopping a pending managed session prevents sending its prompt after installation", async () => {

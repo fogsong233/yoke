@@ -787,7 +787,7 @@ export class ModelDiscovery {
             });
           });
     const resolveCodexHome = () =>
-      opts.harness?.launch("codex")?.runtimeEnv?.CODEX_HOME ??
+      opts.harness?.configuredEnvironment("codex")?.CODEX_HOME ??
       opts.getCodexHome?.() ??
       opts.codexHome;
     this.readCodexFn =
@@ -814,10 +814,12 @@ export class ModelDiscovery {
           });
     this.readAgyVersionFn =
       opts.readAgyVersion ??
-      (() => {
-        const launch = agyLaunch();
-        return isTest || (opts.harness && !launch) ? Promise.resolve(null) : readAgyVersion(launch);
-      });
+      (isTest
+        ? () => Promise.resolve(null)
+        : () => {
+            const launch = agyLaunch();
+            return opts.harness && !launch ? Promise.resolve(null) : readAgyVersion(launch);
+          });
     this.agyVersionIntervalMs = opts.agyVersionIntervalMs ?? AGY_VERSION_INTERVAL_MS;
     this.refreshCooldownMs = opts.refreshCooldownMs ?? REFRESH_COOLDOWN_MS;
     this.nowFn = opts.now ?? Date.now;

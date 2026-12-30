@@ -110,6 +110,10 @@ export class HarnessRuntime {
     return this.config(id)?.enabled !== false;
   }
 
+  configuredEnvironment(id: DriverId): Readonly<Record<string, string>> | undefined {
+    return this.config(id)?.env;
+  }
+
   status(id: DriverId, cfg = this.config(id)): HarnessStatus {
     const mode = cfg?.mode ?? (cfg?.driver === "acp" ? "custom" : "auto");
     const installing = this.installs.has(id);
