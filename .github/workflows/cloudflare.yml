@@ -1,10 +1,6 @@
 name: deploy cloudflare
 
-on:
-  push:
-    tags:
-      - "v[0-9]*.[0-9]*.[0-9]*"
-      - "release-*"
+on: workflow_dispatch
 
 permissions:
   contents: read
@@ -15,7 +11,6 @@ concurrency:
 
 jobs:
   release:
-    if: github.event.created && !github.event.deleted
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -26,12 +21,18 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
-      - name: Require a revision merged into main
-        run: git merge-base --is-ancestor HEAD refs/remotes/origin/main
       - uses: actions/setup-node@v4
         with:
           node-version: 26
           cache: npm
+      - name: Require a matching release tag merged into main
+        run: |
+          set -euo pipefail
+          git merge-base --is-ancestor HEAD refs/remotes/origin/main
+          VERSION=$(node -p "require('./package.json').version")
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$GITHUB_REF" == "refs/tags/v$VERSION" ]]
+      - run: rustup target add wasm32-unknown-unknown
       - run: npm ci
       - run: npm run check
       - run: npm test

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Semantic version (e.g. 0.3.0; defaults to 0.3.0)"
+        description: "Semantic version (defaults to the repository version)"
         required: false
         type: string
       publish_release:
@@ -35,8 +35,12 @@ jobs:
           persist-credentials: false
 
       - name: Require a revision merged into main
-        if: github.event_name == 'push'
         run: git merge-base --is-ancestor HEAD refs/remotes/origin/main
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 26
+          cache: npm
 
       - name: Resolve Android version
         id: version
@@ -50,7 +54,7 @@ jobs:
             VERSION="${TAG#android-v}"
             PUBLISH="true"
           else
-            VERSION="${INPUT_VERSION:-0.3.0}"
+            VERSION="${INPUT_VERSION:-$(node -p "require('./package.json').version")}"
             TAG="android-v${VERSION}"
             PUBLISH="${PUBLISH_INPUT:-false}"
           fi
@@ -62,6 +66,10 @@ jobs:
           MINOR="${BASH_REMATCH[2]}"
           PATCH="${BASH_REMATCH[3]}"
           PRERELEASE="${BASH_REMATCH[4]:-}"
+          if [[ "$PUBLISH" == true && "$VERSION" != "$(node -p "require('./package.json').version")" ]]; then
+            echo "Publish a tag whose version matches package.json." >&2
+            exit 1
+          fi
           if [ "$((10#$MINOR))" -ge 100 ] || [ "$((10#$PATCH))" -ge 100 ]; then
             echo "Minor and patch components must be < 100 for versionCode encoding: $VERSION" >&2
             exit 1
@@ -79,9 +87,13 @@ jobs:
             echo "publish=$PUBLISH"
           } >> "$GITHUB_OUTPUT"
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 26
+      - name: Install Rust kernel toolchains
+        run: |
+          rustup update stable
+          rustup default stable
+          rustup target add wasm32-unknown-unknown aarch64-linux-android
+          rustc --version
+          test -x "$(rustc --print sysroot)/lib/rustlib/$(rustc --print host-tuple)/bin/rust-lld"
 
       - uses: actions/setup-java@v4
         with:
@@ -118,7 +130,7 @@ jobs:
       - name: Run Android unit tests
         working-directory: frontend/android
         env:
-          ARTEAM_ANDROID_CENTER_PROBE: ${{ github.workspace }}
+          YOKE_ANDROID_CENTER_PROBE: ${{ github.workspace }}
         run: ./gradlew testDebugUnitTest --no-daemon
 
       - name: Decode release keystore
@@ -169,6 +181,7 @@ jobs:
           "$ANDROID_HOME/build-tools/34.0.0/zipalign" -c -v 4 "$OUT_DIR/$APK_NAME" > /dev/null
 
           MAIN=frontend/android/app/src/main
+          unzip -p "$OUT_DIR/$APK_NAME" lib/arm64-v8a/libyoke_kernel.so | cmp - +            frontend/android/app/build/generated/kernel/jniLibs/arm64-v8a/libyoke_kernel.so
           unzip -p "$OUT_DIR/$APK_NAME" assets/python.zip | cmp - "$MAIN/assets/python.zip"
           for file in "$MAIN"/jniLibs/arm64-v8a/{libpy*,lib*_python,libcodexmode_host}.so; do
             unzip -p "$OUT_DIR/$APK_NAME" "lib/arm64-v8a/$(basename "$file")" | cmp - "$file"
@@ -204,7 +217,7 @@ jobs:
           - Embedded \`libcodex.so\` SHA-256: \`${{ steps.package.outputs.elf_sha256 }}\`
           EOF
           )
-          EXTRA_FLAGS=()
+          EXTRA_FLAGS=(--latest=false)
           if [ "${{ steps.version.outputs.prerelease }}" = "true" ]; then
             EXTRA_FLAGS+=(--prerelease)
           fi
