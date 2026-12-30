@@ -166,7 +166,7 @@ internal class ScopedDocuments private constructor(private val currentScope: () 
         val dir = requireNotNull(scope.find(parts.dropLast(1).joinToString("/")))
         val target = File(dir, parts.last())
         require(scope.find(path)?.isFile != false)
-        val temp = Files.createTempFile(dir.toPath(), ".arteam-", ".tmp")
+        val temp = Files.createTempFile(dir.toPath(), ".yoke-", ".tmp")
         try {
             Files.write(temp, bytes, java.nio.file.StandardOpenOption.WRITE, NOFOLLOW_LINKS)
             scope.checkAccess()

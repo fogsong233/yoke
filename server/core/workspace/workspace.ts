@@ -1,5 +1,5 @@
-import { workspaceView, type Widget, type WorkspaceView } from "agent-team-wire/protocol/plugin";
-import { taskConfig } from "agent-team-wire/protocol/task";
+import { workspaceView, type Widget, type WorkspaceView } from "yoke-wire/protocol/plugin";
+import { taskConfig } from "yoke-wire/protocol/task";
 import type {
   BackgroundTask,
   SessionConfig,
@@ -10,9 +10,9 @@ import type {
   RunState,
   ThinkingStats,
   RateLimitSnapshot,
-} from "agent-team-wire/protocol/session";
-import type { GitInfo, PrInfo } from "agent-team-wire/protocol/git";
-import { HostSessionHandle, HostRegistry } from "agent-team-wire/protocol/host";
+} from "yoke-wire/protocol/session";
+import type { GitInfo, PrInfo } from "yoke-wire/protocol/git";
+import { HostSessionHandle, HostRegistry } from "yoke-wire/protocol/host";
 import {
   MODEL_OPTIONS,
   backendForModel,
@@ -20,7 +20,7 @@ import {
   effortLevelsForModel,
   supportsFastMode,
   type ModelOption,
-} from "agent-team-wire/presets";
+} from "yoke-wire/presets";
 
 export type MessageStatus = "streaming" | "done" | "error" | "queued";
 export type MessageDelivery = "steer" | "queue";
@@ -200,7 +200,7 @@ type CommandOutcome = string | { forward: string } | null;
 export interface AgentEntry {
   surface?: {
     runId: string;
-    tool: import("agent-team-wire/protocol/panel-tools").PanelTool;
+    tool: import("yoke-wire/protocol/panel-tools").PanelTool;
     stop(): void;
   };
   revokeSearch?: () => void;

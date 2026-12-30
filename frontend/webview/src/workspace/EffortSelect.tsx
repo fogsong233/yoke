@@ -1,3 +1,4 @@
+import { t as uiText, useLocale } from "../i18n";
 import type { ModelOption } from "../state/useServer";
 
 // The effort levels a model takes, and the one it runs at when none is chosen.
@@ -29,6 +30,7 @@ export function EffortSelect({
   label: string;
   fresh?: boolean;
 }) {
+  useLocale();
   if (levels.length === 0) return null;
   return (
     <select
@@ -39,7 +41,9 @@ export function EffortSelect({
       onChange={(e) => onChange(e.target.value)}
     >
       {(fresh || !value) && (
-        <option value="">{fallback ? `default (${fallback})` : "default"}</option>
+        <option value="">
+          {fallback ? uiText("defaultParameter", { arg1: fallback }) : uiText("default")}
+        </option>
       )}
       {/* A level saved before the model's list lost it still shows as it is. */}
       {[...(value && !levels.includes(value) ? [value] : []), ...levels].map((l) => (

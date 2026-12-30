@@ -1,7 +1,7 @@
 {
-  "name": "agent-team",
-  "description": "Multi-agent orchestration panel",
-  "version": "0.1.0",
+  "name": "yoke",
+  "description": "Self-hosted Studio for local and remote coding agents",
+  "version": "2.0.0",
   "private": true,
   "license": "Apache-2.0",
   "workspaces": [
@@ -25,12 +25,12 @@
     "start:server": "node dist/server/server.js",
     "build:frontend": "npm run build -w frontend/webview --",
     "dev:frontend": "npm run dev -w frontend/webview --",
-    "build:cf": "tsc -p server/cloudflare/tsconfig.worker.json && npm run build:frontend -- --mode cloudflare --outDir ../../.agent-team/cloudflare/webview && npm exec --yes --package=wrangler@4.173.1 -- wrangler deploy --dry-run --cwd server/cloudflare --config wrangler.jsonc --outdir ../../.agent-team/cloudflare/worker",
+    "build:cf": "tsc -p server/cloudflare/tsconfig.worker.json && npm run build:frontend -- --mode cloudflare --outDir ../../.yoke/cloudflare/webview && npm exec --yes --package=wrangler@4.173.1 -- wrangler deploy --dry-run --cwd server/cloudflare --config wrangler.jsonc --outdir ../../.yoke/cloudflare/worker",
     "deploy:cf": "node scripts/deploy-cf.mjs",
     "cf:build": "npm run build:cf",
     "cf:verify": "npm run build:cf && npm exec --yes --package=wrangler@4.173.1 -- node --import tsx --test --test-concurrency=1 server/cloudflare/*.test.ts",
     "test": "npm run test -w wire -w node -w server -w frontend/webview -w avionics",
-    "typecheck": "npm run build -w avionics && tsc -p tsconfig.json && npm run typecheck --workspaces && npm run typecheck:tests -w server",
+    "typecheck": "npm run build -w avionics && tsc -p tsconfig.json && npm run typecheck --workspaces && npm run typecheck:tests -w server && tsc -p frontend/desktop",
     "lint": "node --max-old-space-size=4096 ./node_modules/eslint/bin/eslint.js .",
     "fmt": "prettier --write .",
     "fmt:check": "prettier --check .",
@@ -58,5 +58,9 @@
     "typescript": "^5.8.0",
     "typescript-eslint": "^8.69.0",
     "esbuild": "^0.25.0"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/fogsong233/yoke.git"
   }
 }

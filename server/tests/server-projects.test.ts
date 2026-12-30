@@ -172,7 +172,7 @@ function seed(
     liveCodex?: boolean;
   } = {},
 ) {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), "agent-team-server-projects-"));
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "yoke-server-projects-"));
   const root = path.join(base, "repo");
   const web = path.join(base, "web");
   fs.mkdirSync(root, { recursive: true });
@@ -182,7 +182,7 @@ function seed(
   fs.writeFileSync(path.join(base, "config.toml"), "");
   process.env.HOME = path.join(base, "home");
 
-  const pdir = path.join(base, ".agent-team", "projects", "proj-1");
+  const pdir = path.join(base, ".yoke", "projects", "proj-1");
   fs.mkdirSync(path.join(pdir, "notes"), { recursive: true });
   const project: Project = {
     id: "proj-1",
@@ -201,7 +201,7 @@ function seed(
   const now = Date.now();
   const paused = (ms?: number) =>
     ms !== undefined && { pausedUntil: now + ms, lastPrompt: "carry on" };
-  const cache = path.join(base, ".agent-team", "cache");
+  const cache = path.join(base, ".yoke", "cache");
   fs.mkdirSync(path.join(cache, "workspaces"), { recursive: true });
   const states: WorkspaceState[] = [
     {
@@ -307,7 +307,7 @@ async function start(base: string, web: string) {
 
 // A workspace as saved: what it is, and its history.
 const readState = (base: string, id: string): WorkspaceState => {
-  const dir = path.join(base, ".agent-team", "cache", "workspaces");
+  const dir = path.join(base, ".yoke", "cache", "workspaces");
   const meta = JSON.parse(fs.readFileSync(path.join(dir, `${id}.json`), "utf-8")) as WorkspaceState;
   const messages = historyOf(base).load(id);
   closeHistory(base);
@@ -333,7 +333,7 @@ describe("conversation tasks", () => {
         taskProject: true,
         createdAt: 1,
       };
-      const dir = path.join(base, ".agent-team", "projects", partial.id);
+      const dir = path.join(base, ".yoke", "projects", partial.id);
       fs.mkdirSync(dir, { recursive: true });
       fs.writeFileSync(path.join(dir, "project.json"), JSON.stringify(partial));
       s = await start(base, web);
@@ -512,7 +512,7 @@ describe("conversation tasks", () => {
       );
       const first = launches.find((l) => l.prompts.some((p) => p.includes("private")))!;
       expect(first.prompts.join("")).toContain("@one.txt");
-      expect(first.cwd).toContain(path.join(base, ".agent-team", "tasks"));
+      expect(first.cwd).toContain(path.join(base, ".yoke", "tasks"));
       expect(first.options).toMatchObject({
         effort: "low",
         permissionMode: "bypassPermissions",
@@ -636,7 +636,7 @@ describe("server restart with projects", () => {
       const { base, web } = seed();
       const file = path.join(
         base,
-        ".agent-team/cache",
+        ".yoke/cache",
         damage === "index" ? "index.json" : "workspaces/ws-live.json",
       );
       if (damage === "duplicate lead") {
@@ -661,9 +661,7 @@ describe("server restart with projects", () => {
             (frame) => frame.type === "project_deleted" || frame.type === "workspace_deleted",
           ),
         ).toBe(false);
-        expect(fs.existsSync(path.join(base, ".agent-team/cache/workspaces/ws-lead.json"))).toBe(
-          true,
-        );
+        expect(fs.existsSync(path.join(base, ".yoke/cache/workspaces/ws-lead.json"))).toBe(true);
       } finally {
         fs.writeFileSync(file, original);
         stop();
@@ -1098,7 +1096,7 @@ describe("server restart with projects", () => {
 
   it("archives at startup the sessions an archived project still had live", async () => {
     const { base, web } = seed();
-    const file = path.join(base, ".agent-team", "projects", "proj-1", "project.json");
+    const file = path.join(base, ".yoke", "projects", "proj-1", "project.json");
     const saved = JSON.parse(fs.readFileSync(file, "utf-8")) as Record<string, unknown>;
     fs.writeFileSync(file, JSON.stringify({ ...saved, archivedAt: 5 }));
     const log = vi.spyOn(console, "log").mockImplementation(() => {});
@@ -1175,7 +1173,7 @@ describe("server restart with projects", () => {
         cwd: string;
         projectLink?: { projectId: string; role: string };
       }>;
-      expect(fs.existsSync(path.join(base, ".agent-team", "projects", "proj-1"))).toBe(false);
+      expect(fs.existsSync(path.join(base, ".yoke", "projects", "proj-1"))).toBe(false);
       // Every workspace belongs to its folder's project: the deleted project's
       // live worker joins a new one, with a fresh lead and no memory.
       const live = infos.find((w) => w.id === "ws-live")!;

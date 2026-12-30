@@ -1,9 +1,14 @@
+import { isStateName } from "yoke-wire/state-names";
 import { lstatSync, realpathSync, type BigIntStats } from "node:fs";
 import * as fs from "node:fs/promises";
 import path from "node:path";
 
-export const privateName =
-  /^(?:\.git|\.agent-team|\.ssh|\.gnupg|\.aws|\.env(?:\..*)?|\.yoke\.lock(?:-.*)?|\.yoke-owner\.json|\.transfer-.*)$/i;
+const privateFile =
+  /^(?:\.git|\.yoke-upgrade|\.ssh|\.gnupg|\.aws|\.env(?:\..*)?|\.yoke\.lock(?:-.*)?|\.yoke-manager\.lock|\.yoke-owner\.json|\.transfer-.*)$/i;
+
+export function privateName(name: string) {
+  return isStateName(name.toLowerCase()) || privateFile.test(name);
+}
 
 export function validName(name: string) {
   return !(
@@ -11,7 +16,7 @@ export function validName(name: string) {
     name.trim() !== name ||
     /[. ]$|[<>:"/\\|?*\p{Cc}\p{Cs}\u202a-\u202e\u2066-\u2069]/u.test(name) ||
     /^(?:con|prn|aux|nul|conin\$|conout\$|com[0-9¹²³]|lpt[0-9¹²³]) *(?:\.|$)/i.test(name) ||
-    privateName.test(name) ||
+    privateName(name) ||
     Buffer.byteLength(name) > 255
   );
 }
@@ -37,7 +42,7 @@ export class ScopedFolder {
     if (
       !this.identity.isDirectory() ||
       path.relative(this.root, realpathSync.native(this.root)) ||
-      this.root.split(path.sep).some((s) => privateName.test(s))
+      this.root.split(path.sep).some(privateName)
     )
       this.fail("denied");
   }

@@ -193,7 +193,7 @@ internal class NodeSessions(
         require(paths.binary.isFile && paths.binary.canExecute()) { "Codex ARM64 runtime is missing" }
         roots
         return LocalProxy(LocalProxy.OPENAI_DOMAINS, { event ->
-            Log.i("ArteamNode", event)
+            Log.i("YokeNode", event)
             onAudit(event)
         }, publicWeb = true, vpnSocket = vpnSocket)
     }

@@ -7,7 +7,7 @@ import {
   type PermissionMode,
   type PermissionRule,
   type PermissionScope,
-} from "agent-team-wire/protocol/permissions";
+} from "yoke-wire/protocol/permissions";
 
 export const policySchema = z.strictObject({
   revision: z.int().nonnegative(),

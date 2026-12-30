@@ -1,5 +1,6 @@
 package fogsong.yoke.control
 
+import fogsong.yoke.BuildConfig
 import fogsong.yoke.core.ScopedDocuments
 import fogsong.yoke.core.decodeUtf8
 import fogsong.yoke.core.integer
@@ -132,7 +133,7 @@ internal class LocalMcpServer(
             "initialize" -> json(
                 "protocolVersion" to (params.string("protocolVersion")?.takeIf { it in VERSIONS } ?: VERSIONS.last()),
                 "capabilities" to json("tools" to json()),
-                "serverInfo" to json("name" to "arteam-android", "version" to "0.1.0"),
+                "serverInfo" to json("name" to "yoke-android", "version" to BuildConfig.VERSION_NAME),
             )
             "ping" -> json()
             "tools/list" -> json("tools" to (panel?.schema ?: TOOLS))

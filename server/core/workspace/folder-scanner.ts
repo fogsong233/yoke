@@ -1,4 +1,4 @@
-import type { GitInfo, PrInfo } from "agent-team-wire/protocol/git";
+import type { GitInfo, PrInfo } from "yoke-wire/protocol/git";
 
 // What the scanner keeps up to date: anything that works in a folder.
 export interface GitTarget {

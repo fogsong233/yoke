@@ -21,8 +21,8 @@ import { verifyNative } from "./native.mjs";
 import { verifyStudioStyles } from "../verify-webview.mjs";
 
 const checkout = resolve(import.meta.dirname, "../..");
-mkdirSync(join(checkout, ".agent-team"), { recursive: true });
-const root = mkdtempSync(join(checkout, ".agent-team/desktop-smoke-"));
+mkdirSync(join(checkout, ".yoke"), { recursive: true });
+const root = mkdtempSync(join(checkout, ".yoke/desktop-smoke-"));
 const runtime = resolve(
   process.env.YOKE_TEST_RUNTIME ?? join(checkout, "frontend/desktop/dist/runtime"),
 );
@@ -48,7 +48,7 @@ const env = {
   TEMP: root,
   TMP: root,
   CODEX_HOME: join(root, "codex"),
-  AGENT_TEAM_CODEX_BIN: node,
+  YOKE_CODEX_BIN: node,
   XDG_CONFIG_HOME: join(root, "config"),
   XDG_DATA_HOME: join(root, "share"),
   WEBVIEW2_USER_DATA_FOLDER: join(root, "webview"),
@@ -90,7 +90,7 @@ function bootstrap(...args) {
 function launch(base, request) {
   const child = spawn(node, [join(runtime, "sidecar.cjs")], {
     cwd: base,
-    env: base === data ? env : { ...env, AGENT_TEAM_BASE_DIR: base },
+    env: base === data ? env : { ...env, YOKE_DATA_DIR: base },
     windowsHide: true,
     stdio: ["pipe", "pipe", "inherit"],
   });
@@ -138,7 +138,7 @@ function recordedAgent() {
     (item) =>
       item.frame?.method === "item/completed" && item.frame.params.item.type === "agentMessage",
   ).frame.params.item.text;
-  // The pinned transport invokes AGENT_TEAM_CODEX_BIN with the literal argument "app-server".
+  // The pinned transport invokes YOKE_CODEX_BIN with the literal argument "app-server".
   // In this isolated directory that is the bundled Node executable and this local recording.
   writeFileSync(
     join(job, "app-server"),

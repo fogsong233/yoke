@@ -17,7 +17,7 @@ import {
   type SurfaceRouteTier,
   type SurfaceSnapshotReply,
   type SurfaceSize,
-} from "agent-team-wire/protocol/surface";
+} from "yoke-wire/protocol/surface";
 
 const sourceSize = surfaceRegistration.pick({ width: true, height: true });
 

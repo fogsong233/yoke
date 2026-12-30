@@ -1,14 +1,14 @@
 import { EventEmitter } from "node:events";
 import { DatabaseSync } from "node:sqlite";
 import { expect, it, vi } from "vitest";
-import { Channel, type ChannelSocket } from "agent-team-wire/protocol/channel";
+import { Channel, type ChannelSocket } from "yoke-wire/protocol/channel";
 import { NodeMessageStore, NodeSync } from "../core/workspace/node-sync";
 import { SurfaceSessions } from "../core/surface/sessions";
 import type {
   SurfaceNodeNotification,
   SurfaceSnapshotReply,
   SurfaceStateMessage,
-} from "agent-team-wire/protocol/surface";
+} from "yoke-wire/protocol/surface";
 
 function gate() {
   let done!: () => void;

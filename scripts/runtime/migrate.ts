@@ -35,7 +35,7 @@ function digest(file: string) {
   }
 }
 
-function duplicate(source: string, dest: string) {
+export function duplicate(source: string, dest: string) {
   const info = lstatSync(source);
   if (info.isDirectory()) {
     mkdirSync(dest, { mode: 0o700 });
@@ -73,7 +73,7 @@ export function migrate(source: Location, destination: string) {
       )
         throw Error("Migration target must be empty");
       const staging = mkdtempSync(join(to, ".yoke-migration-"));
-      const trees = dataTrees.filter((name) => existsSync(join(from, name)));
+      const trees = dataTrees(from).filter((name) => existsSync(join(from, name)));
       const published = new Map<string, bigint>();
       try {
         for (const name of trees) duplicate(join(from, name), join(staging, name));

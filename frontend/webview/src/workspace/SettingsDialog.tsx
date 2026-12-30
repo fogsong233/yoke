@@ -1,4 +1,17 @@
+import { t as uiText, useLocale, type MessageKey } from "../i18n";
 import { settingsTabs as tabs, useLeaveGuard } from "../core/navigation";
+const tabMessages = {
+  General: "general",
+  Node: "node",
+  Appearance: "appearance",
+  Devices: "devices",
+  P2P: "p2p",
+  Accounts: "accountSettings",
+  Providers: "providerSettings",
+  Browser: "browserSettings",
+  Login: "loginSettings",
+} satisfies Record<(typeof tabs)[number], MessageKey>;
+
 import { modelsForDevice } from "../core/conversation";
 import { Surface } from "../ui/Surface";
 import { memo, startTransition, useEffect, useRef, useState } from "react";
@@ -30,7 +43,12 @@ const CLEARABLE_FIELDS = new Set([
   "turn_key_api_token",
 ]);
 const HARNESS_PROXY_FIELDS = [
-  { key: "default", label: "Default" },
+  {
+    key: "default",
+    get label() {
+      return uiText("default2");
+    },
+  },
   { key: "claude", label: "Claude" },
   { key: "codex", label: "Codex" },
   { key: "cursor", label: "Cursor" },
@@ -53,7 +71,7 @@ async function request(
     body: JSON.stringify(body),
   });
   const data = (await res.json()) as Snapshot & { error?: string };
-  if (!res.ok || !data.groups) throw new Error(data.error || "Could not load settings.");
+  if (!res.ok || !data.groups) throw new Error(data.error || uiText("couldNotLoadSettings"));
   return data;
 }
 
@@ -82,6 +100,7 @@ export const SettingsDialog = memo(function SettingsDialog({
   refreshingModels?: Record<string, boolean>;
   onClose: () => void;
 }) {
+  useLocale();
   const firstOnline = hosts?.find((h) => h.connected)?.id;
   const [host, setHost] = useState(() => (centerSettings ? "" : (firstOnline ?? "")));
   const device = hosts?.find((h) => h.id === host);
@@ -96,7 +115,7 @@ export const SettingsDialog = memo(function SettingsDialog({
   const center = split && !host;
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const [changes, setChanges] = useState<Change[]>([]);
-  const [selection, setSelection] = useState(appearanceOnly ? "Appearance" : tabs[0]);
+  const [selection, setSelection] = useState<string>(appearanceOnly ? "Appearance" : tabs[0]);
   const visibleTabs = tabs.filter((t) => {
     if (t === "Devices") return !centerSettings;
     if (t === "P2P") return true;
@@ -107,7 +126,7 @@ export const SettingsDialog = memo(function SettingsDialog({
     );
   });
   const requested = selectedTab ?? selection;
-  const tab = visibleTabs.includes(requested) ? requested : visibleTabs[0];
+  const tab = visibleTabs.find((name) => name === requested) ?? visibleTabs[0];
   const setTab = (name: string) => {
     setSelection(name);
     onTab?.(name);
@@ -127,7 +146,7 @@ export const SettingsDialog = memo(function SettingsDialog({
   const [proxyUrlModes, setProxyUrlModes] = useState<Record<string, boolean>>({});
   const title = useRef<HTMLDivElement>(null);
   const dirty = changes.length > 0;
-  const discard = () => !saving && (!dirty || window.confirm("Discard unsaved settings?"));
+  const discard = () => !saving && (!dirty || window.confirm(uiText("discardUnsavedSettings")));
   useLeaveGuard((next) => !!next.settings || discard());
   const close = () => {
     if (discard()) onClose();
@@ -147,7 +166,7 @@ export const SettingsDialog = memo(function SettingsDialog({
         if (!controller.signal.aborted) startTransition(() => setSnapshot(data));
       })
       .catch(() => {
-        if (active) setError("Could not load settings. Check your connection and sign-in.");
+        if (active) setError(uiText("couldNotLoadSettingsCheckYourConnection"));
       })
       .finally(() => clearTimeout(timer));
     return () => {
@@ -178,7 +197,7 @@ export const SettingsDialog = memo(function SettingsDialog({
       const data = await Promise.race([
         request(host, { version: snapshot.version, changes }, controller.signal),
         new Promise<never>((_, reject) =>
-          controller.signal.addEventListener("abort", () => reject(Error("Interrupted")), {
+          controller.signal.addEventListener("abort", () => reject(Error(uiText("interrupted"))), {
             once: true,
           }),
         ),
@@ -190,8 +209,8 @@ export const SettingsDialog = memo(function SettingsDialog({
     } catch (e) {
       if (host) {
         setUncertain(true);
-        setError("Save result unknown. Reload device settings before retrying.");
-      } else setError(e instanceof Error ? e.message : "Save failed. Reload and try again.");
+        setError(uiText("saveResultUnknownReloadDeviceSettingsBefore"));
+      } else setError(e instanceof Error ? e.message : uiText("saveFailedReloadAndTryAgain"));
     } finally {
       clearTimeout(timer);
       pendingSave.current = null;
@@ -247,9 +266,9 @@ export const SettingsDialog = memo(function SettingsDialog({
               disabled={clearing}
               placeholder={
                 clearing
-                  ? "Will be cleared"
+                  ? uiText("willBeCleared")
                   : configured
-                    ? "Configured · leave blank to keep"
+                    ? uiText("configuredLeaveBlankToKeep")
                     : placeholder
               }
               onChange={(e) => {
@@ -268,7 +287,7 @@ export const SettingsDialog = memo(function SettingsDialog({
               className="btn-secondary"
               onClick={() => update({ [key]: clearing ? true : null })}
             >
-              {clearing ? "Undo" : "Clear"}
+              {clearing ? uiText("undo") : uiText("clear")}
             </button>
           )}
         </div>
@@ -324,26 +343,26 @@ export const SettingsDialog = memo(function SettingsDialog({
                   className="btn-secondary"
                   onClick={() => g.replace(g.active && g.exists ? null : undefined)}
                 >
-                  {g.active ? "Remove" : "Undo removal"}
+                  {g.active ? uiText("remove") : uiText("undoRemoval")}
                 </button>
               </div>
               {g.active &&
                 (provider ? (
                   <>
-                    {g.field("base_url", "Base URL", "url", "https://…")}
+                    {g.field("base_url", uiText("baseUrl"), "url", "https://…")}
                     {g.field("api_key", "API key", "password")}
                   </>
                 ) : (
-                  g.field("oauth_token", "OAuth token", "password")
+                  g.field("oauth_token", uiText("oauthToken"), "password")
                 ))}
             </Surface>
           );
         })}
         <div className="settings-field">
           <label className="dialog-field">
-            <span>{provider ? "New provider" : "New Claude account"}</span>
+            <span>{provider ? uiText("newProvider") : uiText("newClaudeAccount")}</span>
             <input
-              placeholder={provider ? "Provider name" : "Account name"}
+              placeholder={provider ? uiText("providerName") : uiText("accountName")}
               value={names[section] ?? ""}
               onChange={(e) => setNames({ ...names, [section]: e.target.value })}
             />
@@ -356,7 +375,7 @@ export const SettingsDialog = memo(function SettingsDialog({
               setNames({ ...names, [section]: "" });
             }}
           >
-            Add
+            {uiText("add")}
           </button>
         </div>
       </>
@@ -388,10 +407,10 @@ export const SettingsDialog = memo(function SettingsDialog({
     return (
       <Surface className="settings-group">
         <div className="settings-group-head">
-          <strong>Shared folders</strong>
+          <strong>{uiText("sharedFolders")}</strong>
         </div>
         <p className="dialog-body settings-note">
-          Expose local folders for remote browsing. IDs use 1–64 letters, digits, _ or -.
+          {uiText("exposeLocalFoldersForRemoteBrowsingIds")}
         </p>
         {list.map((n) => {
           const g = editor("shares", n);
@@ -404,13 +423,13 @@ export const SettingsDialog = memo(function SettingsDialog({
                   className="btn-secondary"
                   onClick={() => g.replace(g.active && g.exists ? null : undefined)}
                 >
-                  {g.active ? "Remove" : "Undo removal"}
+                  {g.active ? uiText("remove") : uiText("undoRemoval")}
                 </button>
               </div>
               {g.active && (
                 <>
-                  {g.field("label", "Label (optional)", "text", "Display name")}
-                  {g.field("path", "Absolute path", "text", "e.g. /data/docs or D:\\Docs")}
+                  {g.field("label", uiText("labelOptional"), "text", uiText("displayName"))}
+                  {g.field("path", uiText("absolutePath"), "text", "e.g. /data/docs or D:\\Docs")}
                 </>
               )}
             </div>
@@ -418,9 +437,9 @@ export const SettingsDialog = memo(function SettingsDialog({
         })}
         <div className="settings-field">
           <label className="dialog-field">
-            <span>New share ID</span>
+            <span>{uiText("newShareId")}</span>
             <input
-              placeholder="e.g. docs"
+              placeholder={uiText("eGDocs")}
               value={names.shares ?? ""}
               onChange={(e) => setNames({ ...names, shares: e.target.value })}
             />
@@ -434,7 +453,7 @@ export const SettingsDialog = memo(function SettingsDialog({
               setNames({ ...names, shares: "" });
             }}
           >
-            Add
+            {uiText("add")}
           </button>
         </div>
       </Surface>
@@ -459,7 +478,7 @@ export const SettingsDialog = memo(function SettingsDialog({
           <label htmlFor={`harness-proxy-mode-${key}`}>{label}</label>
           <select
             id={`harness-proxy-mode-${key}`}
-            aria-label={`${label} proxy mode`}
+            aria-label={uiText("parameterProxyMode", { arg1: label })}
             value={mode}
             onChange={(e) => {
               const next = e.target.value;
@@ -492,9 +511,9 @@ export const SettingsDialog = memo(function SettingsDialog({
               }
             }}
           >
-            <option value="inherit">Inherit</option>
-            <option value="url">Proxy URL</option>
-            <option value="direct">Direct</option>
+            <option value="inherit">{uiText("inherit")}</option>
+            <option value="url">{uiText("proxyUrl")}</option>
+            <option value="direct">{uiText("direct")}</option>
           </select>
         </div>
         {mode === "url" && (
@@ -503,14 +522,14 @@ export const SettingsDialog = memo(function SettingsDialog({
               <input
                 type={configured ? "password" : "url"}
                 autoComplete={configured ? "new-password" : "off"}
-                aria-label={`${label} proxy URL`}
+                aria-label={uiText("parameterProxyUrl", { arg1: label })}
                 value={typeof rawVal === "string" ? rawVal : ""}
                 disabled={clearing}
                 placeholder={
                   clearing
-                    ? "Will be cleared"
+                    ? uiText("willBeCleared")
                     : configured
-                      ? "Configured · leave blank to keep"
+                      ? uiText("configuredLeaveBlankToKeep")
                       : "http://127.0.0.1:7897"
                 }
                 onChange={(e) => {
@@ -545,7 +564,7 @@ export const SettingsDialog = memo(function SettingsDialog({
                   }
                 }}
               >
-                {clearing ? "Undo" : "Clear"}
+                {clearing ? uiText("undo") : uiText("clear")}
               </button>
             )}
           </div>
@@ -562,11 +581,11 @@ export const SettingsDialog = memo(function SettingsDialog({
         className="dialog settings-dialog"
       >
         <div ref={title} tabIndex={-1} id="settings-title" className="dialog-title">
-          Settings
+          {uiText("settings")}
         </div>
         {split && !appearanceOnly && !network && !devices && (
           <label className="dialog-field">
-            <span>Configuration</span>
+            <span>{uiText("configuration")}</span>
             <select
               value={host}
               disabled={saving}
@@ -583,16 +602,17 @@ export const SettingsDialog = memo(function SettingsDialog({
                 setHost(e.target.value);
               }}
             >
-              {centerSettings && <option value="">Center</option>}
+              {centerSettings && <option value="">{uiText("center")}</option>}
               {host && !hosts?.some((h) => h.id === host) && (
                 <option value={host} disabled>
-                  {host} · offline
+                  {host}
+                  {" " + uiText("offline3")}
                 </option>
               )}
               {hosts?.map((h) => (
                 <option key={h.id} disabled={!h.connected} value={h.id}>
                   {h.label}
-                  {!h.connected ? " · offline" : ""}
+                  {!h.connected ? uiText("offline") : ""}
                 </option>
               ))}
             </select>
@@ -601,7 +621,7 @@ export const SettingsDialog = memo(function SettingsDialog({
         <div className="settings-tabs">
           {visibleTabs.map((t) => (
             <button key={t} aria-pressed={t === tab} onClick={() => setTab(t)}>
-              {t}
+              {uiText(tabMessages[t])}
             </button>
           ))}
         </div>
@@ -619,35 +639,37 @@ export const SettingsDialog = memo(function SettingsDialog({
               connected={!!connected}
             />
           )}
-          {!local && !snapshot && !error && <p className="dialog-body">Loading settings…</p>}
+          {!local && !snapshot && !error && (
+            <p className="dialog-body">{uiText("loadingSettings")}</p>
+          )}
           {snapshot && tab === "General" && (
             <>
               {!center && (
                 <>
-                  <p className="dialog-body">Defaults for new project leads and workers.</p>
+                  <p className="dialog-body">{uiText("defaultsForNewProjectLeadsAndWorkers")}</p>
                   <div className="dialog-field">
                     <div className="model-field-head">
-                      <span>Model</span>
+                      <span>{uiText("model")}</span>
                       {onRefreshModels && connected && (
                         <button
                           type="button"
                           className="model-refresh-btn"
-                          aria-label="Refresh models"
+                          aria-label={uiText("refreshModels")}
                           disabled={offline || refreshing}
                           onClick={() => onRefreshModels(targetHostId)}
                         >
-                          {refreshing ? "Refreshing…" : "Refresh models"}
+                          {refreshing ? uiText("refreshing") : uiText("refreshModels")}
                         </button>
                       )}
                     </div>
                     <select
-                      aria-label="Model"
+                      aria-label={uiText("model")}
                       value={model}
                       onChange={(e) =>
                         projects.update({ model: e.target.value || null, effort: null })
                       }
                     >
-                      <option value="">System default</option>
+                      <option value="">{uiText("systemDefault")}</option>
                       {model && !deviceModels.some((m) => m.id === model) && (
                         <option>{model}</option>
                       )}
@@ -660,12 +682,12 @@ export const SettingsDialog = memo(function SettingsDialog({
                   </div>
                   {(levels.length > 0 || effort) && (
                     <label className="dialog-field">
-                      <span>Reasoning effort</span>
+                      <span>{uiText("reasoningEffort")}</span>
                       <select
                         value={effort}
                         onChange={(e) => projects.update({ effort: e.target.value || null })}
                       >
-                        <option value="">Model default</option>
+                        <option value="">{uiText("modelDefault")}</option>
                         {Array.from(new Set([...levels, effort].filter(Boolean))).map((l) => (
                           <option key={l}>{l}</option>
                         ))}
@@ -679,18 +701,23 @@ export const SettingsDialog = memo(function SettingsDialog({
                   <Surface className="settings-group">
                     {editor("workspace").field(
                       "archive_after_days",
-                      "Archive idle workspaces after (days, 0 disables)",
+                      uiText("archiveIdleWorkspacesAfterDays0Disables"),
                       "number",
                       "",
                       { min: 0 },
                     )}
-                    {server.field("remote_uploads_url", "Remote uploads URL", "url", "Optional")}
-                    {server.field("host", "Bind host", "text", "0.0.0.0")}
-                    {server.field("port", "Port", "number", "9800", { min: 1, max: 65535 })}
-                    {server.field("web_dir", "Web directory", "text", "Optional")}
-                    {server.check("debug", "Enable debug endpoints", false)}
+                    {server.field(
+                      "remote_uploads_url",
+                      uiText("remoteUploadsUrl"),
+                      "url",
+                      uiText("optional"),
+                    )}
+                    {server.field("host", uiText("bindHost"), "text", "0.0.0.0")}
+                    {server.field("port", uiText("port"), "number", "9800", { min: 1, max: 65535 })}
+                    {server.field("web_dir", uiText("webDirectory"), "text", uiText("optional"))}
+                    {server.check("debug", uiText("enableDebugEndpoints"), false)}
                     <p className="dialog-body settings-note">
-                      Host, port, and web directory changes apply on restart.
+                      {uiText("hostPortAndWebDirectoryChangesApply")}
                     </p>
                   </Surface>
                   <Surface className="settings-group">
@@ -702,20 +729,30 @@ export const SettingsDialog = memo(function SettingsDialog({
                           className="btn-secondary"
                           onClick={() => rtc.replace(rtc.active ? null : undefined)}
                         >
-                          {rtc.active ? "Remove" : "Undo removal"}
+                          {rtc.active ? uiText("remove") : uiText("undoRemoval")}
                         </button>
                       )}
                     </div>
                     {(rtc.active || !rtc.exists) && (
                       <>
                         <p className="dialog-body settings-note">
-                          Leave blank to fall back to environment variables.
+                          {uiText("leaveBlankToFallBackToEnvironment")}
                         </p>
-                        {rtc.field("stun", "STUN server", "text", "stun:stun.example.com:3478")}
-                        {rtc.field("turn_urls", "TURN URLs", "text", "turns:turn.example.com:5349")}
-                        {rtc.field("turn_key_id", "TURN key ID", "text", "Optional")}
-                        {rtc.field("turn_key_api_token", "TURN key API token", "password")}
-                        {rtc.field("turn_secret", "TURN secret", "password")}
+                        {rtc.field(
+                          "stun",
+                          uiText("stunServer"),
+                          "text",
+                          "stun:stun.example.com:3478",
+                        )}
+                        {rtc.field(
+                          "turn_urls",
+                          uiText("turnUrls"),
+                          "text",
+                          "turns:turn.example.com:5349",
+                        )}
+                        {rtc.field("turn_key_id", uiText("turnKeyId"), "text", uiText("optional"))}
+                        {rtc.field("turn_key_api_token", uiText("turnKeyApiToken"), "password")}
+                        {rtc.field("turn_secret", uiText("turnSecret"), "password")}
                       </>
                     )}
                   </Surface>
@@ -727,40 +764,40 @@ export const SettingsDialog = memo(function SettingsDialog({
             <>
               <Surface className="settings-group">
                 <div className="settings-group-head">
-                  <strong>Node runtime</strong>
+                  <strong>{uiText("nodeRuntime")}</strong>
                 </div>
-                {node.check("portable", "Portable workspaces · takes effect on restart", false)}
+                {node.check("portable", uiText("portableWorkspacesTakesEffectOnRestart"), false)}
                 {node.field(
                   "idle_reap_sec",
-                  "Idle process reclaim (seconds, 0 disables)",
+                  uiText("idleProcessReclaimSeconds0Disables"),
                   "number",
                   "0",
                   { min: 0, max: 2147483 },
                 )}
-                {node.field("proxy", "HTTP(S) proxy", "text", "http://127.0.0.1:7897")}
+                {node.field("proxy", uiText("httpSProxy"), "text", "http://127.0.0.1:7897")}
                 {node.field(
                   "codex_home",
-                  "Codex home directory",
+                  uiText("codexHomeDirectory"),
                   "text",
                   "~/.codex (env CODEX_HOME fallback)",
                 )}
                 {node.field(
                   "pdfimages",
-                  "pdfimages executable path",
+                  uiText("pdfimagesExecutablePath"),
                   "text",
                   "Auto / env AGENT_TEAM_PDFIMAGES fallback",
                 )}
                 {node.field(
                   "plugin_env_allowlist",
-                  "Plugin env allowlist (comma-separated)",
+                  uiText("pluginEnvAllowlistCommaSeparated"),
                   "text",
                   "e.g. MY_API_KEY, OTHER_VAR",
                 )}
-                {node.check("debug", "Enable debug endpoints", false)}
+                {node.check("debug", uiText("enableDebugEndpoints"), false)}
               </Surface>
               <Surface className="settings-group">
                 <div className="settings-group-head">
-                  <strong>Harness proxy</strong>
+                  <strong>{uiText("harnessProxy")}</strong>
                   {harnessProxy.exists && (
                     <button
                       type="button"
@@ -770,20 +807,19 @@ export const SettingsDialog = memo(function SettingsDialog({
                         harnessProxy.replace(harnessProxy.active ? null : undefined);
                       }}
                     >
-                      {harnessProxy.active ? "Remove" : "Undo removal"}
+                      {harnessProxy.active ? uiText("remove") : uiText("undoRemoval")}
                     </button>
                   )}
                 </div>
                 {(harnessProxy.active || !harnessProxy.exists) && (
                   <>
                     <p className="dialog-body settings-note">
-                      Per-harness proxy overrides. Leave on Inherit to use the default or system
-                      proxy.
+                      {uiText("perHarnessProxyOverridesLeaveOnInherit")}
                     </p>
                     {HARNESS_PROXY_FIELDS.map(({ key, label }) => harnessProxyRow(key, label))}
                     {harnessProxy.field(
                       "no_proxy",
-                      "Bypass hosts (comma-separated)",
+                      uiText("bypassHostsCommaSeparated"),
                       "text",
                       "localhost, internal.example.com",
                     )}
@@ -792,36 +828,31 @@ export const SettingsDialog = memo(function SettingsDialog({
               </Surface>
               <Surface className="settings-group">
                 <div className="settings-group-head">
-                  <strong>Live browser</strong>
+                  <strong>{uiText("liveBrowser")}</strong>
                 </div>
-                {liveBrowser.check("enabled", "Enable live browser streaming")}
+                {liveBrowser.check("enabled", uiText("enableLiveBrowserStreaming"))}
                 {liveBrowser.field(
                   "idle_seconds",
-                  "Close idle browser after (seconds)",
+                  uiText("closeIdleBrowserAfterSeconds"),
                   "number",
                   "300",
                   { min: 15, max: 86400 },
                 )}
-                <p>
-                  Devices can discover Chrome or Edge automatically. Desktop control requires opt-in
-                  in the device’s local config.toml.
-                </p>
+                <p>{uiText("devicesCanDiscoverChromeOrEdgeAutomatically")}</p>
               </Surface>
               {sharesSection()}
             </>
           )}
           {snapshot && tab === "Accounts" && (
             <>
-              <p className="dialog-body">
-                Local login stays available. Add other Claude accounts here.
-              </p>
+              <p className="dialog-body">{uiText("localLoginStaysAvailableAddOtherClaude")}</p>
               {credentials("accounts")}
             </>
           )}
           {snapshot && tab === "Providers" && (
             <>
-              {editor("cursor").field("api_key", "Cursor API key", "password")}
-              <p className="dialog-body">Enter the API key again when changing a provider URL.</p>
+              {editor("cursor").field("api_key", uiText("cursorApiKey"), "password")}
+              <p className="dialog-body">{uiText("enterTheApiKeyAgainWhenChanging")}</p>
               {credentials("providers")}
             </>
           )}
@@ -843,25 +874,23 @@ export const SettingsDialog = memo(function SettingsDialog({
                     )
                   }
                 />
-                Manage browser connection
+                {uiText("manageBrowserConnection")}
               </label>
               {browser.active && (
                 <>
-                  <p className="dialog-body">
-                    Use one connection field or leave all three blank for local Chrome.
-                  </p>
-                  {browser.field("user_data_dir", "User data directory")}
-                  {browser.field("socket", "Forwarded socket")}
+                  <p className="dialog-body">{uiText("useOneConnectionFieldOrLeaveAll")}</p>
+                  {browser.field("user_data_dir", uiText("userDataDirectory"))}
+                  {browser.field("socket", uiText("forwardedSocket"))}
                   {browser.field(
                     "ws_endpoint",
-                    "WebSocket endpoint",
+                    uiText("websocketEndpoint"),
                     "password",
                     "ws:// or wss://",
                   )}
-                  {browser.field("token", "Endpoint token", "password")}
-                  {browser.field("idle_timeout", "Idle timeout", "text", "30m")}
-                  {browser.check("background_new_pages", "Open new pages in background")}
-                  {browser.check("redact_network_headers", "Redact network headers")}
+                  {browser.field("token", uiText("endpointToken"), "password")}
+                  {browser.field("idle_timeout", uiText("idleTimeout"), "text", "30m")}
+                  {browser.check("background_new_pages", uiText("openNewPagesInBackground"))}
+                  {browser.check("redact_network_headers", uiText("redactNetworkHeaders"))}
                 </>
               )}
             </>
@@ -870,12 +899,12 @@ export const SettingsDialog = memo(function SettingsDialog({
             <>
               <p className="dialog-body">
                 {auth.exists
-                  ? "Login enabled. Manage the session secret or disable login in config.toml."
-                  : "Login is disabled. Set a username and password to enable it. A session secret will be generated."}
+                  ? uiText("loginEnabledManageTheSessionSecretOr")
+                  : uiText("loginIsDisabledSetAUsernameAnd")}
               </p>
-              {auth.field("username", "Username")}
-              {auth.field("password", "Password", "password")}
-              {auth.field("max_age_days", "Session lifetime (days)", "number", "30")}
+              {auth.field("username", uiText("username"))}
+              {auth.field("password", uiText("password"), "password")}
+              {auth.field("max_age_days", uiText("sessionLifetimeDays"), "number", "30")}
             </>
           )}
         </fieldset>
@@ -890,7 +919,7 @@ export const SettingsDialog = memo(function SettingsDialog({
               }}
             >
               <button type="submit" className="btn-secondary" disabled={saving}>
-                Sign out
+                {uiText("signOut")}
               </button>
             </form>
           )}
@@ -909,12 +938,12 @@ export const SettingsDialog = memo(function SettingsDialog({
                 }
               }}
             >
-              Reload
+              {uiText("reload")}
             </button>
           )}
-          {!local && saved && <span role="status">Saved</span>}
+          {!local && saved && <span role="status">{uiText("saved")}</span>}
           <button className="btn-secondary" disabled={saving} onClick={close}>
-            {dirty && !local ? "Cancel" : "Close"}
+            {dirty && !local ? uiText("cancel") : uiText("close")}
           </button>
           {!local && (
             <button
@@ -922,7 +951,7 @@ export const SettingsDialog = memo(function SettingsDialog({
               disabled={!dirty || saving || offline || uncertain}
               onClick={() => void save()}
             >
-              {saving ? "Saving…" : "Save changes"}
+              {saving ? uiText("saving") : uiText("saveChanges")}
             </button>
           )}
         </div>

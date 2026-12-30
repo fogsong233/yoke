@@ -6,21 +6,21 @@ import { BrowserPeers } from "../../../server/core/transport/browser-peers";
 import { browserAccess } from "../../../server/core/transport/browser-access";
 import { RemoteHost } from "../../../server/core/remote";
 import { LiveSurface } from "../../src/surface/live";
-import { surfaceRegistration } from "agent-team-wire/protocol/surface";
-import { DevicePool } from "agent-team-wire/transport/device-pool";
+import { surfaceRegistration } from "yoke-wire/protocol/surface";
+import { DevicePool } from "yoke-wire/transport/device-pool";
 import {
   BlockChannel,
   peerNotifyOffset,
   type Channel,
   type RtcFactory,
-} from "agent-team-wire/transport/peer";
-import { decodePeerPacket, encodePeerPacket } from "agent-team-wire/transport/peer-packet";
-import { parsePeerReply, validMediaSdp, validSdp } from "agent-team-wire/transport/peer-reply";
+} from "yoke-wire/transport/peer";
+import { decodePeerPacket, encodePeerPacket } from "yoke-wire/transport/peer-packet";
+import { parsePeerReply, validMediaSdp, validSdp } from "yoke-wire/transport/peer-reply";
 import {
   peerRequest,
   poolLinkCommand,
   type PoolLinkCommand,
-} from "agent-team-wire/transport/pool-signal";
+} from "yoke-wire/transport/pool-signal";
 
 const appSdp =
   "v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=fingerprint:sha-256 ab\r\na=candidate:1 1 UDP 1 127.0.0.1 9 typ host\r\n";

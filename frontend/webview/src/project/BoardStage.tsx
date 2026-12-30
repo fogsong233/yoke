@@ -1,3 +1,4 @@
+import { t as uiText, useLocale } from "../i18n";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { StudioProps } from "../studio/types";
 import { FileOpenContext, parseFileRef } from "../chat/fileRef";
@@ -62,11 +63,26 @@ export interface SessionInfo {
 
 type Sessions = WorkspaceControllers["inspector"]["boardSessions"];
 
+const objectiveStage = {
+  blocked: "blocked",
+  ready: "ready",
+  "in progress": "inProgress",
+  review: "review",
+} as const;
+
 const STATUS: Record<ObjectiveStatus, string> = {
-  active: "Active",
-  later: "Later",
-  done: "Done",
-  dropped: "Dropped",
+  get active() {
+    return uiText("active");
+  },
+  get later() {
+    return uiText("later");
+  },
+  get done() {
+    return uiText("done");
+  },
+  get dropped() {
+    return uiText("dropped");
+  },
 };
 const TASK_MARK: Record<TaskState, string> = {
   todo: "○",
@@ -105,6 +121,7 @@ function ProjectBoard({
   onBindFolder,
   onCloseBoard,
 }: BoardProps & { project: Project }) {
+  useLocale();
   const { boardSessions } = inspector;
   const { activeWs } = session;
   const boardIssues = server.issues[project.id] ?? noIssues;
@@ -213,7 +230,8 @@ function ProjectBoard({
       };
       if (!boardAllowEditor || !inVSCode()) return preview();
       void openInEditor(project.id, ref).then((why) => {
-        if (why !== null) preview(why ? `${why}. Showing the file here.` : undefined);
+        if (why !== null)
+          preview(why ? uiText("showFileAfterFailure", { reason: why }) : undefined);
       });
     },
     [boardAllowEditor, mode, project.id],
@@ -291,14 +309,19 @@ function ProjectBoard({
   const hasDetail = showIssues ? !!issue : !!current;
   const openIssues = entries.filter(isOpen).length;
   return (
-    <section ref={root} tabIndex={-1} className="yoke-board" aria-label={`${project.name} board`}>
+    <section
+      ref={root}
+      tabIndex={-1}
+      className="yoke-board"
+      aria-label={uiText("parameterBoard", { arg1: project.name })}
+    >
       <header className="yoke-board-bar">
-        <div role="group" aria-label="Board views" className="yoke-board-tabs">
+        <div role="group" aria-label={uiText("boardViews")} className="yoke-board-tabs">
           {(
             [
-              ["objectives", "Objectives"],
+              ["objectives", uiText("objectives")],
               ["issues", `Issues${openIssues ? ` (${openIssues})` : ""}`],
-              ["notes", "Notes"],
+              ["notes", uiText("notes")],
             ] as const
           ).map(([value, label]) => (
             <button key={value} aria-pressed={mode === value} onClick={() => choose(value)}>
@@ -310,8 +333,8 @@ function ProjectBoard({
           <input
             ref={search}
             type="search"
-            aria-label={showIssues ? "Search issues" : "Search objectives"}
-            placeholder={showIssues ? "Search issues…" : "Search objectives…"}
+            aria-label={showIssues ? uiText("searchIssues") : uiText("searchObjectives")}
+            placeholder={showIssues ? uiText("searchIssues2") : uiText("searchObjectives2")}
             value={showIssues ? issueFilter.search : filter.search}
             onChange={(event) => {
               const value = event.currentTarget.value;
@@ -321,12 +344,12 @@ function ProjectBoard({
           />
         )}
         {mode === "objectives" && (
-          <div role="group" aria-label="Objective layout" className="yoke-board-tabs">
+          <div role="group" aria-label={uiText("objectiveLayout")} className="yoke-board-tabs">
             <button aria-pressed={!graph} onClick={() => setGraph(false)}>
-              List
+              {uiText("list")}
             </button>
             <button aria-pressed={graph} onClick={() => setGraph(true)}>
-              Graph
+              {uiText("graph")}
             </button>
           </div>
         )}
@@ -334,7 +357,7 @@ function ProjectBoard({
           <button
             className="yoke-board-icon"
             aria-label={`${project.taskProject ? "Bind folder for" : "Manage folders for"} ${project.name}`}
-            title={project.taskProject ? "Bind folder" : "Project folders"}
+            title={project.taskProject ? uiText("bindFolder") : uiText("projectFolders")}
             disabled={!server.connected}
             onClick={() => onBindFolder(project)}
           >
@@ -344,8 +367,8 @@ function ProjectBoard({
         {onRenameProject && (
           <button
             className="yoke-board-icon"
-            aria-label={`Rename ${project.name}`}
-            title={`Rename ${project.name}`}
+            aria-label={uiText("renameParameter", { arg1: project.name })}
+            title={uiText("renameParameter", { arg1: project.name })}
             onClick={() => onRenameProject(project)}
           >
             <Icon name="edit" size={14} />
@@ -354,8 +377,8 @@ function ProjectBoard({
         {!onRevealChat && (
           <button
             className="yoke-board-icon"
-            aria-label="Close board"
-            title="Close board"
+            aria-label={uiText("closeBoard")}
+            title={uiText("closeBoard")}
             onClick={closeBoard}
           >
             <Icon name="close" size={14} />
@@ -390,7 +413,7 @@ function ProjectBoard({
                     onFilter={setIssueFilter}
                   />
                 ) : (
-                  <nav className="bp-nav" aria-label="Objective filters">
+                  <nav className="bp-nav" aria-label={uiText("objectiveFilters")}>
                     <div className="bp-areas">
                       {[
                         {
@@ -407,12 +430,12 @@ function ProjectBoard({
                           aria-pressed={activeFilter.area === area}
                           onClick={() => setFilter((f) => ({ ...f, area }))}
                         >
-                          <span className="bp-area-name">{area ?? "All areas"}</span>
+                          <span className="bp-area-name">{area ?? uiText("allAreas")}</span>
                           <span className="bp-count">{count}</span>
                         </button>
                       ))}
                     </div>
-                    <div className="bp-filters" role="group" aria-label="Status">
+                    <div className="bp-filters" role="group" aria-label={uiText("status")}>
                       {statuses.map((status) => (
                         <FilterChip
                           key={status}
@@ -434,7 +457,7 @@ function ProjectBoard({
                       ))}
                       {archivedCount > 0 && (
                         <FilterChip
-                          label="Archive"
+                          label={uiText("archive")}
                           count={archivedCount}
                           pressed={activeFilter.archive}
                           onClick={() => {
@@ -452,10 +475,10 @@ function ProjectBoard({
                             : tree.onRestoreProject)(project.id)
                         }
                       >
-                        {project.archivedAt ? "Restore project" : "Archive project"}
+                        {project.archivedAt ? uiText("restoreProject") : uiText("archiveProject")}
                       </button>
                       <button onClick={() => tree.askDeleteProject(project.id)}>
-                        Delete project
+                        {uiText("deleteProject")}
                       </button>
                     </div>
                   </nav>
@@ -465,12 +488,15 @@ function ProjectBoard({
                     <>
                       {boardIssues.filter(isBrokenModule).map((item) => (
                         <div key={item.id} className="bp-broken">
-                          {item.id}.toml · {item.error}
+                          {item.id}
+                          {uiText("toml") + " "}
+                          {item.error}
                         </div>
                       ))}
                       {duplicates.map(({ id, modules }) => (
                         <div key={id} className="bp-broken">
-                          Duplicate issue {id} · {modules.join(", ")}
+                          {uiText("duplicateIssue") + " "}
+                          {id} · {modules.join(", ")}
                         </div>
                       ))}
                       {shownIssues.length ? (
@@ -482,7 +508,7 @@ function ProjectBoard({
                         />
                       ) : (
                         <div className="bp-empty">
-                          {entries.length ? "No matching issues." : "No issues yet."}
+                          {entries.length ? uiText("noMatchingIssues") : uiText("noIssuesYet")}
                         </div>
                       )}
                     </>
@@ -491,16 +517,18 @@ function ProjectBoard({
                       {!activeFilter.archive &&
                         project.objectives.filter(isBroken).map((item) => (
                           <div key={item.id} className="bp-broken">
-                            {item.id}.toml · {item.error}
+                            {item.id}
+                            {uiText("toml") + " "}
+                            {item.error}
                           </div>
                         ))}
                       {!shown.length ? (
                         <div className="bp-empty">
                           {activeFilter.archive
-                            ? "No matching archived objectives."
+                            ? uiText("noMatchingArchivedObjectives")
                             : objectives.length
-                              ? "No matching objectives."
-                              : "No objectives yet."}
+                              ? uiText("noMatchingObjectives")
+                              : uiText("noObjectivesYet")}
                         </div>
                       ) : graph && !activeFilter.archive ? (
                         <DependencyGraph
@@ -606,7 +634,7 @@ function ObjectiveRow({
       </NoLinks>
       <span className="yoke-objective-state">
         {[
-          current,
+          current && uiText(objectiveStage[current]),
           o.priority !== "normal" && `${o.priority} priority`,
           decisionCount > 0 && `${decisionCount} to decide`,
           issueCount > 0 && `${issueCount} open issues`,
@@ -633,6 +661,7 @@ function DependencyGraph({
   selected?: string;
   onSelect: (id: string) => void;
 }) {
+  useLocale();
   const { columns, independent } = useMemo(() => layout(objectives), [objectives]);
   const rows = independent.length ? [...columns, independent] : columns;
   const nodes = rows.flatMap((col, i) =>
@@ -647,7 +676,7 @@ function DependencyGraph({
     <div
       className="yoke-board-graph"
       role="group"
-      aria-label="Objective dependencies"
+      aria-label={uiText("objectiveDependencies")}
       style={{
         width: rows.length * GRAPH_X - (GRAPH_X - NODE_W) + 16,
         height: Math.max(...rows.map((col) => col.length)) * GRAPH_Y - (GRAPH_Y - NODE_H) + 16,
@@ -689,7 +718,10 @@ function DependencyGraph({
             style={{ left: x, top: y, width: NODE_W, height: NODE_H }}
             title={
               hidden.length
-                ? `${o.title} · Dependencies outside view: ${hidden.join(", ")}`
+                ? uiText("parameterDependenciesOutsideViewParameter", {
+                    arg1: o.title,
+                    arg2: hidden.join(", "),
+                  })
                 : o.title
             }
             onFocus={() => setHover(o.id)}
@@ -708,7 +740,7 @@ function DependencyGraph({
             </NoLinks>
             <span className="yoke-objective-meta">
               {done}/{total} · {STATUS[o.status]}
-              {hidden.length ? ` · +${hidden.length} hidden` : ""}
+              {hidden.length ? uiText("parameterHidden", { arg1: hidden.length }) : ""}
             </span>
           </button>
         );
@@ -742,6 +774,7 @@ function ObjectiveDetail({
   onClose: () => void;
   onAskLead?: (id: string) => void;
 }) {
+  useLocale();
   const { done, total } = progress(o);
   const open = o.decisions.filter((d) => !d.outcome);
   const settled = o.decisions.filter((d) => d.outcome);
@@ -798,8 +831,8 @@ function ObjectiveDetail({
         <span className="bp-id">{o.id}</span>
         <button
           className="yoke-board-icon"
-          aria-label="Close details"
-          title="Close details"
+          aria-label={uiText("closeDetails")}
+          title={uiText("closeDetails")}
           onClick={onClose}
         >
           <Icon name="close" size={14} />
@@ -810,8 +843,8 @@ function ObjectiveDetail({
       </h2>
       <div className="bp-meta">
         {STATUS[o.status]}
-        {o.archived && " · Archived"} · {o.priority} priority · updated{" "}
-        {formatRelative(o.updatedAt)}
+        {o.archived && uiText("archived")} · {o.priority}
+        {" " + uiText("priorityUpdated")} {formatRelative(o.updatedAt)}
       </div>
       {o.reason && (
         <p>
@@ -824,28 +857,33 @@ function ObjectiveDetail({
         </p>
       )}
       {!dropped && o.dependsOn.length > 0 && (
-        <DetailSection title="Depends on">
+        <DetailSection title={uiText("dependsOn")}>
           <div className="bp-refs">{o.dependsOn.map(objectiveLink)}</div>
         </DetailSection>
       )}
       {!!relation.unblocks.length && (
-        <DetailSection title="Needed by">
+        <DetailSection title={uiText("neededBy")}>
           <div className="bp-refs">{relation.unblocks.map(objectiveLink)}</div>
         </DetailSection>
       )}
       {o.context && (
-        <DetailSection title="Where it stands">
+        <DetailSection title={uiText("whereItStands")}>
           <BoardMarkdown text={o.context} />
           {o.contextWritten !== undefined && (
             <p className="bp-updated">
-              written {formatRelative(o.contextWritten)}
-              {o.contextCommit && ` at ${o.contextCommit}`}
+              {uiText("written") + " "}
+              {formatRelative(o.contextWritten)}
+              {o.contextCommit && uiText("atParameter", { arg1: o.contextCommit })}
             </p>
           )}
         </DetailSection>
       )}
       {!dropped && (
-        <DetailSection title={total ? `Tasks · ${done}/${total}` : "Tasks"}>
+        <DetailSection
+          title={
+            total ? uiText("tasksParameterParameter", { arg1: done, arg2: total }) : uiText("tasks")
+          }
+        >
           {o.tasks.length ? (
             <ul className="bp-tasks">
               {o.tasks.map((task) => (
@@ -861,12 +899,12 @@ function ObjectiveDetail({
               ))}
             </ul>
           ) : (
-            <p className="bp-none">No tasks yet.</p>
+            <p className="bp-none">{uiText("noTasksYet")}</p>
           )}
         </DetailSection>
       )}
       {open.length > 0 && (
-        <DetailSection title={`To decide · ${open.length}`}>
+        <DetailSection title={uiText("toDecideParameter", { arg1: open.length })}>
           <ul className="bp-decisions">
             {open.map((d) => (
               <li key={d.id}>
@@ -877,7 +915,7 @@ function ObjectiveDetail({
         </DetailSection>
       )}
       {settled.length > 0 && (
-        <DetailSection title="Settled">
+        <DetailSection title={uiText("settled")}>
           <ul className="bp-decisions">
             {settled.map((d) => (
               <li key={d.id}>
@@ -891,7 +929,7 @@ function ObjectiveDetail({
         </DetailSection>
       )}
       {issues.length > 0 && (
-        <DetailSection title={`Issues · ${openIssues.length} open`}>
+        <DetailSection title={uiText("issuesParameterOpen", { arg1: openIssues.length })}>
           <ul className="bi-linked">
             {openIssues.map(({ issue }) => (
               <li key={issue.id}>
@@ -905,23 +943,26 @@ function ObjectiveDetail({
             ))}
           </ul>
           {issues.length > openIssues.length && (
-            <p className="bp-none">{issues.length - openIssues.length} accepted.</p>
+            <p className="bp-none">
+              {issues.length - openIssues.length}
+              {" " + uiText("accepted")}
+            </p>
           )}
         </DetailSection>
       )}
       {o.sessions.some((id) => sessions.has(id)) && (
-        <DetailSection title="Sessions">
+        <DetailSection title={uiText("sessions")}>
           <div className="bp-refs">{o.sessions.map(session)}</div>
         </DetailSection>
       )}
       {o.notes && (
-        <DetailSection title="Notes">
+        <DetailSection title={uiText("notes")}>
           <BoardMarkdown text={o.notes} />
         </DetailSection>
       )}
       {onAskLead && (
         <button className="yoke-board-ask" onClick={() => onAskLead(o.id)}>
-          Ask Lead
+          {uiText("askLead")}
         </button>
       )}
     </aside>

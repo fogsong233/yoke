@@ -1,9 +1,9 @@
 import { ProjectPlugins } from "../../core/project/plugins";
 import { initializeTask } from "../../core/workspace/tasks";
-import { type TaskModel } from "agent-team-wire/protocol/task";
-import type { WorkspaceView } from "agent-team-wire/protocol/plugin";
-import { sessionEnvironment } from "agent-team-wire/environment";
-import type { RemoteDevice } from "agent-team-wire/protocol/device";
+import { type TaskModel } from "yoke-wire/protocol/task";
+import type { WorkspaceView } from "yoke-wire/protocol/plugin";
+import { sessionEnvironment } from "yoke-wire/environment";
+import type { RemoteDevice } from "yoke-wire/protocol/device";
 import * as fs from "fs";
 import * as path from "path";
 import { execFile } from "child_process";
@@ -37,16 +37,16 @@ import {
   RuntimeSettings,
 } from "./state";
 import { loadConfig, AppConfig, pickFailoverAccount } from "../config/config";
-import { effectiveAccount } from "agent-team-wire/config";
+import { effectiveAccount } from "yoke-wire/config";
 import {
   MODEL_OPTIONS,
   backendForModel,
   effortLevelsForModel,
   type ModelOption,
-} from "agent-team-wire/presets";
-import type { CommandInfo, StreamEvent } from "agent-team-wire/protocol/session";
-import type { GitInfo } from "agent-team-wire/protocol/git";
-import { Host, HostRegistry } from "agent-team-wire/protocol/host";
+} from "yoke-wire/presets";
+import type { CommandInfo, StreamEvent } from "yoke-wire/protocol/session";
+import type { GitInfo } from "yoke-wire/protocol/git";
+import { Host, HostRegistry } from "yoke-wire/protocol/host";
 import { resolveWorkspacePath } from "../repo/dirs";
 import { readFileView } from "../repo/files";
 import { gitStatus, gitWorktrees, repositoryRoot } from "../repo/git";
@@ -56,7 +56,7 @@ import { HistoryService, sidebarHits } from "./history-service";
 import type { HistoryDb } from "./history-db";
 import { summarizeMessages } from "../../core/workspace/summary";
 import { localProjects } from "../project/local";
-import type { TransferEndpoint } from "agent-team-wire/protocol/transfer";
+import type { TransferEndpoint } from "yoke-wire/protocol/transfer";
 import { remoteEndpoint } from "../../core/transfer/copy";
 import type { ProjectManager, ProjectHost, TaskFolderTarget } from "../../core/project/manager";
 import { mergeLocalCommands } from "../../core/workspace/commands";
@@ -545,7 +545,7 @@ export abstract class LocalWorkspaces {
         if (!(
           this.config.server.debug ??
           this.config.node.debug ??
-          process.env.AGENT_TEAM_DEBUG === "1"
+          (process.env.YOKE_DEBUG ?? process.env.AGENT_TEAM_DEBUG) === "1"
         ))
           return;
         const workspace = this.workspaces.get(msg.workspaceId as string);

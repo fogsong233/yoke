@@ -21,7 +21,7 @@ import {
   supportsAdaptiveThinking,
   supportsFastMode,
   type ModelOption,
-} from "agent-team-wire/presets";
+} from "yoke-wire/presets";
 import {
   ModelDiscovery,
   mergeModels,
@@ -35,9 +35,9 @@ import type { SessionResponse } from "../../src/session/acp";
 import type { RpcMessage, Transport } from "../../src/session/codex-rpc";
 import { LocalHost } from "../../src/session/host";
 import { localProjects } from "../../../server/local/project/local";
-import { Channel } from "agent-team-wire/protocol/channel";
-import { modelOption } from "agent-team-wire/protocol/device";
-import { HostRegistry } from "agent-team-wire/protocol/host";
+import { Channel } from "yoke-wire/protocol/channel";
+import { modelOption } from "yoke-wire/protocol/device";
+import { HostRegistry } from "yoke-wire/protocol/host";
 import { RemoteHost } from "../../../server/core/remote";
 import { Workspace } from "../../../server/core/workspace/workspace";
 import { FakeSession } from "../../../server/tests/fakes";

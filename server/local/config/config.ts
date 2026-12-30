@@ -1,10 +1,10 @@
 import { storageSchema, type StorageFields } from "./storage";
-import { configurationFile } from "agent-team-wire/runtime-storage";
+import { configurationFile } from "yoke-wire/runtime-storage";
 import * as fs from "fs";
 import * as path from "path";
 import TOML from "@iarna/toml";
 import { z } from "zod";
-import { shareId } from "agent-team-wire/protocol/shares";
+import { shareId } from "yoke-wire/protocol/shares";
 import {
   liveBrowser,
   nodeProxy,
@@ -16,7 +16,7 @@ import {
   type ProviderConfig,
   type ProxyOptions,
   type ProxySetting,
-} from "agent-team-wire/config";
+} from "yoke-wire/config";
 
 export interface ServerConfig {
   remote_uploads_url?: string;

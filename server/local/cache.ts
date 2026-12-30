@@ -1,10 +1,10 @@
-import { join } from "node:path";
+import { statePath } from "./config/storage";
 import { DatabaseSync } from "node:sqlite";
 import { prepareDatabase, makePrivate } from "./platform/private-files";
 import { sqlCache, type PageCache } from "../core/cache";
 
 export function diskCache(base: string): PageCache {
-  const file = join(base, ".agent-team", "cache", "portable.db");
+  const file = statePath(base, "cache", "portable.db");
   prepareDatabase(file);
   const db = new DatabaseSync(file);
   try {

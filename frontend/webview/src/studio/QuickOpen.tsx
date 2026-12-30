@@ -1,3 +1,4 @@
+import { t as uiText, useLocale } from "../i18n";
 import { useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { fileTarget, type FileRef } from "../chat/fileRef";
 import { fileQuery } from "../core/file-target";
@@ -73,6 +74,7 @@ export function QuickOpen({
   onClose: () => void;
   initialHistory?: boolean;
 }) {
+  useLocale();
   const [query, setQuery] = useState("");
   const [history, showHistory] = useState(initialHistory);
   const [index, setIndex] = useState(0);
@@ -114,7 +116,7 @@ export function QuickOpen({
   const destinations: Entry[] = session.sortedWorkspaces.map((entry) => ({
     id: JSON.stringify(["workspace", entry.id]),
     title: entry.name,
-    group: isTemporary(entry) ? "Chats" : "Workspaces",
+    group: isTemporary(entry) ? uiText("chats") : uiText("workspaces"),
     icon: entry.view?.mode === "standalone" ? "view" : "chat",
     open: openSet.has(entry.id),
     offline:
@@ -122,14 +124,14 @@ export function QuickOpen({
       byHost.get(entry.hostId)?.connected === false ||
       (!byHost.has(entry.hostId) && entry.hostId !== "local"),
     hint: entry.cwd || byHost.get(entry.hostId)?.label || entry.hostId,
-    keywords: entry.archivedAt != null ? "Archived" : undefined,
+    keywords: entry.archivedAt != null ? uiText("archived3") : undefined,
     run: () => onOpenWorkspace(entry.id),
   }));
 
   const startHistory: Entry = {
     id: "search-history",
-    group: "Commands",
-    title: "Search message history",
+    group: uiText("commands"),
+    title: uiText("searchMessageHistory"),
     icon: "search",
     run: () => {
       tree.setSearchQuery(query);
@@ -140,7 +142,7 @@ export function QuickOpen({
   const fileEntries = fileScope
     ? Array.from(files, (path): Entry => ({
         id: JSON.stringify(["file", path]),
-        group: "Files",
+        group: uiText("files2"),
         title: path.split("/").at(-1) || path,
         hint: path,
         icon: "files",
@@ -161,8 +163,8 @@ export function QuickOpen({
       ? [
           {
             id: "file-path",
-            group: "Files",
-            title: "Open file by path",
+            group: uiText("files2"),
+            title: uiText("openFileByPath"),
             hint: query.trim(),
             keywords: query,
             icon: "files",
@@ -173,7 +175,7 @@ export function QuickOpen({
   const entries = history
     ? (tree.searchHits ?? []).map((hit): Entry => ({
         id: JSON.stringify([hit.workspaceId, hit.messageId]),
-        group: "Messages",
+        group: uiText("messages"),
         title: hit.snippet,
         hint: hit.workspaceName,
         icon: "chat",
@@ -181,7 +183,7 @@ export function QuickOpen({
       }))
     : filtered(
         [
-          ...commands.map((command): Entry => ({ ...command, group: "Commands" })),
+          ...commands.map((command): Entry => ({ ...command, group: uiText("commands") })),
           startHistory,
           ...destinations,
           ...fileEntries,
@@ -211,7 +213,7 @@ export function QuickOpen({
 
   return (
     <Dialog
-      label={history ? "Search message history" : "Quick open"}
+      label={history ? uiText("searchMessageHistory") : uiText("quickOpen")}
       className="quick-open"
       initialFocus={input}
       onClose={onClose}
@@ -220,7 +222,7 @@ export function QuickOpen({
         {history ? (
           <button
             className="icon-button"
-            aria-label="Back to Quick open"
+            aria-label={uiText("backToQuickOpen")}
             type="button"
             onClick={() => {
               showHistory(false);
@@ -240,12 +242,14 @@ export function QuickOpen({
             setIndex(0);
           }}
           placeholder={
-            history ? "Search message history…" : "Jump to a workspace, chat, file or command…"
+            history ? uiText("searchMessageHistory2") : uiText("jumpToAWorkspaceChatFileOr")
           }
           autoComplete="off"
           spellCheck={false}
           role="combobox"
-          aria-label={history ? "Search messages" : "Search workspaces, chats, files and commands"}
+          aria-label={
+            history ? uiText("searchMessages") : uiText("searchWorkspacesChatsFilesAndCommands")
+          }
           aria-expanded="true"
           aria-controls={list}
           aria-autocomplete="list"
@@ -254,7 +258,7 @@ export function QuickOpen({
         />
         <kbd>Esc</kbd>
       </div>
-      <div className="quick-open-list" id={list} role="listbox" aria-label="Results">
+      <div className="quick-open-list" id={list} role="listbox" aria-label={uiText("results")}>
         {entries.map((entry, i) => (
           <div key={entry.id} role="presentation">
             {entries[i - 1]?.group !== entry.group && (
@@ -272,8 +276,8 @@ export function QuickOpen({
               aria-selected={active === i}
               aria-label={[
                 entry.title,
-                entry.open && "Open",
-                entry.offline && "Offline",
+                entry.open && uiText("open"),
+                entry.offline && uiText("offline4"),
                 entry.hint,
               ]
                 .filter(Boolean)
@@ -285,7 +289,7 @@ export function QuickOpen({
             >
               <Icon name={entry.icon} size={14} />
               <span className="clip">{entry.title}</span>
-              {entry.open && <span className="live-dot" title="Open" />}
+              {entry.open && <span className="live-dot" title={uiText("open")} />}
               {entry.hint && (
                 <span className="quick-open-hint" title={entry.hint}>
                   {entry.hint}
@@ -296,19 +300,24 @@ export function QuickOpen({
         ))}
         {!entries.length && (
           <p className="panel-note" role="status">
-            {history && tree.searchQuery && !tree.searchHits ? "Searching…" : "No results"}
+            {history && tree.searchQuery && !tree.searchHits
+              ? uiText("searching")
+              : uiText("noResults")}
           </p>
         )}
       </div>
       <footer className="quick-open-footer">
         <span>
-          <kbd>↑↓</kbd> Navigate
+          <kbd>↑↓</kbd>
+          {" " + uiText("navigate")}
         </span>
         <span>
-          <kbd>Enter</kbd> Open
+          <kbd>Enter</kbd>
+          {" " + uiText("open")}
         </span>
         <span>
-          <kbd>Ctrl K</kbd> Toggle
+          <kbd>Ctrl K</kbd>
+          {" " + uiText("toggle")}
         </span>
       </footer>
     </Dialog>

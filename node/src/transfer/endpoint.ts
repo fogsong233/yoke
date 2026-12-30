@@ -1,17 +1,19 @@
-import { PeerFailure, TransferFailure } from "agent-team-wire/protocol/failure";
-import { configurationFile } from "agent-team-wire/runtime-storage";
+import { resolveInbox } from "../platform/state-storage";
+import { legacyState, parseInbox } from "yoke-wire/state-names";
+import { PeerFailure, TransferFailure } from "yoke-wire/protocol/failure";
+import { configurationFile } from "yoke-wire/runtime-storage";
 import { nodeRtc } from "../transport/rtc";
 import { devicePeerPool } from "../transport/device-pool";
 import { validName, privateName, sameFile } from "../scoped-folder";
 import { FilePeer } from "./file-peer";
-import * as K from "agent-team-wire/kernel/bindings";
-import { FileSession } from "agent-team-wire/kernel/machines";
-import { iceProvider } from "agent-team-wire/transport/ice";
-import type { IceProvider } from "agent-team-wire/transport/signal";
-import type { Block } from "agent-team-wire/transport/peer";
-import type { ChannelLease, DeviceLink } from "agent-team-wire/transport/device-pool";
-import { LinkLost } from "agent-team-wire/transport/route";
-import type { PoolCommand } from "agent-team-wire/transport/pool-signal";
+import * as K from "yoke-wire/kernel/bindings";
+import { FileSession } from "yoke-wire/kernel/machines";
+import { iceProvider } from "yoke-wire/transport/ice";
+import type { IceProvider } from "yoke-wire/transport/signal";
+import type { Block } from "yoke-wire/transport/peer";
+import type { ChannelLease, DeviceLink } from "yoke-wire/transport/device-pool";
+import { LinkLost } from "yoke-wire/transport/route";
+import type { PoolCommand } from "yoke-wire/transport/pool-signal";
 import { createHash, randomUUID, type Hash } from "node:crypto";
 import { constants, type BigIntStats } from "node:fs";
 import * as fs from "node:fs/promises";
@@ -22,12 +24,11 @@ import {
   type TransferEndpoint,
   type TransferReply,
   type TransferRequest,
-} from "agent-team-wire/protocol/transfer";
+} from "yoke-wire/protocol/transfer";
 
-const inbox = /^\.agent-team\/inbox\/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/;
 async function directory(root: string, dir: string, create: boolean) {
   if (dir === ".") return { folder: root, created: undefined };
-  const delivery = inbox.test(dir);
+  const delivery = parseInbox(dir);
   let folder = root;
   let created: BigIntStats | undefined;
   const names = dir.split("/");
@@ -59,7 +60,7 @@ type Transfer = {
   flow: FileSession;
   recent: { request: Uint8Array; response: Block }[];
   hash: Hash;
-  target?: { dir: string; name: string; tmp: string; created?: BigIntStats };
+  target?: { dir: string; receiptDir: string; name: string; tmp: string; created?: BigIntStats };
   timer?: NodeJS.Timeout;
   pending?: Promise<unknown>;
   peer?: FilePeer;
@@ -137,10 +138,17 @@ async function start(
 ): Promise<TransferReply> {
   const id = randomUUID();
   const name = q.op === "create" ? q.name : q.path.split("/").pop()!;
-  const dir =
+  const requested =
     q.op === "create" ? q.dir : q.path.includes("/") ? q.path.slice(0, -name.length - 1) : ".";
   if (!validName(name)) throw new TransferFailure("invalid_name");
   if (scope?.aborted) throw Error("Transfer cancelled");
+  const inbox = parseInbox(requested);
+  let dir: string;
+  try {
+    dir = resolveInbox(root, requested, q.op === "create");
+  } catch {
+    throw new TransferFailure("invalid_directory");
+  }
   const { folder, created } = await directory(root, dir, q.op === "create");
   let t: Transfer;
   try {
@@ -187,7 +195,13 @@ async function start(
           ...state,
           file,
           stat: await file.stat({ bigint: true }),
-          target: { dir, name, tmp, created },
+          target: {
+            dir,
+            receiptDir: inbox?.name === legacyState ? requested : dir,
+            name,
+            tmp,
+            created,
+          },
         };
       } catch (e) {
         if (file) {
@@ -360,7 +374,7 @@ function exchange(
 function commit(id: string, t: Transfer, expected?: string): Promise<TransferReply> {
   const { file, flow, target } = t;
   return perform<TransferReply>(id, t, flow.step(K.FILE_COMMIT), async () => {
-    const { dir, name, tmp } = target!;
+    const { dir, receiptDir, name, tmp } = target!;
     const sha256 = t.hash.digest("hex");
     await file.sync();
     const { folder } = await directory(t.root, dir, false);
@@ -374,7 +388,7 @@ function commit(id: string, t: Transfer, expected?: string): Promise<TransferRep
     await fs.link(tmp, path.join(folder, name));
     flow.step(K.FILE_PUBLISHED);
     target!.created = undefined;
-    return { op: "commit", path: path.posix.join(dir, name), size: flow.size, sha256 };
+    return { op: "commit", path: path.posix.join(receiptDir, name), size: flow.size, sha256 };
   });
 }
 
@@ -455,10 +469,7 @@ function localEndpoint(
       throw new PeerFailure("denied", "Transfer access revoked");
     if (!path.isAbsolute(cwd)) throw Error("Expected absolute workspace path");
     const root = await fs.realpath(cwd);
-    if (
-      root.split(path.sep).some((name) => privateName.test(name)) ||
-      (await fs.lstat(cwd)).isSymbolicLink()
-    )
+    if (root.split(path.sep).some(privateName) || (await fs.lstat(cwd)).isSymbolicLink())
       throw new TransferFailure("private_workspace");
     if (q.op === "create" || q.op === "open") {
       if (starting + active.size >= K.FILE_MAX_ACTIVE) throw new TransferFailure("too_many");
@@ -504,7 +515,7 @@ function localEndpoint(
           dest.scope !== scope ||
           (dest.owner !== owner && !principal) ||
           dest.principal !== principal ||
-          !inbox.test(dest.target?.dir ?? "")
+          !parseInbox(dest.target?.dir ?? "")
         )
           throw Error("Invalid local delivery");
         target = bindPeer(q.target, dest, K.FILE_PEER);
@@ -539,7 +550,7 @@ function localEndpoint(
         if (q.op === "bind") {
           if (
             (browser && q.sender) ||
-            (!browser && (q.sender ? t.target : !inbox.test(t.target?.dir ?? "")))
+            (!browser && (q.sender ? t.target : !parseInbox(t.target?.dir ?? "")))
           )
             throw Error("Invalid peer delivery");
           const peer = bindPeer(q.transfer, t, K.FILE_POOL);

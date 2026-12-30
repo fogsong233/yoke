@@ -7,7 +7,7 @@ import {
   effortLevelsForModel,
   type Backend,
   type ModelOption,
-} from "agent-team-wire/presets";
+} from "yoke-wire/presets";
 import { agyBinary } from "./platform/executables";
 import { spawnAgy, type SessionResponse } from "./session/acp";
 import { AcpConnection, type Transport } from "avionics/compat";
@@ -290,7 +290,7 @@ export async function probeAgyModels(opts: ProbeAgyOptions = {}): Promise<ModelO
   let cwd = opts.cwd;
   if (!cwd) {
     try {
-      tempDir = fs.mkdtempSync(path.join(opts.tempRoot ?? os.tmpdir(), "agent-team-agy-models-"));
+      tempDir = fs.mkdtempSync(path.join(opts.tempRoot ?? os.tmpdir(), "yoke-agy-models-"));
       cwd = tempDir;
     } catch {
       return null;
@@ -339,7 +339,7 @@ export async function probeAgyModels(opts: ProbeAgyOptions = {}): Promise<ModelO
 
   const client = new AcpConnection(transport, {
     notification: () => {},
-    request: () => Promise.reject(new Error("agent-team model probe handles no requests")),
+    request: () => Promise.reject(new Error("Yoke model probe handles no requests")),
     close: () => {
       cleanupDir();
     },
@@ -349,7 +349,7 @@ export async function probeAgyModels(opts: ProbeAgyOptions = {}): Promise<ModelO
   const timeoutMs = opts.timeoutMs ?? AGY_PROBE_TIMEOUT_MS;
   try {
     const run = (async () => {
-      await client.handshake({ name: "agent-team", version: "0" });
+      await client.handshake({ name: "yoke", version: "0" });
       const res = await client.request<SessionResponse>("session/new", {
         cwd,
         mcpServers: [],

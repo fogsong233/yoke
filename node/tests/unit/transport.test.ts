@@ -1,12 +1,12 @@
 import { randomUUID, randomBytes } from "node:crypto";
 import { it, expect, vi } from "vitest";
 import { nodeRtc } from "../../src/transport/rtc";
-import { connectClient } from "agent-team-wire/transport/client";
-import { negotiate, RelayDenied, connectPeers } from "agent-team-wire/transport/center";
-import { PeerSession } from "agent-team-wire/transport/session";
-import { iceProvider } from "agent-team-wire/transport/ice";
-import { negotiation, type SignalCommand } from "agent-team-wire/transport/signal";
-import { LinkLost } from "agent-team-wire/transport/route";
+import { connectClient } from "yoke-wire/transport/client";
+import { negotiate, RelayDenied, connectPeers } from "yoke-wire/transport/center";
+import { PeerSession } from "yoke-wire/transport/session";
+import { iceProvider } from "yoke-wire/transport/ice";
+import { negotiation, type SignalCommand } from "yoke-wire/transport/signal";
+import { LinkLost } from "yoke-wire/transport/route";
 
 const direct = iceProvider({ AGENT_TEAM_STUN: "" });
 

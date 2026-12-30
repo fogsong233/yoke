@@ -1,10 +1,19 @@
-import { readFileSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { resolve, join, isAbsolute, dirname } from "node:path";
 import { parseArgs } from "node:util";
 import TOML from "@iarna/toml";
 import { z } from "zod";
-import { storagePlan } from "agent-team-wire/kernel/storage";
+import { storagePlan } from "yoke-wire/kernel/storage";
+import { storageAdapter } from "yoke-wire/local-storage";
+
+export const { storageLayout, statePath, resolveInbox } = storageAdapter(lstatSync, join);
+
+export const upgradeStagingName = ".yoke-upgrade";
+export const managerLockName = ".yoke-manager.lock";
+export function upgradePending(base: string) {
+  return !!lstatSync(join(base, upgradeStagingName), { throwIfNoEntry: false });
+}
 
 export const directory = z
   .string()

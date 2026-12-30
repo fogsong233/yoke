@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { PanelTool, PanelToolset } from "agent-team-wire/protocol/panel-tools";
+import type { PanelTool, PanelToolset } from "yoke-wire/protocol/panel-tools";
 import { ENTRY_KINDS, type EntryKind } from "../workspace/history-entries";
 import type { Project } from "./project";
 import {

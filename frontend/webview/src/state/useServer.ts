@@ -1,3 +1,4 @@
+import { t as uiText } from "../i18n/runtime";
 import {
   pluginFetchReply,
   pluginState,
@@ -8,17 +9,17 @@ import {
   type WebAppResponse,
   type Widget,
   type WorkspaceView,
-} from "agent-team-wire/protocol/plugin";
+} from "yoke-wire/protocol/plugin";
 import type { z } from "zod";
-import type { SearchGrant, SearchRun } from "agent-team-wire/protocol/task-search";
-import type { PdfResult } from "agent-team-wire/protocol/task-pdf";
+import type { SearchGrant, SearchRun } from "yoke-wire/protocol/task-search";
+import type { PdfResult } from "yoke-wire/protocol/task-pdf";
 import { Outbox, isExpired } from "./outbox";
 import { mergeWorkspace, reconcile, reconcileRows, updateRow } from "./reconcile";
 import { Delivery, type MessageDelivery } from "./delivery";
 export type { MessageDelivery } from "./delivery";
 import { createSurfaceCenter } from "../surface/center";
 import { useState, useEffect, useRef, useCallback } from "react";
-import type { PermissionRequest, PermissionsState } from "agent-team-wire/protocol/permissions";
+import type { PermissionRequest, PermissionsState } from "yoke-wire/protocol/permissions";
 import {
   MOCK_WORKSPACES,
   MOCK_PROJECTS,
@@ -347,7 +348,7 @@ export interface BackgroundTask {
 }
 
 export interface HostInfo {
-  shares?: import("agent-team-wire/protocol/shares").ShareInfo[];
+  shares?: import("yoke-wire/protocol/shares").ShareInfo[];
   metrics?: DeviceMetrics;
   commands?: CommandInfo[];
   accounts?: string[];
@@ -648,7 +649,7 @@ export function useServer() {
           if (msg.requestId !== nextSearch.current) break;
           if (msg.state === "failed")
             setLastError(
-              typeof msg.error === "string" ? msg.error : "Search permission unavailable",
+              typeof msg.error === "string" ? msg.error : uiText("searchPermissionUnavailable"),
             );
           setTaskSearch((prev) => {
             if (
@@ -1560,7 +1561,7 @@ export function useServer() {
     permissionsError,
     sendPermission: (request: PermissionRequest) => {
       if (ready.current?.socket !== wsRef.current || !send(request)) {
-        setPermissionsError("Reconnect to manage permissions.");
+        setPermissionsError(uiText("reconnectToManagePermissions"));
         return false;
       }
       setPermissionsError(undefined);
@@ -1708,7 +1709,7 @@ export function useServer() {
               runs: keep.map((run) => ({ ...run, retained: true })),
             };
           });
-        else setLastError("Reconnect to allow a search.");
+        else setLastError(uiText("reconnectToAllowASearch"));
       },
       [send],
     ),
@@ -1839,7 +1840,7 @@ export function useServer() {
           socket === wsRef.current &&
           connection === ready.current;
         const offline = () => {
-          setLastError("Not connected: the message was not sent");
+          setLastError(uiText("notConnectedTheMessageWasNotSent"));
           return false;
         };
         if (probeRef.current) await new Promise<void>((r) => probeWaitersRef.current.push(r));
@@ -1857,7 +1858,7 @@ export function useServer() {
           connection.sendAck || workspacesRef.current.find((w) => w.id === wsId)?.portable;
         const ticket = sendAck
           ? await outbox.reserve(outgoing, upload?.files ?? []).catch(() => {
-              setLastError("Could not prepare this message. Check the files and try again.");
+              setLastError(uiText("couldNotPrepareThisMessageCheckThe"));
               return null;
             })
           : null;
@@ -1867,7 +1868,7 @@ export function useServer() {
         if (uploaded === null) return false;
         if (!available()) return offline();
         if (ticket && isExpired(ticket)) {
-          setLastError("The retry period expired. Check history before sending again.");
+          setLastError(uiText("theRetryPeriodExpiredCheckHistoryBefore"));
           return false;
         }
         const accepted = await delivery.send(

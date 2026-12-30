@@ -187,7 +187,7 @@ export class NativeMcpSocket {
           protocolVersion:
             typeof params.protocolVersion === "string" ? params.protocolVersion : "2025-06-18",
           capabilities: { tools: {} },
-          serverInfo: { name: "agent-team", version: "1" },
+          serverInfo: { name: "yoke", version: "1" },
         };
       // agy asks first and goes on to initialize when the answer is empty.
       case "server/discover":

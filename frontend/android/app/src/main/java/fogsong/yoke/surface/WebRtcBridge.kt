@@ -569,7 +569,7 @@ internal class WebRtcPeerFactory(
             .setVideoDecoderFactory(decoderFactory)
             .createPeerConnectionFactory()
 
-        val helper = SurfaceTextureHelper.create("arteam-webrtc-capture", egl.eglBaseContext)
+        val helper = SurfaceTextureHelper.create("yoke-webrtc-capture", egl.eglBaseContext)
         val src = pcFactory.createVideoSource(/* isScreencast = */ true)
         helper.startListening { frame ->
             val currentSource = synchronized(lock) { videoSource } ?: return@startListening
@@ -644,7 +644,7 @@ internal class WebRtcPeerFactory(
 
         try {
             if (sharedVideoSource != null) {
-                videoTrack = pcFactory.createVideoTrack("arteam-video", sharedVideoSource)
+                videoTrack = pcFactory.createVideoTrack("yoke-video", sharedVideoSource)
                 check(videoTrack.setEnabled(false))
                 val transceiver = pc.addTransceiver(
                     videoTrack,
@@ -657,7 +657,7 @@ internal class WebRtcPeerFactory(
             }
             if (useAudio) {
                 audioSource = pcFactory.createAudioSource(MediaConstraints())
-                audioTrack = pcFactory.createAudioTrack("arteam-audio", audioSource)
+                audioTrack = pcFactory.createAudioTrack("yoke-audio", audioSource)
                 check(audioTrack.setEnabled(false))
                 pc.addTransceiver(
                     audioTrack,

@@ -1,6 +1,6 @@
-import { kernel } from "agent-team-wire/kernel/runtime";
+import { kernel } from "yoke-wire/kernel/runtime";
 import { DRIVE, folderPath } from "./file-path";
-import type { FileTarget } from "agent-team-wire/protocol/shares";
+import type { FileTarget } from "yoke-wire/protocol/shares";
 
 export function fileQuery(target: FileTarget) {
   return typeof target === "string"
@@ -73,7 +73,8 @@ export interface HostLike {
 }
 
 export type CrossDeviceFileOwner =
-  { kind: "workspace"; workspaceId: string } | { kind: "unavailable"; reason: string };
+  | { kind: "workspace"; workspaceId: string }
+  | { kind: "unavailable"; reason: "offline" | "directory_required" };
 
 function rankCompare(a: number[], b: number[]): number {
   for (let i = 0; i < a.length; i++) {
@@ -173,7 +174,7 @@ export function resolveCrossDeviceFileOwner({
     const bestSameStyle = pickBest(sameStyle, (w) => [rank(w)]) ?? local;
     if (bestSameStyle) return { kind: "workspace", workspaceId: bestSameStyle.id };
 
-    return { kind: "unavailable", reason: "No online directory workspace can open this path." };
+    return { kind: "unavailable", reason: "offline" };
   }
 
   if (source && !source.task && source.cwd) {
@@ -194,7 +195,7 @@ export function resolveCrossDeviceFileOwner({
     if (bestSibling) return { kind: "workspace", workspaceId: bestSibling.id };
   }
 
-  return { kind: "unavailable", reason: "The file browser needs a directory workspace." };
+  return { kind: "unavailable", reason: "directory_required" };
 }
 
 // A folder to start browsing from: the workspace's, or for a project each

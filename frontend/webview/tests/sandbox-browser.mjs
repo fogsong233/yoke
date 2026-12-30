@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
-import { webAppFrameHeaders, webAppFramePath } from "agent-team-wire/protocol/web-app-frame";
+import { webAppFrameHeaders, webAppFramePath } from "yoke-wire/protocol/web-app-frame";
 
 const [shell, html, runtime] = await Promise.all(
   [

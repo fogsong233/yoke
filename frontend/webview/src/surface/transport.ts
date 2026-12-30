@@ -1,12 +1,9 @@
-import { MediaRecovery } from "agent-team-wire/kernel/machines";
-import type {
-  SurfaceInputReceipt,
-  SurfaceWatchFailureCode,
-} from "agent-team-wire/protocol/surface";
-import * as K from "agent-team-wire/kernel/bindings";
-import { peerId } from "agent-team-wire/transport/pooled-client";
-import { PeerFailure, type Route } from "agent-team-wire/transport/route";
-import type { PeerPool, PooledPath } from "agent-team-wire/transport/pool";
+import { MediaRecovery } from "yoke-wire/kernel/machines";
+import type { SurfaceInputReceipt, SurfaceWatchFailureCode } from "yoke-wire/protocol/surface";
+import * as K from "yoke-wire/kernel/bindings";
+import { peerId } from "yoke-wire/transport/pooled-client";
+import { PeerFailure, type Route } from "yoke-wire/transport/route";
+import type { PeerPool, PooledPath } from "yoke-wire/transport/pool";
 import { monitorVideo, type ObserveVideo } from "../transport/desktop-video";
 import {
   RetiredSurfaceLeases,

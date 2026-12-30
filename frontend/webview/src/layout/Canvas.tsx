@@ -1,3 +1,4 @@
+import { t as uiText, useLocale } from "../i18n";
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Icon } from "../ui/icons";
 import type { Tab } from "./content";
@@ -27,6 +28,7 @@ export function Canvas(props: CanvasProps) {
 }
 
 function Surface(props: CanvasProps) {
+  useLocale();
   const { canvas, render, onActivate, onReveal, onOpen, empty } = props;
   const { layout, drag } = canvas;
   const root = useRef<HTMLDivElement>(null);
@@ -117,7 +119,7 @@ function Surface(props: CanvasProps) {
             key={pane.id}
             className="canvas-group"
             data-focused={pane.id === layout.focus}
-            aria-label={`Group ${canvas.panes.indexOf(pane) + 1}`}
+            aria-label={uiText("groupParameter", { arg1: canvas.panes.indexOf(pane) + 1 })}
             style={box}
           >
             <TabBar
@@ -135,7 +137,7 @@ function Surface(props: CanvasProps) {
               key={tab?.id}
               data-kind={tab?.kind}
               role="tabpanel"
-              aria-label={tab ? props.label(tab) : "Empty group"}
+              aria-label={tab ? props.label(tab) : uiText("emptyGroup")}
               onPointerDownCapture={focus}
               onFocusCapture={focus}
             >
@@ -148,14 +150,14 @@ function Surface(props: CanvasProps) {
                       <Icon name="split" size={26} />
                       {onOpen && (
                         <button type="button" onClick={onOpen}>
-                          Open file or conversation
+                          {uiText("openFileOrConversation")}
                         </button>
                       )}
                     </>
                   )}
                   {layout.root.kind === "split" && (
                     <button type="button" onClick={() => commit(merge(layout, pane))}>
-                      Merge group
+                      {uiText("mergeGroup")}
                     </button>
                   )}
                 </div>
@@ -168,7 +170,7 @@ function Surface(props: CanvasProps) {
         <Divider
           key={split.id}
           className="canvas-divider"
-          label="Resize groups"
+          label={uiText("resizeGroups")}
           vertical={split.axis === "x"}
           style={box}
           value={value}

@@ -1,3 +1,4 @@
+import { t as uiText, useLocale } from "../i18n";
 import {
   useId,
   useLayoutEffect,
@@ -242,13 +243,14 @@ export function Toasts({
 }: {
   items: readonly { text: string; error?: boolean; dismiss: () => void }[];
 }) {
+  useLocale();
   if (!items.length) return null;
   return (
     <div className="ui-toasts">
       {items.map((item) => (
         <div className="ui-toast" key={item.text} role={item.error ? "alert" : "status"}>
           <span>{item.text}</span>
-          <button type="button" aria-label="Dismiss notification" onClick={item.dismiss}>
+          <button type="button" aria-label={uiText("dismissNotification")} onClick={item.dismiss}>
             ×
           </button>
         </div>

@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { VIDEO_STALL_MS } from "agent-team-wire/kernel/bindings";
-import { readVideoSignal, videoBlock } from "agent-team-wire/transport/desktop-video";
-import type { Block } from "agent-team-wire/transport/peer";
+import { VIDEO_STALL_MS } from "yoke-wire/kernel/bindings";
+import { readVideoSignal, videoBlock } from "yoke-wire/transport/desktop-video";
+import type { Block } from "yoke-wire/transport/peer";
 import { desktopReceiver, monitorVideo, observeVideo } from "../src/transport/desktop-video";
 
 afterEach(() => {

@@ -1,10 +1,10 @@
-import { AGENT_PRESETS, MODEL_OPTIONS, effortLevelsForModel } from "agent-team-wire/presets";
+import { AGENT_PRESETS, MODEL_OPTIONS, effortLevelsForModel } from "yoke-wire/presets";
 import type { ProjectManager } from "./project/manager";
 import type { Workspace, WorkspaceInfo } from "./workspace/workspace";
 import { FolderScanner } from "./workspace/folder-scanner";
 import type { RemoteHost } from "./remote";
 import type { Libraries } from "./libraries";
-import type { HostInfo } from "agent-team-wire/protocol/host";
+import type { HostInfo } from "yoke-wire/protocol/host";
 interface Center {
   workspaces: ReadonlyMap<string, Workspace>;
   projects: Pick<ProjectManager, "list" | "issueSets" | "takeStartSlot">;

@@ -103,6 +103,14 @@ ${fields.map((f, i) => `  get ${f}() { return this.field(${i}); }`).join("\n")}
   );
   emit("embedded.ts", note + 'export default "' + bytes.toString("base64") + '";\n');
   emit(
+    "storage-names.ts",
+    note +
+      codes
+        .filter(([, key]) => ["STATE_CURRENT", "STATE_LEGACY", "STATE_INBOX"].includes(key))
+        .map(([, key, value]) => "export const " + key + " = " + value + ";\n")
+        .join(""),
+  );
+  emit(
     "../../../frontend/android/app/src/main/java/fogsong/yoke/kernel/DeviceKernel.kt",
     note +
       'package fogsong.yoke.kernel\n\ninternal object DeviceKernel {\n    init { System.loadLibrary("yoke_kernel") }\n\n' +

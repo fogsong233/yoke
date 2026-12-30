@@ -1,3 +1,4 @@
+import { storageLayout } from "../config/storage";
 import type { WorkspaceCallbacks } from "../../core/workspace/workspace";
 import { createHash, randomUUID } from "node:crypto";
 import * as fs from "node:fs";
@@ -7,9 +8,9 @@ import { loadConfig } from "../config/config";
 import { makePrivate, writePrivateFile } from "../platform/private-files";
 import { directory, read, projectNote } from "../project/local-files";
 import { Library, libraryWrites, type LibraryFiles } from "./library";
-import { format } from "agent-team-wire/protocol/image";
-import type { Host } from "agent-team-wire/protocol/host";
-import { portablePluginRequest } from "agent-team-wire/protocol/plugin";
+import { format } from "yoke-wire/protocol/image";
+import type { Host } from "yoke-wire/protocol/host";
+import { portablePluginRequest } from "yoke-wire/protocol/plugin";
 
 const reads = new Set([
   "load_messages",
@@ -69,7 +70,7 @@ const request = z.object({
 type Request = z.infer<typeof request>;
 
 function identity(base: string) {
-  const file = path.join(directory(base, [".agent-team", "cache"], true), "library-id");
+  const file = path.join(directory(base, [storageLayout(base).name, "cache"], true), "library-id");
   if (!fs.lstatSync(file, { throwIfNoEntry: false })) writePrivateFile(file, randomUUID());
   makePrivate(file);
   return z.uuid().parse(fs.readFileSync(file, "utf8"));

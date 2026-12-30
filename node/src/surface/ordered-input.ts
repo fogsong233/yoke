@@ -1,4 +1,4 @@
-import { InputOrder } from "agent-team-wire/kernel/machines";
+import { InputOrder } from "yoke-wire/kernel/machines";
 import {
   INPUT_ARRIVE,
   INPUT_REJECT,
@@ -9,7 +9,7 @@ import {
   INPUT_CHECK,
   INPUT_OVERFLOW,
   INPUT_STALE,
-} from "agent-team-wire/kernel/bindings";
+} from "yoke-wire/kernel/bindings";
 
 export class InputFailure extends Error {
   constructor(

@@ -1,10 +1,10 @@
-import { TransferFailure } from "agent-team-wire/protocol/failure";
-import * as K from "agent-team-wire/kernel/bindings";
-import { FileDelivery, type FileSession } from "agent-team-wire/kernel/machines";
-import type { Block } from "agent-team-wire/transport/peer";
-import { LinkLost } from "agent-team-wire/transport/route";
-import { PeerSession } from "agent-team-wire/transport/session";
-import type { RtcCommand, RtcResponse } from "agent-team-wire/protocol/transfer";
+import { TransferFailure } from "yoke-wire/protocol/failure";
+import * as K from "yoke-wire/kernel/bindings";
+import { FileDelivery, type FileSession } from "yoke-wire/kernel/machines";
+import type { Block } from "yoke-wire/transport/peer";
+import { LinkLost } from "yoke-wire/transport/route";
+import { PeerSession } from "yoke-wire/transport/session";
+import type { RtcCommand, RtcResponse } from "yoke-wire/protocol/transfer";
 import { nodeRtc } from "../transport/rtc";
 
 type Exchange = (request: Block) => Promise<Block>;

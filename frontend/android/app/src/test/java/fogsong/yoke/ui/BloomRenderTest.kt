@@ -1095,7 +1095,7 @@ class BloomRenderTest {
 
     @Test fun inlineCodeAndComposer() = draw("composer") {
         Column(Modifier.fillMaxSize().background(LocalBloomColors.current.pane)) {
-            MarkdownView("**Release** · `android-v0.8.0` and `main`\n\n1. `Project Plugin` and `<repo>/.agent-team/plugin.toml`",
+            MarkdownView("**Release** · `android-v0.8.0` and `main`\n\n1. `Project Plugin` and `<repo>/.yoke/plugin.toml`",
                 Modifier.padding(17.dp))
             ChatComposer(ws, state, "", emptyList(), null, sending = false, expanded = true,
                 onDraftChange = {}, onClearQuote = {}, onPickImages = {}, onRemoveAttachment = {},

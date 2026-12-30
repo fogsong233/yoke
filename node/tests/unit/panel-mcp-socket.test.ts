@@ -6,7 +6,7 @@ import * as readline from "node:readline";
 import { z } from "zod";
 import { PanelMcpSocket, currentMcpCallMeta, forGemini } from "../../src/session/panel-mcp";
 import { leadToolset, workerToolset, type PanelApi } from "../../../server/core/project/tools";
-import { type PanelToolset } from "agent-team-wire/protocol/panel-tools";
+import { type PanelToolset } from "yoke-wire/protocol/panel-tools";
 
 const toolset: PanelToolset = {
   instructions: "x",

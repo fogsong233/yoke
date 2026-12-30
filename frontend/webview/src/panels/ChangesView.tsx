@@ -1,3 +1,4 @@
+import { t as uiText, useLocale } from "../i18n";
 import { useReadingScroll } from "./reading";
 import {
   useCallback,
@@ -156,10 +157,11 @@ export function useChangeTree(files: ChangedFile[], folded: ReadonlySet<string>)
 
 // Lines added and removed, "binary" when git cannot count them.
 export function ChangeCount({ added, removed }: { added: number | null; removed: number | null }) {
+  useLocale();
   return (
     <span className="change-count">
       {added === null ? (
-        "binary"
+        uiText("binary")
       ) : (
         <>
           {added > 0 && <span className="diff-plus">+{added}</span>}{" "}
@@ -182,6 +184,7 @@ export function ChangesList({
   closed: ReadonlySet<string>;
   toggle: (folder: string) => void;
 }) {
+  useLocale();
   const n = changes.files.length;
   const { tree, visible } = useChangeTree(changes.files, closed);
   const rows: ReactNode[] = [];
@@ -233,17 +236,18 @@ export function ChangesList({
       <div className="changes-head">
         {changes.base ? (
           <>
-            against <span className="changes-base">{changes.base}</span>
+            {uiText("against") + " "}
+            <span className="changes-base">{changes.base}</span>
           </>
         ) : (
-          "not committed"
+          uiText("notCommitted")
         )}
         {" · "}
-        {n} {n === 1 ? "file" : "files"}
+        {n} {n === 1 ? uiText("file") : uiText("files")}
       </div>
       {rows}
-      {n === 0 && <div className="file-note">No changes</div>}
-      {changes.truncated && <div className="file-note">Only the first files are listed.</div>}
+      {n === 0 && <div className="file-note">{uiText("noChanges")}</div>}
+      {changes.truncated && <div className="file-note">{uiText("onlyTheFirstFilesAreListed")}</div>}
     </div>
   );
 }
@@ -312,6 +316,7 @@ export function DiffView({
   onPick?: (lines: PickedLines | null) => void;
   split?: boolean;
 }) {
+  useLocale();
   const rows = useMemo(() => parseDiff(diff.diff), [diff.diff]);
   const scroller = useRef<HTMLDivElement>(null);
   useReadingScroll(scroller, split ? "split" : "unified");
@@ -347,8 +352,8 @@ export function DiffView({
   );
   // The number columns as wide as the largest number.
   const digits = String(rows.reduce((m, r) => Math.max(m, r.old ?? 0, r.new ?? 0), 0)).length;
-  if (diff.binary) return <div className="file-note">Binary file changed</div>;
-  if (rows.length === 0) return <div className="file-note">No changes in its text</div>;
+  if (diff.binary) return <div className="file-note">{uiText("binaryFileChanged")}</div>;
+  if (rows.length === 0) return <div className="file-note">{uiText("noChangesInItsText")}</div>;
   if (split) {
     function cell(index: number | undefined, position: "old" | "new") {
       const row = index === undefined ? undefined : rows[index];
@@ -362,7 +367,12 @@ export function DiffView({
       );
     }
     return (
-      <div ref={scroller} className="diff-view split-diff" role="region" aria-label="Split diff">
+      <div
+        ref={scroller}
+        className="diff-view split-diff"
+        role="region"
+        aria-label={uiText("splitDiff")}
+      >
         <div
           className="split-diff-grid hljs"
           style={{ "--diff-digits": `${digits}ch` } as CSSProperties}
@@ -382,9 +392,7 @@ export function DiffView({
             </div>
           ))}
         </div>
-        {diff.truncated && (
-          <div className="file-note">Only the first part of the diff is shown.</div>
-        )}
+        {diff.truncated && <div className="file-note">{uiText("onlyTheFirstPartOfTheDiff")}</div>}
       </div>
     );
   }
@@ -415,7 +423,7 @@ export function DiffView({
           ),
         )}
       </div>
-      {diff.truncated && <div className="file-note">Only the first part of the diff is shown.</div>}
+      {diff.truncated && <div className="file-note">{uiText("onlyTheFirstPartOfTheDiff")}</div>}
     </div>
   );
 }

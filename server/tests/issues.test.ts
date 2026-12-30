@@ -134,7 +134,7 @@ describe("issue tools", () => {
     });
     const file = path.join(
       base,
-      ".agent-team",
+      ".yoke",
       "projects",
       manager.list()[0].id,
       "issues",
@@ -182,14 +182,7 @@ describe("issue tools", () => {
     );
     // Text over the limit already there is taken back as it is.
     const long = "y".repeat(1500);
-    const file = path.join(
-      base,
-      ".agent-team",
-      "projects",
-      manager.list()[0].id,
-      "issues",
-      "paths.toml",
-    );
+    const file = path.join(base, ".yoke", "projects", manager.list()[0].id, "issues", "paths.toml");
     fs.writeFileSync(file, fs.readFileSync(file, "utf-8").replace("Bad path", long));
     await call(lead, "write_issues", { issues: [{ id: "x#1", tags: ["t"], text: long }] });
     await call(lead, "write_issues", { issues: [{ id: "x#1", text: "Bad path" }] });
@@ -285,7 +278,7 @@ describe("issue tools", () => {
 
   it("refuse to write around an unreadable file or an issue in two modules", async () => {
     const { call, lead, base, manager } = await withModule();
-    const dir = path.join(base, ".agent-team", "projects", manager.list()[0].id, "issues");
+    const dir = path.join(base, ".yoke", "projects", manager.list()[0].id, "issues");
     await call(lead, "write_issues", { issues: [{ id: "d#1", module: "paths", text: "t" }] });
     fs.writeFileSync(
       path.join(dir, "other.toml"),
@@ -313,7 +306,7 @@ describe("issue tools", () => {
     expect(Object.keys(manager.issueSets())).toEqual([pid]);
 
     frames.splice(0);
-    const file = path.join(base, ".agent-team", "projects", pid, "issues", "paths.toml");
+    const file = path.join(base, ".yoke", "projects", pid, "issues", "paths.toml");
     fs.writeFileSync(
       file,
       fs.readFileSync(file, "utf-8").replace('text = "t"', 'text = "by hand"'),
@@ -330,7 +323,7 @@ describe("issue edge cases from review", () => {
     const { project, lead } = env.create("clice");
     await env.call(lead, "write_issue_group", { module: "a", title: "A" });
     await env.call(lead, "write_issue_group", { module: "b", title: "B" });
-    const dir = path.join(env.base, ".agent-team", "projects", project.id, "issues");
+    const dir = path.join(env.base, ".yoke", "projects", project.id, "issues");
     return { ...env, lead, dir, pid: project.id };
   }
   const today = () => {
@@ -512,14 +505,14 @@ describe("issue edge cases from review", () => {
   it("never fail a client's connect over an issues path that is a file", () => {
     const env = setup();
     const { project } = env.create("x");
-    fs.writeFileSync(path.join(env.base, ".agent-team", "projects", project.id, "issues"), "");
+    fs.writeFileSync(path.join(env.base, ".yoke", "projects", project.id, "issues"), "");
     expect(() => env.manager.issueSets()).not.toThrow();
   });
 
   it("watch a new project's issues from the start", async () => {
     const env = setup();
     const { project } = env.create("x");
-    const dir = path.join(env.base, ".agent-team", "projects", project.id, "issues");
+    const dir = path.join(env.base, ".yoke", "projects", project.id, "issues");
     for (let i = 0; i < 60; i++) await tick();
     fs.mkdirSync(dir);
     fs.writeFileSync(path.join(dir, "c.toml"), 'title = "C"\n');

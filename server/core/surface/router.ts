@@ -23,7 +23,7 @@ import {
   type SurfaceTarget,
   type DelegateSurface,
   type SurfaceAgentMessage,
-} from "agent-team-wire/protocol/surface";
+} from "yoke-wire/protocol/surface";
 
 export interface AgentBinding {
   runId: string;

@@ -1,3 +1,4 @@
+import { t as uiText, useLocale } from "../i18n";
 import { useEffect, useRef, useState } from "react";
 import type { StudioProps } from "../studio/types";
 import type { Navigation } from "../core/navigation";
@@ -93,6 +94,7 @@ export function AgentPopover(props: StudioProps) {
 }
 
 function AgentMenu({ controllers, server, models }: StudioProps & { models: ModelOption[] }) {
+  useLocale();
   const { session, composer } = controllers;
   const { closeAgents } = session;
   const menu = useRef<HTMLDivElement>(null);
@@ -147,23 +149,25 @@ function AgentMenu({ controllers, server, models }: StudioProps & { models: Mode
     <div
       className="yoke-agent-popover"
       role="dialog"
-      aria-label="Session agents"
+      aria-label={uiText("sessionAgents")}
       ref={menu}
       tabIndex={-1}
     >
       <div className="yoke-agent-popover-head">
-        <strong>Session Agents</strong>
+        <strong>{uiText("sessionAgents2")}</strong>
         <div>
           {!archived && connected && (
             <button
               type="button"
               className="yoke-head-action"
-              aria-label="Refresh models"
-              title={session.refreshingModels ? "Refreshing models…" : "Refresh models"}
+              aria-label={uiText("refreshModels")}
+              title={
+                session.refreshingModels ? uiText("refreshingModels") : uiText("refreshModels")
+              }
               disabled={session.refreshingModels}
               onClick={session.refreshDeviceModels}
             >
-              {session.refreshingModels ? "Refreshing…" : "Refresh models"}
+              {session.refreshingModels ? uiText("refreshing") : uiText("refreshModels")}
             </button>
           )}
           {!archived && (
@@ -172,13 +176,14 @@ function AgentMenu({ controllers, server, models }: StudioProps & { models: Mode
               className="yoke-agent-add"
               onClick={() => actions.onAddAgent(ws.id)}
             >
-              <Icon name="plus" size={13} /> Add agent
+              <Icon name="plus" size={13} />
+              {" " + uiText("addAgent")}
             </button>
           )}
           <button
             type="button"
             className="yoke-mini-action"
-            aria-label="Close agents"
+            aria-label={uiText("closeAgents")}
             onClick={closeAgents}
           >
             <Icon name="close" size={14} />
@@ -186,14 +191,15 @@ function AgentMenu({ controllers, server, models }: StudioProps & { models: Mode
         </div>
       </div>
       {ws.agents.length > 1 && (
-        <div className="yoke-agent-filters" role="group" aria-label="Filter agents">
+        <div className="yoke-agent-filters" role="group" aria-label={uiText("filterAgents")}>
           <button
             type="button"
             className="yoke-head-action"
             aria-pressed={!focused}
             onClick={() => filter(null)}
           >
-            All · {ws.agents.length}
+            {uiText("all") + " "}
+            {ws.agents.length}
           </button>
           {ws.agents.map((agent) => (
             <button
@@ -209,22 +215,22 @@ function AgentMenu({ controllers, server, models }: StudioProps & { models: Mode
         </div>
       )}
       <div className="yoke-agent-list">
-        {shown.length === 0 && <p>No agents in this session.</p>}
+        {shown.length === 0 && <p>{uiText("noAgentsInThisSession")}</p>}
         {shown.map((agent) => (
           <section className="yoke-agent-settings" key={agent.id} aria-label={agent.name}>
             <div className="yoke-agent-settings-head">
               <AgentGlyph agent={agent} size={20} />
               <strong className="yoke-stream-clip">{agent.name}</strong>
               <span className="yoke-agent-state">
-                {archived ? "archived" : stateLabel(agent, connected)}
+                {archived ? uiText("archived2") : stateLabel(agent, connected)}
               </span>
               {!archived && (
                 <>
                   <button
                     type="button"
                     className="yoke-mini-action"
-                    title={`Message ${agent.name}`}
-                    aria-label={`Message ${agent.name}`}
+                    title={uiText("messageParameter", { arg1: agent.name })}
+                    aria-label={uiText("messageParameter", { arg1: agent.name })}
                     onClick={() => {
                       closeAgents();
                       composer.messageAgent(agent);
@@ -235,8 +241,8 @@ function AgentMenu({ controllers, server, models }: StudioProps & { models: Mode
                   <button
                     type="button"
                     className="yoke-mini-action"
-                    title="Clear context"
-                    aria-label={`Clear ${agent.name}'s context`}
+                    title={uiText("clearContext")}
+                    aria-label={uiText("clearParameterSContext", { arg1: agent.name })}
                     onClick={() => actions.onClearContext(ws.id, agent.id)}
                   >
                     <Icon name="archive" size={14} />
@@ -244,8 +250,8 @@ function AgentMenu({ controllers, server, models }: StudioProps & { models: Mode
                   <button
                     type="button"
                     className="yoke-mini-action"
-                    title="Remove agent"
-                    aria-label={`Remove ${agent.name}`}
+                    title={uiText("removeAgent")}
+                    aria-label={uiText("removeParameter", { arg1: agent.name })}
                     onClick={() => actions.onRemoveAgent(ws.id, agent.id)}
                   >
                     <Icon name="close" size={14} />
@@ -272,7 +278,7 @@ function AgentMenu({ controllers, server, models }: StudioProps & { models: Mode
               className="yoke-head-action"
               onClick={() => actions.onStop(ws.id)}
             >
-              Stop turns
+              {uiText("stopTurns")}
             </button>
           )}
           {tasks > 0 && (
@@ -281,7 +287,7 @@ function AgentMenu({ controllers, server, models }: StudioProps & { models: Mode
               className="yoke-head-action"
               onClick={() => actions.onStopAll(ws.id)}
             >
-              Stop everything
+              {uiText("stopEverything")}
             </button>
           )}
         </footer>
@@ -303,6 +309,7 @@ function AgentModel({
   onModel: (model: string) => void;
   onEffort: (effort: string) => void;
 }) {
+  useLocale();
   const backend = backendOfModel(agent.model, models);
   const choices = models.filter((model) => model.backend === backend);
   const selected = choices.find((model) => model.id === agent.model);
@@ -313,7 +320,7 @@ function AgentModel({
     <div className="yoke-agent-meta">
       {canSwitch ? (
         <select
-          aria-label={`${agent.name}'s model`}
+          aria-label={uiText("parameterSModel", { arg1: agent.name })}
           value={agent.model}
           onChange={(event) => onModel(event.currentTarget.value)}
         >
@@ -332,19 +339,22 @@ function AgentModel({
           levels={agent.effortLevels}
           fallback={effortOf(models, agent.model).fallback}
           value={agent.effort ?? ""}
-          label={`${agent.name}'s reasoning effort`}
+          label={uiText("parameterSReasoningEffort", { arg1: agent.name })}
           onChange={(level) => {
             if (level) onEffort(level);
           }}
         />
       ) : (
-        agent.effort && <span title="Reasoning effort">{agent.effort}</span>
+        agent.effort && <span title={uiText("reasoningEffort")}>{agent.effort}</span>
       )}
-      {agent.fast && <span title="Fast mode">Fast</span>}
+      {agent.fast && <span title={uiText("fastMode")}>{uiText("fast")}</span>}
       {agent.account && <span>@{agent.account}</span>}
       {ctx && ctx.window > 0 && (
         <span
-          title={`Context: ${ctx.tokens.toLocaleString()} / ${ctx.window.toLocaleString()} tokens`}
+          title={uiText("contextParameterParameterTokens", {
+            arg1: ctx.tokens.toLocaleString(),
+            arg2: ctx.window.toLocaleString(),
+          })}
         >
           {formatTokens(ctx.tokens)} / {formatTokens(ctx.window)}
         </span>
@@ -376,6 +386,7 @@ export function AddAgentForm({
     effort?: string,
   ) => void;
 }) {
+  useLocale();
   const [presetIndex, setPresetIndex] = useState(0);
   const [name, setName] = useState("");
   const [model, setModel] = useState(() => defaultModelId(models));
@@ -398,7 +409,7 @@ export function AddAgentForm({
           className="dialog"
           role="dialog"
           aria-modal="true"
-          aria-label="Add agent"
+          aria-label={uiText("addAgent")}
           tabIndex={-1}
           ref={form}
           onSubmit={(event) => {
@@ -414,9 +425,9 @@ export function AddAgentForm({
             close();
           }}
         >
-          <div className="dialog-title">Add agent</div>
+          <div className="dialog-title">{uiText("addAgent")}</div>
           {presets.length > 0 && (
-            <div className="yoke-agent-presets" role="group" aria-label="Agent presets">
+            <div className="yoke-agent-presets" role="group" aria-label={uiText("agentPresets")}>
               {presets.map((item, index) => (
                 <button
                   type="button"
@@ -434,7 +445,7 @@ export function AddAgentForm({
             </div>
           )}
           <label className="dialog-field">
-            <span>Name (or use preset)</span>
+            <span>{uiText("nameOrUsePreset")}</span>
             <input
               value={name}
               placeholder={preset?.name}
@@ -442,7 +453,7 @@ export function AddAgentForm({
             />
           </label>
           <div className="dialog-field">
-            <span>Model</span>
+            <span>{uiText("model")}</span>
             <ModelPicker
               models={models}
               value={model}
@@ -458,21 +469,21 @@ export function AddAgentForm({
           </div>
           {modelOptions.levels.length > 0 && (
             <label className="dialog-field">
-              <span>Effort</span>
+              <span>{uiText("effort")}</span>
               <EffortSelect
                 {...modelOptions}
                 value={effort}
                 onChange={setEffort}
-                label="Reasoning effort"
+                label={uiText("reasoningEffort")}
                 fresh
               />
             </label>
           )}
           {canUseAccount && accounts.length > 0 && (
             <label className="dialog-field">
-              <span>Account</span>
+              <span>{uiText("account")}</span>
               <select value={account} onChange={(event) => setAccount(event.currentTarget.value)}>
-                <option value="">local (default)</option>
+                <option value="">{uiText("localDefault")}</option>
                 {accounts.map((item) => (
                   <option key={item} value={item}>
                     {item}
@@ -483,14 +494,14 @@ export function AddAgentForm({
           )}
           <div className="dialog-actions">
             <button type="button" className="btn-secondary" onClick={close}>
-              Cancel
+              {uiText("cancel")}
             </button>
             <button
               type="submit"
               className="btn-primary"
               disabled={!models.some(({ id }) => id === model)}
             >
-              Add
+              {uiText("add")}
             </button>
           </div>
         </form>

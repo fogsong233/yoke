@@ -7,7 +7,7 @@ import {
   widget,
   widgetAction,
   widgetActionReply,
-} from "agent-team-wire/protocol/plugin";
+} from "yoke-wire/protocol/plugin";
 import {
   PluginApprovals,
   PluginContext,

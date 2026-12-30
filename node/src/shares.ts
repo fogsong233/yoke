@@ -1,14 +1,14 @@
-import { PeerFailure, TransferFailure } from "agent-team-wire/protocol/failure";
-import { configurationFile } from "agent-team-wire/runtime-storage";
+import { PeerFailure, TransferFailure } from "yoke-wire/protocol/failure";
+import { configurationFile } from "yoke-wire/runtime-storage";
 import { allowMetadataSearch } from "./metadata-search";
-import { delegatedSearch } from "agent-team-wire/protocol/task-search";
+import { delegatedSearch } from "yoke-wire/protocol/task-search";
 import { createHash, randomUUID } from "node:crypto";
 import { constants, type BigIntStats } from "node:fs";
 import * as fs from "node:fs/promises";
 import path from "node:path";
-import type { NodeConfig } from "agent-team-wire/config";
-import type { ShareInfo, ShareRef, SharedRead } from "agent-team-wire/protocol/shares";
-import type { IceProvider } from "agent-team-wire/transport/signal";
+import type { NodeConfig } from "yoke-wire/config";
+import type { ShareInfo, ShareRef, SharedRead } from "yoke-wire/protocol/shares";
+import type { IceProvider } from "yoke-wire/transport/signal";
 import {
   DIR_LIMIT,
   RAW_LIMIT,
@@ -17,7 +17,7 @@ import {
   looksBinary,
   type DirEntry,
   type FileView,
-} from "agent-team-wire/protocol/files";
+} from "yoke-wire/protocol/files";
 import type { LocalEndpoint } from "./transfer/endpoint";
 import { ScopedFolder, sameFile } from "./scoped-folder";
 

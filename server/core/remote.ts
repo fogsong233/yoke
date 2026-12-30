@@ -2,16 +2,16 @@ import {
   pluginEventEnvelope,
   type PluginNodeRequest,
   type PluginScope,
-} from "agent-team-wire/protocol/plugin";
-import { maxWindow } from "agent-team-wire/kernel/bindings";
-import type { IceProvider } from "agent-team-wire/transport/signal";
+} from "yoke-wire/protocol/plugin";
+import { maxWindow } from "yoke-wire/kernel/bindings";
+import type { IceProvider } from "yoke-wire/transport/signal";
 import { EventEmitter } from "node:events";
 import { z } from "zod";
-import { sharedFolders } from "agent-team-wire/protocol/shares";
-import { backendForModel } from "agent-team-wire/presets";
-import type { Host, HostSessionHandle } from "agent-team-wire/protocol/host";
-import type { SessionConfig, SessionState, StreamEvent } from "agent-team-wire/protocol/session";
-import type { PanelToolset } from "agent-team-wire/protocol/panel-tools";
+import { sharedFolders } from "yoke-wire/protocol/shares";
+import { backendForModel } from "yoke-wire/presets";
+import type { Host, HostSessionHandle } from "yoke-wire/protocol/host";
+import type { SessionConfig, SessionState, StreamEvent } from "yoke-wire/protocol/session";
+import type { PanelToolset } from "yoke-wire/protocol/panel-tools";
 import { withToolAccess } from "./permissions/tool-access";
 
 import {
@@ -24,14 +24,14 @@ import {
   type RemoteDevice,
   type snapshot,
   events,
-} from "agent-team-wire/protocol/device";
+} from "yoke-wire/protocol/device";
 import { mergeLocalCommands } from "./workspace/commands";
-import { Channel, DeviceUnavailable } from "agent-team-wire/protocol/channel";
+import { Channel, DeviceUnavailable } from "yoke-wire/protocol/channel";
 import type { SurfaceRouter } from "./surface/router";
 import { NodeSync, type PersistNodeMessage } from "./workspace/node-sync";
-import type { SurfaceSnapshotReply } from "agent-team-wire/protocol/surface";
-import { rtcResponse, type RtcEndpoint } from "agent-team-wire/protocol/transfer";
-import { lostReply, mediaSdp } from "agent-team-wire/transport/signal";
+import type { SurfaceSnapshotReply } from "yoke-wire/protocol/surface";
+import { rtcResponse, type RtcEndpoint } from "yoke-wire/protocol/transfer";
+import { lostReply, mediaSdp } from "yoke-wire/transport/signal";
 
 const surfaceMediaResponse = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("description"), sdp: mediaSdp }),

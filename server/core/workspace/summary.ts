@@ -1,5 +1,5 @@
 import type { Message } from "./workspace";
-import type { StreamEvent } from "agent-team-wire/protocol/session";
+import type { StreamEvent } from "yoke-wire/protocol/session";
 import { PANEL_ACTIONS } from "../project/panel-actions";
 
 // History pages carry only what the collapsed view needs: kinds, chips,

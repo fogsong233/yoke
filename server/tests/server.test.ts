@@ -91,7 +91,7 @@ const HISTORY: Message[] = [0, 1, 2, 3, 4, 5, 6].map((i) => ({
 }));
 
 beforeAll(async () => {
-  base = fs.mkdtempSync(path.join(os.tmpdir(), "agent-team-server-"));
+  base = fs.mkdtempSync(path.join(os.tmpdir(), "yoke-server-"));
   const home = path.join(base, "home");
   const web = path.join(base, "web");
   fs.mkdirSync(home);
@@ -122,7 +122,7 @@ label = "Local"
 type = "local"
 `,
   );
-  const cache = path.join(base, ".agent-team", "cache");
+  const cache = path.join(base, ".yoke", "cache");
   fs.mkdirSync(path.join(cache, "workspaces"), { recursive: true });
   const state: WorkspaceState = {
     id: "ws-h",
@@ -183,7 +183,7 @@ afterAll(async () => {
     await exited;
   }
   await new Promise<void>((r) => remote?.close(() => r()));
-  fs.rmSync(base, { recursive: true, force: true });
+  fs.rmSync(base, { recursive: true, force: true, maxRetries: 5 });
 });
 
 describe("server auth", () => {
@@ -502,9 +502,9 @@ describe("server websocket", () => {
     });
     expect(agent).toMatchObject({ name: "Lead", model: "claude-opus-5-5" });
     expect(project).toMatchObject({ name: "demo", root, leadWorkspaceId: created.id });
-    expect(
-      fs.existsSync(path.join(base, ".agent-team", "projects", String(project.id), "notes")),
-    ).toBe(true);
+    expect(fs.existsSync(path.join(base, ".yoke", "projects", String(project.id), "notes"))).toBe(
+      true,
+    );
 
     const again = await connect();
     const init = await again.next("init");
@@ -522,8 +522,6 @@ describe("server websocket", () => {
     expect((await again.next("workspace_deleted")).workspaceId).toBe(created.id);
     expect((await again.next("project_deleted")).projectId).toBe(project.id);
     again.ws.close();
-    expect(fs.existsSync(path.join(base, ".agent-team", "projects", String(project.id)))).toBe(
-      false,
-    );
+    expect(fs.existsSync(path.join(base, ".yoke", "projects", String(project.id)))).toBe(false);
   });
 });

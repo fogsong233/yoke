@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { readFileSync } from "node:fs";
 import { beforeEach, expect, it } from "vitest";
+import { chooseLanguage, translatePage } from "../ui/i18n";
 import { decode, request, selectMode } from "../ui/pairing.mjs";
 import { parseConfig } from "../../../server/local/config/config";
 import { desktopAccess, initialConfig, profile } from "../../../scripts/desktop/profile";
@@ -19,6 +20,8 @@ beforeEach(() => {
   const html = readFileSync("ui/index.html", "utf8");
   document.body.innerHTML = new DOMParser().parseFromString(html, "text/html").body.innerHTML;
   form = document.querySelector("#setup");
+  chooseLanguage("zh-CN");
+  translatePage(document);
 });
 
 it("uses the same pairing payload for scanning, pasting and manual entry", () => {

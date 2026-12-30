@@ -3,14 +3,14 @@ import { mkdtempSync, readFileSync, writeFileSync, rmSync, mkdirSync, existsSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { it, expect, vi, afterEach } from "vitest";
-import { AdaptivePath, LinkLost, PeerFailure, type Route } from "agent-team-wire/transport/route";
+import { AdaptivePath, LinkLost, PeerFailure, type Route } from "yoke-wire/transport/route";
 import * as rtc from "../../src/transport/rtc";
-import { Peer } from "agent-team-wire/transport/peer";
+import { Peer } from "yoke-wire/transport/peer";
 import { localEndpoint } from "../../../scripts/device-runtime";
 import { copyFile } from "../../../server/core/transfer/copy";
-import { iceProvider } from "agent-team-wire/transport/ice";
+import { iceProvider } from "yoke-wire/transport/ice";
 import { handleTransfer } from "../../../server/core/transfer/http";
-import { TRANSFER_CHUNK } from "agent-team-wire/protocol/transfer";
+import { TRANSFER_CHUNK } from "yoke-wire/protocol/transfer";
 
 afterEach(() => {
   vi.restoreAllMocks();

@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
 import { Workspace, Message, WorkspaceCallbacks } from "../core/workspace/workspace";
-import { HostRegistry } from "agent-team-wire/protocol/host";
-import type { StreamEvent } from "agent-team-wire/protocol/session";
+import { HostRegistry } from "yoke-wire/protocol/host";
+import type { StreamEvent } from "yoke-wire/protocol/session";
 import { FakeHost, FakeSession } from "./fakes";
 
 function makeWorkspace(model = "claude-fable-5") {

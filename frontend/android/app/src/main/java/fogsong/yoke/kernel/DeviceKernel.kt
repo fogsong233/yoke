@@ -152,6 +152,13 @@ internal object DeviceKernel {
     const val AGENT_INVALID_TURN = -5
     const val AGENT_STEER_LIMIT = -6
     const val AGENT_STEER_QUEUE = 16
+    const val STATE_CURRENT = ".yoke"
+    const val STATE_LEGACY = ".agent-team"
+    const val STATE_INBOX = "inbox"
+    const val STATE_NEW = 0
+    const val STATE_EXISTING = 1
+    const val STATE_COMPATIBLE = 2
+    const val STATE_CONFLICT = 3
     const val INPUT_SENT = 1
     const val INPUT_ARRIVE = 2
     const val INPUT_REVOKE = 3
@@ -202,6 +209,7 @@ internal object DeviceKernel {
     external fun retryDelay(attempt: Int): Int
     external fun cooldownMs(): Int
     external fun configSource(config: Int, explicit: Int, yokeConfig: Int, yoke: Int, legacy: Int, bootstrap: Int): Int
+    external fun stateLayout(current: Int, legacy: Int): Int
     external fun frameSize(): Int
     external fun blockSize(): Int
     external fun maxWindow(): Int

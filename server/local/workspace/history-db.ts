@@ -5,7 +5,7 @@ import { createHash } from "crypto";
 import { DatabaseSync } from "node:sqlite";
 import { SendReceipts } from "../../core/workspace/receipts";
 import { NodeMessageStore, type PersistNodeMessage } from "../../core/workspace/node-sync";
-import type { ContextUsage } from "agent-team-wire/protocol/session";
+import type { ContextUsage } from "yoke-wire/protocol/session";
 import type { Message } from "../../core/workspace/workspace";
 
 // Every workspace's messages, one row each, the Message as JSON. A save

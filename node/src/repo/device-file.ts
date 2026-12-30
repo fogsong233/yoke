@@ -1,13 +1,13 @@
-import { TransferFailure } from "agent-team-wire/protocol/failure";
-import { configurationFile } from "agent-team-wire/runtime-storage";
+import { TransferFailure } from "yoke-wire/protocol/failure";
+import { configurationFile } from "yoke-wire/runtime-storage";
 import {
   RAW_LIMIT,
   type Changes,
   type FileDiff,
   type FileQuery,
   type FileView,
-} from "agent-team-wire/protocol/files";
-import type { GitInfo, PrInfo } from "agent-team-wire/protocol/git";
+} from "yoke-wire/protocol/files";
+import type { GitInfo, PrInfo } from "yoke-wire/protocol/git";
 import path from "node:path";
 import fs from "node:fs";
 

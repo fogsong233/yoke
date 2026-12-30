@@ -5,7 +5,7 @@ import {
   type SurfaceCaptureProfile,
   type SurfaceHumanInput,
   type SurfaceSize,
-} from "agent-team-wire/protocol/surface";
+} from "yoke-wire/protocol/surface";
 import type {
   CapturedSurfaceFrame,
   SurfaceActionContext,

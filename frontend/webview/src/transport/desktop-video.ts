@@ -1,12 +1,12 @@
-import { VIDEO_STALL_MS } from "agent-team-wire/kernel/bindings";
+import { VIDEO_STALL_MS } from "yoke-wire/kernel/bindings";
 import {
   DesktopHandshake,
   readVideoSignal,
   videoBlock,
   desktopSignalOffset,
-} from "agent-team-wire/transport/desktop-video";
-import type { Respond } from "agent-team-wire/transport/multiplex";
-import { LinkLost } from "agent-team-wire/transport/route";
+} from "yoke-wire/transport/desktop-video";
+import type { Respond } from "yoke-wire/transport/multiplex";
+import { LinkLost } from "yoke-wire/transport/route";
 
 function gathering(pc: RTCPeerConnection) {
   if (pc.iceGatheringState === "complete") return Promise.resolve();

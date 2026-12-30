@@ -1,7 +1,7 @@
 import { TaskPdfs, type PdfProgress } from "./pdf";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import type { ShareInfo } from "agent-team-wire/protocol/shares";
+import type { ShareInfo } from "yoke-wire/protocol/shares";
 import { bindSearch } from "./delegate";
 import type { ProjectManager } from "../project/manager";
 import type { Workspace } from "../workspace/workspace";
@@ -12,7 +12,7 @@ import {
   type SearchFilter,
   type SearchRun,
   type SearchResult,
-} from "agent-team-wire/protocol/task-search";
+} from "yoke-wire/protocol/task-search";
 import { DeviceSearch } from "./device";
 import type { Libraries } from "../libraries";
 import type { RemoteHost } from "../remote";

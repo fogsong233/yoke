@@ -2,7 +2,7 @@
 // both must build the same transcript (snap.test.ts asserts it per fixture,
 // these for what no fixture records).
 import { describe, it, expect } from "vitest";
-import type { StreamEvent } from "agent-team-wire/protocol/session";
+import type { StreamEvent } from "yoke-wire/protocol/session";
 import { applyEventsToMessage } from "../../../frontend/webview/src/state/stream";
 import type { StreamEvent as ClientEvent } from "../../../frontend/webview/src/state/useServer";
 

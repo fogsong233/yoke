@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { summarizeEvent, summarizeMessage } from "../core/workspace/summary";
-import type { StreamEvent } from "agent-team-wire/protocol/session";
+import type { StreamEvent } from "yoke-wire/protocol/session";
 import { Message } from "../core/workspace/workspace";
 
 const ev = (kind: string, over: Partial<StreamEvent> = {}): StreamEvent =>

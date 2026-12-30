@@ -1,4 +1,4 @@
-import type { Route } from "agent-team-wire/transport/route";
+import type { Route } from "yoke-wire/transport/route";
 
 export type TransferSample = {
   at: number;
@@ -22,7 +22,7 @@ export function subscribeTransfers(listener: () => void) {
 }
 
 export function recordTransfer(
-  target: import("agent-team-wire/protocol/shares").FileTarget,
+  target: import("yoke-wire/protocol/shares").FileTarget,
   sample: TransferResult,
 ) {
   const workspace =

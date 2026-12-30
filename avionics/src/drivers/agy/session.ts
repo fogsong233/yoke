@@ -1869,7 +1869,7 @@ export class AgySession extends EventEmitter {
   }
 
   private logPath(id: string): string {
-    this.tasksDir ??= fs.mkdtempSync(path.join(os.tmpdir(), "agent-team-agy-tasks-"));
+    this.tasksDir ??= fs.mkdtempSync(path.join(os.tmpdir(), "yoke-agy-tasks-"));
     return path.join(this.tasksDir, `${id}.log`);
   }
 

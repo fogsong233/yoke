@@ -1,4 +1,5 @@
-import { pluginCompletions, pluginCommandText } from "agent-team-wire/protocol/plugin";
+import { t as uiText } from "../../i18n/runtime";
+import { pluginCompletions, pluginCommandText } from "yoke-wire/protocol/plugin";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { extractImageFiles, installMacCtrlClipboard } from "../../chat/clipboard";
 import { isImeKeyEvent, type ImeKeyEventLike } from "../../chat/ime";
@@ -324,7 +325,7 @@ export function useComposerController(
       const target = recipientId ?? (!isPluginCommand(text) ? member?.id : undefined);
       if (inputMapRef.current.get(ws.id) !== raw) inputMapRef.current.set(ws.id, raw);
       const draft = inputMapRef.current.snapshot(ws.id);
-      markSending(ws.id, pendingImages.length ? "Uploading..." : "Sending...");
+      markSending(ws.id, pendingImages.length ? uiText("uploading") : uiText("sending"));
       let sent: boolean;
       try {
         sent = await sendMessage(
@@ -339,11 +340,15 @@ export function useComposerController(
                     const uploaded = await Promise.all(
                       pendingImages.map(({ file }) => uploadImage(file)),
                     );
-                    markSending(ws.id, "Sending...");
+                    markSending(ws.id, uiText("sending"));
                     return uploaded;
                   } catch (e) {
-                    console.error("Image upload failed:", e);
-                    alert(`Image upload failed: ${e instanceof Error ? e.message : String(e)}`);
+                    console.error(uiText("imageUploadFailed"), e);
+                    alert(
+                      uiText("imageUploadError", {
+                        reason: e instanceof Error ? e.message : String(e),
+                      }),
+                    );
                     return null;
                   }
                 },

@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { surfaceOperation, type DelegateSurface } from "agent-team-wire/protocol/surface";
-import type { PanelTool } from "agent-team-wire/protocol/panel-tools";
+import { surfaceOperation, type DelegateSurface } from "yoke-wire/protocol/surface";
+import type { PanelTool } from "yoke-wire/protocol/panel-tools";
 import type { Workspace } from "../workspace/workspace";
 import type { ProjectManager } from "../project/manager";
 import { checkToolAccess } from "../permissions/tool-access";

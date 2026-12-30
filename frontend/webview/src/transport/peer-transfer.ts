@@ -1,10 +1,11 @@
-import { validAck } from "agent-team-wire/transfer/core";
-import type { FileTarget } from "agent-team-wire/protocol/shares";
-import { connectClient } from "agent-team-wire/transport/client";
-import type { RtcFactory } from "agent-team-wire/transport/peer";
-import type { IceServer, Route, StatusCallback } from "agent-team-wire/transport/route";
+import { t as uiText } from "../i18n/runtime";
+import { validAck } from "yoke-wire/transfer/core";
+import type { FileTarget } from "yoke-wire/protocol/shares";
+import { connectClient } from "yoke-wire/transport/client";
+import type { RtcFactory } from "yoke-wire/transport/peer";
+import type { IceServer, Route, StatusCallback } from "yoke-wire/transport/route";
 import { responseFailure } from "./peer-http";
-import type { Negotiation, Negotiated } from "agent-team-wire/transport/signal";
+import type { Negotiation, Negotiated } from "yoke-wire/transport/signal";
 import { peerClientHeaders, pooledTransfer } from "./browser-peer-pool";
 
 export async function readRoundTrip(connection: RTCPeerConnection) {
@@ -55,9 +56,9 @@ export function legacyPeerTransfer(
       servers?: IceServer[];
       error?: string;
     };
-    if (reply.op !== q.op) throw Error("Invalid peer reply");
+    if (reply.op !== q.op) throw Error(uiText("invalidPeerReply"));
     if (reply.op === "accept") return { op: "accept" };
-    if (!reply.sdp || !reply.servers) throw Error("Invalid peer offer");
+    if (!reply.sdp || !reply.servers) throw Error(uiText("invalidPeerOffer"));
     return { op: "offer", sdp: reply.sdp, servers: reply.servers };
   }
   const connections = new Map<Route, RTCPeerConnection>();
@@ -74,7 +75,7 @@ export function legacyPeerTransfer(
     roundTrip: (route: Route) => roundTrip(connections.get(route)),
     async write(offset: number, bytes: Uint8Array) {
       const reply = await client.exchange(offset, bytes);
-      if (!validAck(offset, reply)) throw Error("Invalid upload receipt");
+      if (!validAck(offset, reply)) throw Error(uiText("invalidUploadReceipt"));
       return { offset: offset + bytes.length };
     },
     async read(offset: number, bytes: number) {

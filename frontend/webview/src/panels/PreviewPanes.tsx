@@ -1,3 +1,4 @@
+import { t as uiText, useLocale } from "../i18n";
 import {
   useCallback,
   useContext,
@@ -10,8 +11,8 @@ import {
   type MouseEvent,
   type ReactNode,
 } from "react";
-import type { ShareTarget } from "agent-team-wire/protocol/shares";
-import { RAW_LIMIT } from "agent-team-wire/protocol/files";
+import type { ShareTarget } from "yoke-wire/protocol/shares";
+import { RAW_LIMIT } from "yoke-wire/protocol/files";
 import { copyText } from "../chat/clipboard";
 import { FileOpenContext, fileTarget, type FileRef } from "../chat/fileRef";
 import { MdBlock, ProsePathContext } from "../chat/markdown";
@@ -122,11 +123,12 @@ function RootPicker({
   selected?: FileRoot;
   onSelect: (root: FileRoot) => void;
 }) {
+  useLocale();
   if (roots.length < 2) return null;
   return (
     <select
       className="yoke-dock-roots"
-      aria-label="Folder"
+      aria-label={uiText("folder")}
       value={selected?.wsId ?? selected?.path ?? ""}
       onChange={(event) => {
         const folder = roots.find((root) => (root.wsId ?? root.path) === event.currentTarget.value);
@@ -135,7 +137,7 @@ function RootPicker({
     >
       {!selected && (
         <option value="" disabled>
-          Elsewhere
+          {uiText("elsewhere")}
         </option>
       )}
       {roots.map((root) => (
@@ -174,6 +176,7 @@ export function FileExplorer({
   onNotify: (message: string) => void;
   previewOnly?: boolean;
 }) {
+  useLocale();
   const shared = typeof owner !== "string";
   const query = fileQuery(owner);
   const [uploads, refresh] = useState(0);
@@ -235,8 +238,8 @@ export function FileExplorer({
     <div className="yoke-file-bar">
       <button
         className="yoke-dock-icon"
-        aria-label="Parent folder"
-        title="Parent folder"
+        aria-label={uiText("parentFolder")}
+        title={uiText("parentFolder")}
         disabled={!canGoUp}
         data-yoke-file-back={canGoUp && (!dir || relativeTo(base, path) !== "") ? "" : undefined}
         onClick={() => open(parent)}
@@ -263,15 +266,15 @@ export function FileExplorer({
           href={rawPdfUrl}
           target="_blank"
           rel="noopener noreferrer"
-          aria-label="Open PDF in new tab"
-          title="Open PDF in new tab"
+          aria-label={uiText("openPdfInNewTab")}
+          title={uiText("openPdfInNewTab")}
         >
           <Icon name="external" size={14} />
         </a>
       )}
       <DockIcon
         icon="copy"
-        label="Copy path"
+        label={uiText("copyPath")}
         onClick={() =>
           void copyText(path).then((copied) =>
             onNotify(copied ? "Path copied" : "Could not copy the path"),
@@ -330,7 +333,7 @@ export function FileExplorer({
               {toolbar(null)}
               {!result && (
                 <p className="file-note" role="status">
-                  Loading…
+                  {uiText("loading")}
                 </p>
               )}
               {result && "error" in result && (
@@ -342,16 +345,27 @@ export function FileExplorer({
                 (view.size < RAW_LIMIT ? (
                   <ImageFile key={path} src={fileUrl(query, path, true)} path={path} />
                 ) : (
-                  <p className="file-note">Image · {formatSize(view.size)} · Download to view</p>
+                  <p className="file-note">
+                    {uiText("image") + " "}
+                    {formatSize(view.size)}
+                    {" " + uiText("downloadToView")}
+                  </p>
                 ))}
               {isPdf &&
                 (rawPdfUrl ? (
                   <PdfFile key={path} src={rawPdfUrl} title={nameOf(path)} />
                 ) : (
-                  <p className="file-note">PDF · {formatSize(view.size)} · Download to view</p>
+                  <p className="file-note">
+                    {uiText("pdf") + " "}
+                    {formatSize(view.size)}
+                    {" " + uiText("downloadToView")}
+                  </p>
                 ))}
               {view?.kind === "binary" && !isPdf && (
-                <p className="file-note">Binary file · {formatSize(view.size)}</p>
+                <p className="file-note">
+                  {uiText("binaryFile") + " "}
+                  {formatSize(view.size)}
+                </p>
               )}
             </>
           )}
@@ -373,6 +387,7 @@ function Breadcrumbs({
   showRoot: boolean;
   onOpen: (path: string) => void;
 }) {
+  useLocale();
   const crumbs = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
     if (crumbs.current) crumbs.current.scrollLeft = crumbs.current.scrollWidth;
@@ -384,7 +399,7 @@ function Breadcrumbs({
     ...parts.slice(0, -1).map((_, i) => joinPath(base, parts.slice(0, i + 1).join("/"))),
   ];
   return (
-    <nav className="yoke-file-crumbs" aria-label="File path" title={path} ref={crumbs}>
+    <nav className="yoke-file-crumbs" aria-label={uiText("filePath")} title={path} ref={crumbs}>
       {parts.length > 0 &&
         ancestors.map((folder) => (
           <span key={folder}>
@@ -409,6 +424,7 @@ interface TreeProps {
 }
 
 function FileTree({ root, ...props }: TreeProps & { root: string }) {
+  useLocale();
   const [expanded, setExpanded] = useState<Set<string>>(new Set());
   const { selected, onOpen } = props;
   const isDirectory = !!props.directory;
@@ -434,7 +450,7 @@ function FileTree({ root, ...props }: TreeProps & { root: string }) {
   }
 
   return (
-    <div className="yoke-file-tree" aria-label="File explorer" role="group">
+    <div className="yoke-file-tree" aria-label={uiText("fileExplorer")} role="group">
       <TreeBranch {...props} path={root} depth={0} expanded={expanded} toggle={toggle} />
     </div>
   );
@@ -452,6 +468,7 @@ function TreeBranch({
   expanded: Set<string>;
   toggle: (path: string) => void;
 }) {
+  useLocale();
   const { query, directory, revision, selected, statuses, onOpen } = props;
   const current = directory && relativeTo(path, directory.path) === "" ? directory : undefined;
   const result = useResource<FileView>(current ? undefined : fileUrl(query, path), revision);
@@ -461,7 +478,11 @@ function TreeBranch({
   if (!data)
     return (
       <p className="file-note">
-        {result && "error" in result ? result.error : result ? "Folder unavailable." : "Loading…"}
+        {result && "error" in result
+          ? result.error
+          : result
+            ? uiText("folderUnavailable")
+            : uiText("loading")}
       </p>
     );
   return (
@@ -499,8 +520,8 @@ function TreeBranch({
           </div>
         );
       })}
-      {!data.entries.length && <p className="file-note">Empty folder</p>}
-      {data.truncated && <p className="file-note">Only the first entries are listed.</p>}
+      {!data.entries.length && <p className="file-note">{uiText("emptyFolder")}</p>}
+      {data.truncated && <p className="file-note">{uiText("onlyTheFirstEntriesAreListed")}</p>}
     </>
   );
 }
@@ -576,11 +597,12 @@ function useLineSelection(content: string) {
 }
 
 function VerificationAlert({ retry }: { retry: () => void }) {
+  useLocale();
   return (
     <div className="preview-verification" role="alert">
-      Could not verify the latest version. Showing cached content.
+      {uiText("couldNotVerifyTheLatestVersionShowing")}
       <button className="yoke-dock-button" type="button" onClick={retry}>
-        Retry
+        {uiText("retry")}
       </button>
     </div>
   );
@@ -599,11 +621,12 @@ function QuoteBar({
   onAsk: () => void;
   clear: () => void;
 }) {
+  useLocale();
   return (
     <div className="yoke-quote-bar">
       <span>
         L{picked.from}
-        {picked.to > picked.from && `–${picked.to}`}
+        {picked.to > picked.from && uiText("parameter2", { arg1: picked.to })}
       </span>
       <button
         className="yoke-quote-ask"
@@ -611,13 +634,13 @@ function QuoteBar({
         onMouseDown={(event) => event.preventDefault()}
         onClick={onAsk}
       >
-        {source ? "Add to draft" : "Ask in chat"}
+        {source ? uiText("addToDraft") : uiText("askInChat")}
       </button>
       <button
         className="yoke-dock-icon"
         data-yoke-clear-lines=""
-        aria-label="Clear line selection"
-        title="Clear line selection"
+        aria-label={uiText("clearLineSelection")}
+        title={uiText("clearLineSelection")}
         onClick={clear}
       >
         <Icon name="close" size={13} />
@@ -647,6 +670,7 @@ function TextPreview({
   onOpen: (ref: FileRef) => void;
   onAsk?: Quote;
 }) {
+  useLocale();
   const lang = languageFor(path);
   const markdown = lang === "markdown";
   const html = isHtmlPath(path);
@@ -727,7 +751,7 @@ function TextPreview({
                 setSource((old) => !old);
               }}
             >
-              {source ? "Preview" : "Source"}
+              {source ? uiText("preview") : uiText("source")}
             </button>
           )}
           {(!previewable || source) && (
@@ -740,7 +764,7 @@ function TextPreview({
                 setWrap(!wrap);
               }}
             >
-              Wrap
+              {uiText("wrap")}
             </button>
           )}
           <button
@@ -748,7 +772,7 @@ function TextPreview({
             className="yoke-dock-button"
             onClick={() => void copyText(view.content)}
           >
-            Copy
+            {uiText("copy")}
           </button>
         </>,
       )}
@@ -775,7 +799,7 @@ function TextPreview({
       ) : (
         <div
           className="yoke-source"
-          aria-label="File source"
+          aria-label={uiText("fileSource")}
           role="group"
           tabIndex={0}
           data-picked={!!manual}
@@ -821,7 +845,10 @@ function TextPreview({
       )}
       {view.truncated && (!html || source) && (
         <p className="file-note">
-          Showing the first {formatSize(utf8Length(view.content))} of {formatSize(view.size)}.
+          {uiText("showingTheFirst") + " "}
+          {formatSize(utf8Length(view.content))}
+          {" " + uiText("of") + " "}
+          {formatSize(view.size)}.
         </p>
       )}
       {picked && onAsk && (
@@ -859,6 +886,7 @@ export function ChangedPreview({
   onAsk: Quote;
   onBack?: () => void;
 }) {
+  useLocale();
   const query = new URLSearchParams({
     ws: owner,
     dir,
@@ -886,8 +914,8 @@ export function ChangedPreview({
           <button
             className="yoke-dock-icon"
             data-yoke-file-back=""
-            aria-label="All changes"
-            title="All changes"
+            aria-label={uiText("allChanges")}
+            title={uiText("allChanges")}
             onClick={onBack}
           >
             <TreeIcon name="up" />
@@ -898,17 +926,17 @@ export function ChangedPreview({
         </bdi>
         {changed.status !== "deleted" && (
           <button className="yoke-dock-button" onClick={() => onOpen(owner, path)}>
-            Open
+            {uiText("open")}
           </button>
         )}
-        <div className="diff-mode" role="group" aria-label="Diff layout">
+        <div className="diff-mode" role="group" aria-label={uiText("diffLayout")}>
           <button
             type="button"
             className="yoke-dock-button"
             aria-pressed={!split}
             onClick={() => setSplit(false)}
           >
-            Unified
+            {uiText("unified")}
           </button>
           <button
             type="button"
@@ -916,13 +944,13 @@ export function ChangedPreview({
             aria-pressed={split}
             onClick={() => setSplit(true)}
           >
-            Split
+            {uiText("split")}
           </button>
         </div>
       </div>
       {!result && (
         <p className="file-note" role="status">
-          Loading…
+          {uiText("loading")}
         </p>
       )}
       {result && "error" in result && (
@@ -958,6 +986,7 @@ function SelectableDiff({
   verified: boolean;
   onAsk: Quote;
 }) {
+  useLocale();
   const selection = useLineSelection(diff.diff);
   const rows = useMemo(() => parseDiff(diff.diff), [diff.diff]);
   const { range, picked, clear } = selection;
@@ -966,7 +995,7 @@ function SelectableDiff({
       <div
         className="yoke-source"
         role="group"
-        aria-label="File diff"
+        aria-label={uiText("fileDiff")}
         data-picked={!!selection.manual && !!range}
         style={
           range
@@ -1011,12 +1040,13 @@ function SelectableDiff({
 }
 
 export function TasksPane({ sessions, actions }: { sessions: Workspace[]; actions: TaskActions }) {
+  useLocale();
   const sections = sessions.filter(
     (workspace) => workspace.archivedAt == null && workspace.agents.some(hasWork),
   );
   return (
     <div className="yoke-dock-list">
-      {!sections.length && <p className="file-note">No background tasks or wake-ups.</p>}
+      {!sections.length && <p className="file-note">{uiText("noBackgroundTasksOrWakeUps")}</p>}
       {sections.map((workspace) => (
         <section key={workspace.id} className="yoke-task-session" aria-label={workspace.name}>
           <h3>{workspace.name}</h3>
@@ -1055,6 +1085,7 @@ export function DevicePane({
   onAsk?: Quote;
   onNotify: (message: string) => void;
 }) {
+  useLocale();
   const [choice, setChoice] = useState<ShareTarget>();
   const phones = useAndroidDevices();
   const [file, setFile] = useState<FileRef>({ path: "." });
@@ -1074,7 +1105,7 @@ export function DevicePane({
       <>
         <div className="yoke-device-path">
           <button className="yoke-dock-button" data-yoke-device-back="" onClick={back}>
-            Devices
+            {uiText("devices")}
           </button>
           <bdi title={name}>{name}</bdi>
         </div>
@@ -1089,7 +1120,7 @@ export function DevicePane({
           />
         ) : (
           <p className="file-note file-error" role="alert">
-            Shared folder unavailable. Select an online device to try again.
+            {uiText("sharedFolderUnavailableSelectAnOnlineDevice")}
           </p>
         )}
       </>
@@ -1100,12 +1131,12 @@ export function DevicePane({
       {onSearch && (
         <button className="yoke-device-row yoke-device-search" onClick={onSearch}>
           <Icon name="search" size={14} />
-          Search across devices
+          {uiText("searchAcrossDevices")}
         </button>
       )}
       <DeviceSurfaces
         outsideHosts={hosts}
-        empty={!hosts.length && <p className="file-note">No devices found.</p>}
+        empty={!hosts.length && <p className="file-note">{uiText("noDevicesFound")}</p>}
       />
       {hosts.map((host) => {
         const name = deviceLabel(host, hosts);
@@ -1116,9 +1147,9 @@ export function DevicePane({
             <div className="yoke-device-heading">
               <Icon name="hosts" size={14} />
               <strong>{name}</strong>
-              {workspace?.hostId === host.id && <span>Current chat</span>}
+              {workspace?.hostId === host.id && <span>{uiText("currentChat")}</span>}
               <span className="yoke-device-status" data-online={online}>
-                {online ? "Online" : "Offline"}
+                {online ? uiText("online2") : uiText("offline4")}
               </span>
             </div>
             <DeviceSurfaces
@@ -1131,25 +1162,29 @@ export function DevicePane({
               <div className="yoke-device-actions">
                 <button
                   className="yoke-dock-button"
-                  aria-label={`New chat on ${name}`}
+                  aria-label={uiText("newChatOnParameter", { arg1: name })}
                   onClick={() => onStart(host.id, false)}
                 >
-                  New chat
+                  {uiText("newChat")}
                 </button>
                 {worker?.devices.some((device) => device.id === host.id) && (
                   <button
                     className="yoke-dock-button"
-                    aria-label={`New worker on ${name}`}
+                    aria-label={uiText("newWorkerOnParameter", { arg1: name })}
                     onClick={() => onStart(host.id, true)}
                   >
-                    New worker · {worker.name}
+                    {uiText("newWorker2") + " "}
+                    {worker.name}
                   </button>
                 )}
               </div>
             )}
             {conversations.length > 0 && (
               <details>
-                <summary>Other chats ({conversations.length})</summary>
+                <summary>
+                  {uiText("otherChats")}
+                  {conversations.length})
+                </summary>
                 {conversations.map((chat) => (
                   <button
                     key={chat.id}
@@ -1167,7 +1202,9 @@ export function DevicePane({
                 <button
                   key={share.id}
                   className="yoke-device-row"
-                  aria-label={`${deviceLabel(share, host.shares ?? [])} read-only`}
+                  aria-label={uiText("parameterReadOnly", {
+                    arg1: deviceLabel(share, host.shares ?? []),
+                  })}
                   onClick={() => {
                     setFile({ path: "." });
                     setChoice({ device: host.id, share: share.id, version: share.version });
@@ -1175,16 +1212,18 @@ export function DevicePane({
                 >
                   <FileIcon name={share.label} dir />
                   <bdi>{deviceLabel(share, host.shares ?? [])}</bdi>
-                  <span>read-only</span>
+                  <span>{uiText("readOnly")}</span>
                 </button>
               ))}
             {online && !phones.has(host.id) && !host.shares && (
-              <p className="file-note">Update this device to share folders.</p>
+              <p className="file-note">{uiText("updateThisDeviceToShareFolders")}</p>
             )}
             {online && !phones.has(host.id) && host.shares?.length === 0 && (
               <p className="file-note">
-                No folders shared. Add a read-only folder under <code>node.shares</code> in this
-                device’s <code>config.toml</code>.
+                {uiText("noFoldersSharedAddAReadOnly") + " "}
+                <code>node.shares</code>
+                {" " + uiText("inThisDeviceS") + " "}
+                <code>config.toml</code>.
               </p>
             )}
           </section>

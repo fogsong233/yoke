@@ -85,8 +85,8 @@ export type SurfaceAction =
 export type SurfacePeerRef = { page: string; link: string; channel: string };
 
 export type SurfaceRequest =
-  | import("agent-team-wire/protocol/surface").DelegateSurface
-  | import("agent-team-wire/protocol/surface").SurfaceWatchRequest
+  | import("yoke-wire/protocol/surface").DelegateSurface
+  | import("yoke-wire/protocol/surface").SurfaceWatchRequest
   | (SurfaceTarget & (SurfaceAction | { type: "surface_unwatch" }))
   | { type: "surface_list"; hostId?: string; requestId?: string };
 

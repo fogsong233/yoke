@@ -22,11 +22,11 @@ afterAll(() => {
 
 it("recognizes MSYS drive paths only on Windows and leaves UNC paths intact", () => {
   const win = process.platform === "win32";
-  for (const input of ["/d/agent-team", "\\d\\agent-team"]) {
-    expect(fromMsysPath(input)).toBe(win ? "D:\\agent-team" : input);
+  for (const input of ["/d/yoke", "\\d\\yoke"]) {
+    expect(fromMsysPath(input)).toBe(win ? "D:\\yoke" : input);
   }
   expect(fromMsysPath("/d/")).toBe(win ? "D:\\" : "/d/");
-  for (const input of ["D:\\agent-team", "\\\\d\\share", "//d/share", "/data/repo"]) {
+  for (const input of ["D:\\yoke", "\\\\d\\share", "//d/share", "/data/repo"]) {
     expect(fromMsysPath(input)).toBe(input);
   }
 });

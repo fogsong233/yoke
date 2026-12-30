@@ -1,3 +1,4 @@
+import { t as uiText, useLocale } from "../../i18n";
 import { NavigationContext, useTransient } from "../../core/navigation";
 import { Surface } from "../Surface";
 import { memo, useContext, useLayoutEffect, useRef, useState, type ReactNode } from "react";
@@ -45,6 +46,7 @@ const SentCard = memo(function SentCard({
   query: string;
   onJump: (id: string, card: HTMLElement) => void;
 }) {
+  useLocale();
   return (
     <Surface
       as="button"
@@ -63,9 +65,9 @@ const SentCard = memo(function SentCard({
         </span>
       ))}
       <span className="sent-date">
-        {message.status === "queued" && "Queued · "}
+        {message.status === "queued" && uiText("queued2")}
         <span aria-hidden="true" className="sent-you">
-          You
+          {uiText("you")}
         </span>
         <time>{clock.format(message.timestamp)}</time>
       </span>
@@ -92,6 +94,7 @@ export function SentMessages({
   onJump: (id: string, card: HTMLElement) => void;
   stopActions?: ReactNode;
 }) {
+  useLocale();
   const nav = useContext(NavigationContext);
   const [key] = useState(() => nav?.getSnapshot().key);
   const [searching, setSearching] = useState(false);
@@ -188,7 +191,7 @@ export function SentMessages({
   return (
     <section
       className="sent-view"
-      aria-label="My messages"
+      aria-label={uiText("myMessages")}
       onPointerDownCapture={(e) => {
         if (searching && e.target instanceof Element && !e.target.closest(".sent-field"))
           input.current?.blur();
@@ -205,13 +208,13 @@ export function SentMessages({
         <button
           ref={back}
           className="sent-back"
-          aria-label="Back to conversation"
+          aria-label={uiText("backToConversation")}
           onClick={onClose}
         >
           <Icon name="chevronDown" />
         </button>
         <div>
-          <h2>My messages</h2>
+          <h2>{uiText("myMessages")}</h2>
           <span className="clip">
             {memberName && "@" + memberName + " · "}
             {workspace.name}
@@ -256,10 +259,10 @@ export function SentMessages({
         {hasMore && (
           <span className="sent-earlier" role="status">
             {!connected
-              ? "Reconnect to load earlier messages"
+              ? uiText("reconnectToLoadEarlierMessages")
               : loadingOlder
-                ? "Loading…"
-                : "Pull down for earlier messages"}
+                ? uiText("loading")
+                : uiText("pullDownForEarlierMessages")}
           </span>
         )}
         {matchesQuery.map((message) => (
@@ -267,8 +270,8 @@ export function SentMessages({
         ))}
         {!matchesQuery.length && (
           <p className="sent-empty">
-            {query ? "No matching messages" : "No messages from you"}
-            {workspace.hasMore && " in loaded history"}
+            {query ? uiText("noMatchingMessages") : uiText("noMessagesFromYou")}
+            {workspace.hasMore && uiText("inLoadedHistory")}
           </p>
         )}
       </div>
@@ -278,8 +281,8 @@ export function SentMessages({
           type="button"
           className="sent-find icon-button"
           data-filtered={!!query}
-          title={query ? "Filtered by “" + filter.trim() + "”" : undefined}
-          aria-label="Search my messages"
+          title={query ? uiText("filteredBy") + filter.trim() + "”" : undefined}
+          aria-label={uiText("searchMyMessages")}
           aria-expanded={searching}
           disabled={searching}
           aria-hidden={searching}
@@ -300,13 +303,15 @@ export function SentMessages({
             type="text"
             inputMode="search"
             role="searchbox"
-            aria-label="Filter my messages"
-            placeholder={workspace.hasMore ? "Search loaded messages" : "Search my messages"}
+            aria-label={uiText("filterMyMessages")}
+            placeholder={
+              workspace.hasMore ? uiText("searchLoadedMessages") : uiText("searchMyMessages")
+            }
             value={filter}
             onChange={(e) => change(e.target.value)}
           />
           <button
-            aria-label="Close search"
+            aria-label={uiText("closeSearch")}
             onPointerDown={(e) => e.preventDefault()}
             onClick={dismissSearch}
           >

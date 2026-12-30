@@ -1,3 +1,4 @@
+import { t as uiText, useLocale } from "../i18n";
 import { useEffect } from "react";
 import { StreamView } from "../chat/StreamView";
 import { Composer } from "../chat/Composer";
@@ -20,6 +21,7 @@ export function ConversationActions({
   plugin?: Extract<Content, { kind: "plugin" }>;
   open: (content: Content) => void;
 }) {
+  useLocale();
   const {
     server,
     controllers: { tree, inspector, session },
@@ -33,7 +35,7 @@ export function ConversationActions({
     <>
       {tree.canUpgrade && (
         <Tool
-          label="Move to project"
+          label={uiText("moveToProject")}
           icon="projectTree"
           disabled={!tree.upgradeEnabled}
           onClick={tree.openUpgrade}
@@ -50,11 +52,17 @@ export function ConversationActions({
           PR
         </a>
       )}
-      {plugin && <Tool label={`Open ${plugin.title}`} icon="view" onClick={() => open(plugin)} />}
+      {plugin && (
+        <Tool
+          label={uiText("openParameter", { arg1: plugin.title })}
+          icon="view"
+          onClick={() => open(plugin)}
+        />
+      )}
       <PluginProbes state={state} send={server.sendPlugin} online={server.connected} />
       {ws.projectLink?.role === "worker" && (
         <Tool
-          label="Report to lead"
+          label={uiText("reportToLead")}
           icon="send"
           aria-pressed={!ws.projectLink.unreported}
           onClick={() => session.setReporting(ws.id, !!ws.projectLink?.unreported)}
@@ -62,14 +70,14 @@ export function ConversationActions({
       )}
       {ws.task && (inspector.searchable || inspector.taskSearch) && (
         <Tool
-          label={inspector.taskSearch ? "Revoke file search" : "Allow file search"}
+          label={inspector.taskSearch ? uiText("revokeFileSearch") : uiText("allowFileSearch")}
           icon="search"
           aria-pressed={!!inspector.taskSearch || inspector.searchPromptOpen}
           onClick={inspector.toggleSearch}
         />
       )}
       <Tool
-        label="Session agents"
+        label={uiText("sessionAgents")}
         data-yoke-agents-trigger=""
         aria-haspopup="dialog"
         aria-expanded={session.agentsOpen}
@@ -91,6 +99,7 @@ export function Conversation({
   owner: string;
   open: (content: Content) => void;
 }) {
+  useLocale();
   const {
     server,
     controllers: { session, tree },
@@ -103,10 +112,10 @@ export function Conversation({
   useEffect(() => {
     if (ws) ensureLatest(ws);
   }, [ws, ensureLatest]);
-  if (!ws) return <p className="panel-note">Session unavailable</p>;
+  if (!ws) return <p className="panel-note">{uiText("sessionUnavailable")}</p>;
   const offline = !connected || session.missingDevice || session.device?.connected === false;
   return (
-    <section className="conversation" aria-label="Chat">
+    <section className="conversation" aria-label={uiText("chat")}>
       {active && !ws.task && !offline && ws.archivedAt == null && (
         <FolderActivity
           workspaces={tree.workspaces}
@@ -117,13 +126,15 @@ export function Conversation({
       )}
       {ws.archivedAt != null && (
         <div className="yoke-archived-notice">
-          Archived {formatRelative(ws.archivedAt)}. Sending a message restores it.
+          {uiText("archived3") + " "}
+          {formatRelative(ws.archivedAt)}
+          {uiText("sendingAMessageRestoresIt")}
           <button
             type="button"
             className="text-button"
             onClick={() => session.unarchiveWorkspace(ws.id)}
           >
-            Restore
+            {uiText("restore")}
           </button>
         </div>
       )}
@@ -140,7 +151,8 @@ export function Conversation({
         <Composer {...app} />
       ) : (
         <button type="button" className="reply-here" onClick={() => session.openWorkspace(owner)}>
-          Reply in {ws.name}
+          {uiText("replyIn") + " "}
+          {ws.name}
         </button>
       )}
     </section>

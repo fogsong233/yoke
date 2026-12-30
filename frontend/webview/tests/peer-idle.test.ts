@@ -6,12 +6,12 @@ import {
   pooledTransfer,
   syncPeerWorkspaces,
 } from "../src/transport/browser-peer-pool";
-import type { PeerRequest } from "agent-team-wire/transport/pool-signal";
-import { blockSize, type Block } from "agent-team-wire/transport/peer";
+import type { PeerRequest } from "yoke-wire/transport/pool-signal";
+import { blockSize, type Block } from "yoke-wire/transport/peer";
 
 const paths = vi.hoisted(() => [] as { close(): void }[]);
 const exchanges = vi.hoisted(() => [] as number[][]);
-vi.mock("agent-team-wire/transport/multiplex", () => ({
+vi.mock("yoke-wire/transport/multiplex", () => ({
   MultiplexPeer: class {
     available = true;
     constructor(

@@ -1,7 +1,7 @@
 {
-  "name": "agent-team-wire",
+  "name": "yoke-wire",
   "private": true,
-  "version": "0.1.0",
+  "version": "2.0.0",
   "imports": {
     "#device-kernel": {
       "workerd": "./src/kernel/workerd.ts",
@@ -23,5 +23,10 @@
     "@types/node": "^26.6.6",
     "typescript": "^5.8.0",
     "vitest": "^4.1.10"
-  }
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/fogsong233/yoke.git"
+  },
+  "description": "Shared protocol and device rules for Yoke"
 }

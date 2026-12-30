@@ -1,11 +1,11 @@
-import type { DeviceLink } from "agent-team-wire/transport/device-pool";
+import type { DeviceLink } from "yoke-wire/transport/device-pool";
 import {
   DesktopHandshake,
   readVideoSignal,
   videoBlock,
   type VideoSignal,
-} from "agent-team-wire/transport/desktop-video";
-import type { BlockChannel } from "agent-team-wire/transport/peer";
+} from "yoke-wire/transport/desktop-video";
+import type { BlockChannel } from "yoke-wire/transport/peer";
 import type { DesktopDriver } from "./driver";
 
 let sequence = 0;

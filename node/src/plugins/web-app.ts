@@ -1,10 +1,6 @@
 import { posix } from "node:path";
 import { parse, type DefaultTreeAdapterTypes } from "parse5";
-import {
-  webAppAssetTypes,
-  webAppBundle,
-  type PluginManifest,
-} from "agent-team-wire/protocol/plugin";
+import { webAppAssetTypes, webAppBundle, type PluginManifest } from "yoke-wire/protocol/plugin";
 import type { Package } from "./snapshot";
 
 type WebApp = Extract<NonNullable<PluginManifest["views"]>[number], { kind: "web_app" }>;

@@ -3,8 +3,8 @@ import { describe, it, expect } from "vitest";
 import { EventEmitter } from "events";
 import { Workspace, WorkspaceCallbacks } from "../core/workspace/workspace";
 import { LocalHost } from "../../node/src/session/host";
-import { HostRegistry, Host, HostSessionHandle, HostInfo } from "agent-team-wire/protocol/host";
-import type { SessionConfig, SessionState, UsageStats } from "agent-team-wire/protocol/session";
+import { HostRegistry, Host, HostSessionHandle, HostInfo } from "yoke-wire/protocol/host";
+import type { SessionConfig, SessionState, UsageStats } from "yoke-wire/protocol/session";
 
 const emptyUsage: UsageStats = {
   input_tokens: 0,

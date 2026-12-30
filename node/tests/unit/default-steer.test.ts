@@ -13,8 +13,8 @@ import {
   type Host,
   type HostInfo,
   type HostSessionHandle,
-} from "agent-team-wire/protocol/host";
-import type { SessionConfig, SessionState, UsageStats } from "agent-team-wire/protocol/session";
+} from "yoke-wire/protocol/host";
+import type { SessionConfig, SessionState, UsageStats } from "yoke-wire/protocol/session";
 import { RemoteHost } from "../../../server/core/remote";
 import { ExecutionNode } from "../../../scripts/device-runtime";
 import { LocalWorkspaces } from "../../../server/local/workspace/local";

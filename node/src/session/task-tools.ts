@@ -1,4 +1,4 @@
-import { allowedInTask } from "agent-team-wire/protocol/task-tools";
+import { allowedInTask } from "yoke-wire/protocol/task-tools";
 import type { NativeToolset } from "avionics/compat";
 
 export function taskTools(panel: NativeToolset | null): NativeToolset | null {

@@ -1,3 +1,4 @@
+import { t as uiText } from "./i18n/runtime";
 export function formatBytes(bytes: number): string {
   const gb = bytes / (1024 * 1024 * 1024);
   return gb >= 1 ? `${gb.toFixed(1)} GB` : `${(bytes / (1024 * 1024)).toFixed(0)} MB`;
@@ -39,7 +40,7 @@ export function formatResetTime(resetsAt: number, now = Date.now()): string {
 export function formatRelative(ts: number, now = Date.now()): string {
   const delta = Math.max(0, now - ts);
   const mins = Math.floor(delta / 60000);
-  if (mins < 1) return "just now";
+  if (mins < 1) return uiText("justNow");
   if (mins < 60) return `${mins}m ago`;
   const hours = Math.floor(mins / 60);
   if (hours < 24) return `${hours}h ago`;

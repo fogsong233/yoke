@@ -1,3 +1,4 @@
+import { t as uiText, useLocale } from "../i18n";
 import { deviceLabel } from "../core/device-label";
 import { formatSize } from "../format";
 import { useRef, useState } from "react";
@@ -18,6 +19,7 @@ export function ExtractImagesDialog({
   onConfirm: (id: string) => void;
   onClose: () => void;
 }) {
+  useLocale();
   const readRef = useRef<HTMLInputElement>(null);
   useDialogKeys(readRef, onClose);
   const overlay = useOverlayDismiss(onClose);
@@ -49,17 +51,19 @@ export function ExtractImagesDialog({
         className="dialog"
         role="dialog"
         aria-modal="true"
-        aria-label="Extract images"
+        aria-label={uiText("extractImages")}
         onClick={(e) => e.stopPropagation()}
         onSubmit={handleSubmit}
       >
-        <div className="dialog-title">Extract images</div>
+        <div className="dialog-title">{uiText("extractImages")}</div>
         <p className="dialog-body">
-          Extract the embedded images of <b style={{ overflowWrap: "anywhere" }}>{file}</b> (
-          {formatSize(size)}) from <b>{source}</b>.
+          {uiText("extractTheEmbeddedImagesOf") + " "}
+          <b style={{ overflowWrap: "anywhere" }}>{file}</b> ({formatSize(size)}
+          {uiText("from") + " "}
+          <b>{source}</b>.
         </p>
         <div className="dialog-field">
-          <span>Target device</span>
+          <span>{uiText("targetDevice")}</span>
           {rows.map((row) => (
             <label key={row.id} className="dialog-check">
               <input
@@ -71,11 +75,11 @@ export function ExtractImagesDialog({
               />
               <span style={{ overflowWrap: "anywhere" }}>
                 {deviceLabel(row, destinations)}
-                {row.connected ? "" : " · unavailable"}
+                {row.connected ? "" : uiText("unavailable")}
               </span>
             </label>
           ))}
-          {rows.length === 0 && <p role="status">No online devices.</p>}
+          {rows.length === 0 && <p role="status">{uiText("noOnlineDevices")}</p>}
         </div>
         <label className="dialog-check">
           <input
@@ -84,7 +88,7 @@ export function ExtractImagesDialog({
             checked={allowRead}
             onChange={(e) => setAllowRead(e.target.checked)}
           />
-          Allow reading and transferring this PDF
+          {uiText("allowReadingAndTransferringThisPdf")}
         </label>
         <label className="dialog-check">
           <input
@@ -92,7 +96,7 @@ export function ExtractImagesDialog({
             checked={allowExtract}
             onChange={(e) => setAllowExtract(e.target.checked)}
           />
-          Allow the target device to receive it and extract its embedded images temporarily
+          {uiText("allowTheTargetDeviceToReceiveIt")}
         </label>
         <p
           style={{
@@ -102,15 +106,14 @@ export function ExtractImagesDialog({
             margin: "4px 0",
           }}
         >
-          Temporary copies are removed when extraction finishes or is cancelled. Save the images
-          before closing this panel. The model never receives these images.
+          {uiText("temporaryCopiesAreRemovedWhenExtractionFinishes")}
         </p>
         <div className="dialog-actions">
           <button type="button" className="btn-secondary" onClick={onClose}>
-            Cancel
+            {uiText("cancel")}
           </button>
           <button type="submit" className="btn-primary" disabled={!valid}>
-            Extract images
+            {uiText("extractImages")}
           </button>
         </div>
       </form>

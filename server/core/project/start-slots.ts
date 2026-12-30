@@ -1,5 +1,5 @@
-import type { Backend } from "agent-team-wire/presets";
-import { modelOption } from "agent-team-wire/protocol/device";
+import type { Backend } from "yoke-wire/presets";
+import { modelOption } from "yoke-wire/protocol/device";
 import type { AgentEntry } from "../workspace/workspace";
 
 // Multiple devices, models and account aliases may all spend the same login's

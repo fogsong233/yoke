@@ -1,3 +1,4 @@
+import { t as uiText, useLocale } from "../i18n";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { StudioProps } from "../studio/types";
 import { FileOpenContext } from "../chat/fileRef";
@@ -25,6 +26,7 @@ function ConversationStream({
   server,
   workspace,
 }: StudioProps & { workspace: Workspace }) {
+  useLocale();
   const { session, composer, inspector } = controllers;
   const { quoteMessage, textareaRef } = composer;
   const active = session.activeWs?.id === workspace.id;
@@ -213,7 +215,7 @@ function ConversationStream({
         className="yoke-stream-scroll"
         ref={scroller}
         role="region"
-        aria-label="Conversation transcript"
+        aria-label={uiText("conversationTranscript")}
         inert={showingSent || !active}
         tabIndex={0}
         onScroll={trackScroll}
@@ -226,20 +228,21 @@ function ConversationStream({
           {member && (
             <div className="yoke-member-filter">
               <span>
-                Showing thread for <strong>@{member.name}</strong>
+                {uiText("showingThreadFor") + " "}
+                <strong>@{member.name}</strong>
               </span>
               <button
                 type="button"
                 className="yoke-head-action"
                 onClick={() => session.selectMember(null)}
               >
-                Show all
+                {uiText("showAll")}
               </button>
             </div>
           )}
           {!loaded || workspace.loadingOlder ? (
             <div className="yoke-history-hint" role="status">
-              {loaded ? "Loading older messages…" : "Loading conversation…"}
+              {loaded ? uiText("loadingOlderMessages") : uiText("loadingConversation")}
             </div>
           ) : active && workspace.hasMore ? (
             <div className="yoke-history-hint">
@@ -249,17 +252,18 @@ function ConversationStream({
                 disabled={!server.connected}
                 onClick={earlier}
               >
-                Load earlier messages{member && ` for @${member.name}`}
+                {uiText("loadEarlierMessages")}
+                {member && uiText("forParameter", { arg1: member.name })}
               </button>
             </div>
           ) : null}
           {loaded && messages.length === 0 && !workspace.loadingOlder && (
             <p className="yoke-empty-stream">
               {member
-                ? `No messages for @${member.name} in loaded history.`
+                ? uiText("noMessagesForParameterInLoadedHistory", { arg1: member.name })
                 : workspace.agents.length
-                  ? "Send a message to start working."
-                  : "Add an agent to get started."}
+                  ? uiText("sendAMessageToStartWorking")
+                  : uiText("addAnAgentToGetStarted")}
             </p>
           )}
           <div className="yoke-transcript-list" data-transcript-list="">

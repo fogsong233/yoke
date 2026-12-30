@@ -420,7 +420,7 @@ describe("uploads and snapshots", () => {
 
   it("rejects an oversized snapshot without publishing it", async () => {
     const cookie = await login();
-    const dir = path.join(base, ".agent-team", "debug");
+    const dir = path.join(base, ".yoke", "debug");
     fs.mkdirSync(dir, { recursive: true });
     const before = fs.readdirSync(dir);
     const res = await request("/debug/snapshot", {
@@ -460,7 +460,7 @@ describe("uploads and snapshots", () => {
     expect((await request(`/${a.url}`)).status).toBe(302);
   });
 
-  it("write a layout snapshot under .agent-team/debug", async () => {
+  it("write a layout snapshot under .yoke/debug", async () => {
     const cookie = await login();
     const res = await request("/debug/snapshot", {
       method: "POST",
@@ -468,7 +468,7 @@ describe("uploads and snapshots", () => {
       body: '{"x":1}',
     });
     const { path: rel } = JSON.parse(res.body.toString()) as { path: string };
-    expect(rel).toMatch(/^\.agent-team\/debug\/snapshot-.*\.json$/);
+    expect(rel).toMatch(/^\.yoke\/debug\/snapshot-.*\.json$/);
     expect(fs.readFileSync(path.join(base, rel), "utf-8")).toBe('{"x":1}');
   });
 });

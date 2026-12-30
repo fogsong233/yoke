@@ -1,3 +1,4 @@
+import { t as uiText } from "../i18n/runtime";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { SurfaceControlView } from "./control";
 import type { SurfaceTransport } from "./transport";
@@ -145,7 +146,7 @@ function openSurface(scope: Scope, initial: SurfaceInfo, publish: (view: View) =
     markInFlight();
     if (!watch.snapshot()) {
       clearInFlight();
-      if (manual) update({ snapshotError: "Could not request a snapshot." });
+      if (manual) update({ snapshotError: uiText("couldNotRequestASnapshot") });
       if (canPoll()) schedulePoll(DEFAULT_SNAPSHOT_POLL_MS);
     }
   }
@@ -177,11 +178,12 @@ function openSurface(scope: Scope, initial: SurfaceInfo, publish: (view: View) =
       case "error":
         if (event.operation === "surface_watch") {
           update({
-            error: event.code === "denied" ? "Screen access denied." : "Screen unavailable.",
+            error:
+              event.code === "denied" ? uiText("screenAccessDenied") : uiText("screenUnavailable2"),
           });
         } else if (event.operation === "surface_snapshot") {
           clearInFlight();
-          update({ snapshotError: "Could not get a snapshot. Refresh and try again." });
+          update({ snapshotError: uiText("couldNotGetASnapshotRefreshAnd") });
           schedulePoll(DEFAULT_SNAPSHOT_POLL_MS);
         }
         break;
@@ -351,7 +353,7 @@ function openSurface(scope: Scope, initial: SurfaceInfo, publish: (view: View) =
         }
       }
       if (input.type === "text" && input.text.length > 16_384) {
-        update({ error: "Remote text is limited to 16,384 characters." });
+        update({ error: uiText("remoteTextIsLimitedTo16384") });
         return false;
       }
       const epoch = positional

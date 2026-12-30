@@ -11,6 +11,7 @@ import {
   readOptional,
   resolveStorage,
   storageSchema,
+  storageLayout,
   type StorageFields,
   type StorageOptions,
 } from "../../server/local/config/storage";
@@ -18,7 +19,9 @@ import { writePrivateFile } from "../../server/local/platform/private-files";
 import { acquireInstance } from "../../server/local/platform/instance";
 
 export { resolveStorage };
-export const dataTrees = [".agent-team", "uploads", "profiles"] as const;
+export function dataTrees(base: string) {
+  return [storageLayout(base).name, "uploads", "profiles"] as const;
+}
 export type Location = ReturnType<typeof resolveStorage>;
 
 export function installation(options: StorageOptions = {}) {
@@ -129,7 +132,9 @@ export function purge(options: StorageOptions = {}) {
   const release = acquireInstance(root);
   try {
     verifyFile(configPath, raw);
-    const trees = dataTrees.map((name) => join(root, name)).filter((path) => existsSync(path));
+    const trees = dataTrees(root)
+      .map((name) => join(root, name))
+      .filter((path) => existsSync(path));
     for (const tree of trees) {
       if (
         !lstatSync(tree).isDirectory() ||

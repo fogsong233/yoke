@@ -1,10 +1,11 @@
+import { parseInbox } from "yoke-wire/state-names";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { z } from "zod";
-import { PDF_BYTES, preparePdf, type SelectedPdf } from "agent-team-wire/protocol/task-pdf";
-import { transferRequest, type TransferEndpoint } from "agent-team-wire/protocol/transfer";
-import { peerOwner, poolCommand } from "agent-team-wire/transport/pool-signal";
+import { PDF_BYTES, preparePdf, type SelectedPdf } from "yoke-wire/protocol/task-pdf";
+import { transferRequest, type TransferEndpoint } from "yoke-wire/protocol/transfer";
+import { peerOwner, poolCommand } from "yoke-wire/transport/pool-signal";
 import type { LocalEndpoint } from "./transfer/endpoint";
 import { sameFile } from "./scoped-folder";
 import type { PrivateFiles } from "./platform/files";
@@ -13,7 +14,7 @@ import { extractPdf, pdfProgram } from "./pdf-images";
 
 function staging(files: PrivateFiles) {
   const parent = fs.realpathSync(tmpdir());
-  const root = fs.mkdtempSync(path.join(parent, "arteam-pdf-"));
+  const root = fs.mkdtempSync(path.join(parent, "yoke-pdf-"));
   const stat = fs.lstatSync(root, { bigint: true });
   if (process.platform === "win32") files.restrictDirectory(root);
   return {
@@ -138,7 +139,7 @@ export class PdfJobs {
       request.size > 0 &&
       request.size <= PDF_BYTES &&
       /\.pdf$/i.test(request.name) &&
-      /^\.agent-team\/inbox\/[a-f0-9-]{36}$/.test(request.dir)
+      parseInbox(request.dir) !== undefined
     ) {
       job.started = true;
       const created = await job.files(request);

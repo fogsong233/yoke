@@ -5,8 +5,8 @@ import https from "node:https";
 import * as path from "node:path";
 import net from "node:net";
 import type { McpServerSpec } from "avionics";
-import { nodeProxy } from "agent-team-wire/config";
-import type { PluginProbe, PluginScript } from "agent-team-wire/protocol/plugin";
+import { nodeProxy } from "yoke-wire/config";
+import type { PluginProbe, PluginScript } from "yoke-wire/protocol/plugin";
 import {
   containsSecrets,
   ordinaryPath,

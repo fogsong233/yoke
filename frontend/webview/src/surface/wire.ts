@@ -1,9 +1,6 @@
-import { kernel } from "agent-team-wire/kernel/runtime";
-import type {
-  SurfaceInputReceipt,
-  SurfaceWatchFailureCode,
-} from "agent-team-wire/protocol/surface";
-import { readInputReceipt } from "agent-team-wire/protocol/input-receipt";
+import { kernel } from "yoke-wire/kernel/runtime";
+import type { SurfaceInputReceipt, SurfaceWatchFailureCode } from "yoke-wire/protocol/surface";
+import { readInputReceipt } from "yoke-wire/protocol/input-receipt";
 import type {
   SurfaceEvent,
   SurfaceFrameMeta,

@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import type { PermissionRule } from "agent-team-wire/protocol/permissions";
+import type { PermissionRule } from "yoke-wire/protocol/permissions";
 import {
   inheritedRestrictions,
   presets,

@@ -6,7 +6,7 @@ import type {
   Response as ResponseClass,
 } from "@cloudflare/workers-types";
 import { z } from "zod";
-import { format } from "agent-team-wire/protocol/image";
+import { format } from "yoke-wire/protocol/image";
 import type { RemoteHost } from "../core/remote";
 import type { MessageImage } from "../core/workspace/workspace";
 import { json, limitedBody } from "./http";

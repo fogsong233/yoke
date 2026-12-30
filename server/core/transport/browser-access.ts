@@ -1,6 +1,6 @@
-import { PeerFailure } from "agent-team-wire/protocol/failure";
+import { PeerFailure } from "yoke-wire/protocol/failure";
 import { createHash } from "node:crypto";
-import { peerClientId } from "agent-team-wire/transport/pool-signal";
+import { peerClientId } from "yoke-wire/transport/pool-signal";
 
 export type BrowserSession = { id: string; allowed: () => boolean; shared?: true };
 export type BrowserAccess = { session: BrowserSession; page?: string };

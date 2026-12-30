@@ -1,3 +1,4 @@
+import { t as uiText, useLocale } from "../i18n";
 import { useEffect, useState } from "react";
 import type { AgentInfo, Workspace } from "../state/useServer";
 import { agentState } from "../workspace/agents";
@@ -27,6 +28,7 @@ export function AgentTasks({
   agent: AgentInfo;
   actions: TaskActions;
 }) {
+  useLocale();
   const now = useNow(1000);
   return (
     <div className="tp-tasks">
@@ -39,29 +41,32 @@ export function AgentTasks({
           {t.since > 0 && <span className="tp-when">{elapsed(now - t.since)}</span>}
           <button
             className="panel-btn danger tp-stop"
-            aria-label={`Stop ${t.description || t.id}`}
+            aria-label={uiText("stopParameter", { arg1: t.description || t.id })}
             onClick={() => actions.onStopTask(w.id, a.id, t.id)}
           >
-            Stop
+            {uiText("stop")}
           </button>
         </div>
       ))}
       {a.wake && (
         <div className="tp-task tp-wake">
-          <span className="tp-type t-wake">wake-up</span>
+          <span className="tp-type t-wake">{uiText("wakeUp")}</span>
           <span className="tp-desc" title={a.wake.reason}>
-            {a.wake.reason || "scheduled wake-up"}
+            {a.wake.reason || uiText("scheduledWakeUp")}
           </span>
           <span className="tp-when">
-            {clock(a.wake.at)} · {a.wake.at > now ? `in ${soon(a.wake.at - now)}` : "due"}
+            {clock(a.wake.at)} ·{" "}
+            {a.wake.at > now
+              ? uiText("inParameter", { arg1: soon(a.wake.at - now) })
+              : uiText("due")}
           </span>
           {canCancelWake(a) && (
             <button
               className="panel-btn danger tp-stop"
-              title="A wake-up lives in the session's CLI process: cancelling closes it, and the session resumes on the next message"
+              title={uiText("aWakeUpLivesInTheSession")}
               onClick={() => actions.onCancelWake(w.id, a.id)}
             >
-              Cancel
+              {uiText("cancel")}
             </button>
           )}
         </div>

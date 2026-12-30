@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { surfaceCaptureProfiles, type SurfaceLease } from "agent-team-wire/protocol/surface";
+import { surfaceCaptureProfiles, type SurfaceLease } from "yoke-wire/protocol/surface";
 import { desktopAction, DesktopDriver } from "../../src/desktop/driver";
 import { ProcessDesktop, type NativeReply, type NativeRequest } from "../../src/desktop/native";
 import { SurfaceManager, type SurfaceActionContext } from "../../src/surface/manager";

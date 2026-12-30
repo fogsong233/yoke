@@ -4,7 +4,7 @@
 // the end of each (table rows or bullets), and a README with the 速查 table.
 // Only reads the list; writes the modules and a report of what did not fit
 // into a fresh directory, to be looked over before its .toml files are
-// copied into .agent-team/projects/<id>/issues/ (the files, not the
+// copied into .yoke/projects/<id>/issues/ (the files, not the
 // directory: a module dir one level down shows as an error).
 //
 //   npm run import-issues -- <list dir> <out dir> [<objectives dir>]

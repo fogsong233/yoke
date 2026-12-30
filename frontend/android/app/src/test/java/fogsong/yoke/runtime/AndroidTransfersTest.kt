@@ -254,7 +254,7 @@ class AndroidTransfersTest {
         assertTrue(opened.getBoolean("rtc"))
         val readerId = opened.getString("id")
 
-        val inboxDir = ".agent-team/inbox/${UUID.randomUUID()}"
+        val inboxDir = ".yoke/inbox/${UUID.randomUUID()}"
         val created = transfers.handleTransfer(
             json("cwd" to ws.absolutePath, "request" to json("op" to "create", "dir" to inboxDir, "name" to "received.zip", "size" to payload.size)),
         )
@@ -294,7 +294,7 @@ class AndroidTransfersTest {
         assertEquals("", emptyRead.getString("data"))
         assertEquals(sha256Hex(ByteArray(0)), emptyRead.getString("sha256"))
 
-        val emptyInbox = ".agent-team/inbox/${UUID.randomUUID()}"
+        val emptyInbox = ".yoke/inbox/${UUID.randomUUID()}"
         val emptyCreate = transfers.handleTransfer(json("cwd" to ws.absolutePath, "request" to json("op" to "create", "dir" to emptyInbox, "name" to "zero.bin", "size" to 0)))
         val emptyCommit = transfers.handleTransfer(json("cwd" to ws.absolutePath, "request" to json("op" to "commit", "id" to emptyCreate.getString("id"), "sha256" to sha256Hex(ByteArray(0)))))
         assertEquals("$emptyInbox/zero.bin", emptyCommit.getString("path"))
@@ -303,7 +303,7 @@ class AndroidTransfersTest {
 
     @Test fun checksumMismatchCancelAndSecurityChecksCleanUpStagingAndRejectEscapes() {
         val ws = File(storage, "sec").apply { mkdir() }
-        val inboxDir = ".agent-team/inbox/${UUID.randomUUID()}"
+        val inboxDir = ".yoke/inbox/${UUID.randomUUID()}"
         val created = transfers.handleTransfer(
             json("cwd" to ws.absolutePath, "request" to json("op" to "create", "dir" to inboxDir, "name" to "bad.zip", "size" to 4)),
         )
@@ -319,7 +319,7 @@ class AndroidTransfersTest {
         assertFalse("Empty inbox uuid dir must be removed on failure", File(ws, inboxDir).exists())
 
         // Cancel removes staging and is idempotent.
-        val cancelInbox = ".agent-team/inbox/${UUID.randomUUID()}"
+        val cancelInbox = ".yoke/inbox/${UUID.randomUUID()}"
         val c2 = transfers.handleTransfer(
             json("cwd" to ws.absolutePath, "request" to json("op" to "create", "dir" to cancelInbox, "name" to "c.zip", "size" to 10)),
         )
@@ -332,7 +332,7 @@ class AndroidTransfersTest {
         assertThrows(IllegalStateException::class.java) {
             transfers.handleTransfer(json("cwd" to ws.absolutePath, "request" to json("op" to "create", "dir" to ".", "name" to "exists.txt", "size" to 1)))
         }
-        for (badName in listOf(".env", ".git", "..", "a/b", "a\\b", ".agent-team")) {
+        for (badName in listOf(".env", ".git", "..", "a/b", "a\\b", ".yoke")) {
             assertThrows(badName, IllegalArgumentException::class.java) {
                 transfers.handleTransfer(json("cwd" to ws.absolutePath, "request" to json("op" to "create", "dir" to ".", "name" to badName, "size" to 1)))
             }
@@ -425,7 +425,7 @@ class AndroidTransfersTest {
         ).get(5, TimeUnit.SECONDS)
         assertEquals("ok", acceptReply.getString("op"))
 
-        val inboxDir = ".agent-team/inbox/${UUID.randomUUID()}"
+        val inboxDir = ".yoke/inbox/${UUID.randomUUID()}"
         val data = "hello-over-webrtc-data-channel!".toByteArray()
         val expectedSha = sha256Hex(data)
         val created = transfers.handleTransfer(
@@ -578,7 +578,7 @@ class AndroidTransfersTest {
 
         // Same-device rtc op=local.
         val open = transfers.handleTransfer(json("cwd" to ws.absolutePath, "principal" to principal, "request" to json("op" to "open", "path" to "src.txt")))
-        val inbox = ".agent-team/inbox/${UUID.randomUUID()}"
+        val inbox = ".yoke/inbox/${UUID.randomUUID()}"
         val create = transfers.handleTransfer(
             json("cwd" to ws.absolutePath, "principal" to principal, "request" to json("op" to "create", "dir" to inbox, "name" to "dst.txt", "size" to payload.size)),
         )

@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { spawnSync } from "node:child_process";
 import TOML from "@iarna/toml";
-import { bindStorage, configurationFile } from "agent-team-wire/runtime-storage";
+import { bindStorage, configurationFile } from "yoke-wire/runtime-storage";
 import {
   bindDirectory,
   bootstrap,
@@ -133,7 +133,7 @@ it("refuses another process, tolerates a stale PID, and does not rebind while lo
 it("copies all data trees byte-for-byte before redirecting, leaves the original and rejects nested targets", () => {
   const { root, env, config, base } = fixture();
   writeFileSync(config, legacy);
-  for (const tree of dataTrees) {
+  for (const tree of dataTrees(base)) {
     mkdirSync(join(base, tree, "cache"), { recursive: true });
     writeFileSync(join(base, tree, "cache", "history.db"), Buffer.from([1, 8, 0, 255, 7]));
   }
@@ -157,7 +157,7 @@ it("copies all data trees byte-for-byte before redirecting, leaves the original 
   expect(bootstrap({ env })).toMatchObject({ data_dir: target, config_path: config });
   expect(readFileSync(pointer, "utf8")).toBe(before);
   expect(readFileSync(config, "utf8").startsWith(legacy)).toBe(true);
-  for (const tree of dataTrees) {
+  for (const tree of dataTrees(base)) {
     const name = join(tree, "cache", "history.db");
     expect(readFileSync(join(target, name))).toEqual(readFileSync(join(base, name)));
   }
@@ -169,12 +169,12 @@ it("purges only bound Yoke trees, never unrelated project files", () => {
   const { bootstrap: pointer } = bindDirectory({ env, explicit: base, installDir });
   const keep = join(base, "important");
   writeFileSync(keep, "keep");
-  for (const tree of dataTrees) mkdirSync(join(base, tree));
+  for (const tree of dataTrees(base)) mkdirSync(join(base, tree));
   purge({ env });
   expect(existsSync(pointer)).toBe(false);
   expect(existsSync(config)).toBe(false);
   expect(readFileSync(keep, "utf8")).toBe("keep");
-  for (const tree of dataTrees) expect(existsSync(join(base, tree))).toBe(false);
+  for (const tree of dataTrees(base)) expect(existsSync(join(base, tree))).toBe(false);
 });
 
 it("locks the destination and active binding, without creating a lock beside an external configuration", () => {

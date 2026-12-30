@@ -1,4 +1,4 @@
-import { pluginClientTypes } from "agent-team-wire/protocol/plugin";
+import { pluginClientTypes } from "yoke-wire/protocol/plugin";
 import type { Libraries } from "./libraries";
 import type { PermissionPolicy } from "./permissions/policy";
 import { Permissions } from "./permissions/service";

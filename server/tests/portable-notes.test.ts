@@ -11,7 +11,7 @@ import { Libraries } from "../core/libraries";
 import { openSource } from "../../scripts/device-runtime";
 import { Auth } from "../local/auth";
 import { deviceFile } from "../../node/src/repo/device-file";
-import type { FileQuery } from "agent-team-wire/protocol/files";
+import type { FileQuery } from "yoke-wire/protocol/files";
 import { HttpHandler } from "../local/http";
 import { RemoteHost } from "../core/remote";
 import { FakeHost } from "./fakes";
@@ -37,7 +37,7 @@ it.each(["self-hosted", "Cloudflare"])(
     const snapshot = source.snapshot();
     const project = snapshot.projects[0].id;
     const workspace = snapshot.workspaces.find((w) => w.projectLink?.role === "worker")!.id;
-    const shared = join(base, ".agent-team", "projects", project, "notes");
+    const shared = join(base, ".yoke", "projects", project, "notes");
     mkdirSync(join(base, "notes"));
     writeFileSync(join(base, "notes", "both.md"), "workspace");
     writeFileSync(join(shared, "both.md"), "project");

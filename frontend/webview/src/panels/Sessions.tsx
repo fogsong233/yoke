@@ -1,3 +1,4 @@
+import { t as uiText, useLocale } from "../i18n";
 import { useState } from "react";
 import type { Collection } from "../core/catalog";
 import { deviceLabel } from "../core/device-label";
@@ -22,8 +23,9 @@ export function Sessions({
   open: (id: string) => void;
   startDrag: StartDrag;
 }) {
+  useLocale();
   const [expanded, set] = useState(new Map<string, boolean>());
-  if (!group) return <p className="panel-note">Select a project or start a chat.</p>;
+  if (!group) return <p className="panel-note">{uiText("selectAProjectOrStartAChat")}</p>;
   const filter = query?.trim().toLocaleLowerCase();
   const showArchived = expanded.get(group.key) ?? group.archived.some((w) => w.id === selected);
   const matches = (ws: Workspace) =>
@@ -71,7 +73,13 @@ export function Sessions({
           <span
             className="live-dot"
             data-attention={waiting}
-            aria-label={ws.unread ? `${ws.unread} unread` : waiting ? "Needs attention" : state}
+            aria-label={
+              ws.unread
+                ? uiText("parameterUnread", { arg1: ws.unread })
+                : waiting
+                  ? uiText("needsAttention")
+                  : state
+            }
           />
         )}
       </button>
@@ -88,13 +96,15 @@ export function Sessions({
             aria-expanded={showArchived}
             onClick={() => set(new Map(expanded).set(group.key, !showArchived))}
           >
-            <Icon name={showArchived ? "chevronDown" : "chevron"} /> Archived{" "}
-            <small>{archived.length}</small>
+            <Icon name={showArchived ? "chevronDown" : "chevron"} />
+            {" " + uiText("archived3")} <small>{archived.length}</small>
           </button>
           {(showArchived || filter) && archived.map(row)}
         </>
       )}
-      {!live.length && !archived.length && <p className="panel-note">No matching sessions</p>}
+      {!live.length && !archived.length && (
+        <p className="panel-note">{uiText("noMatchingSessions")}</p>
+      )}
     </>
   );
 }

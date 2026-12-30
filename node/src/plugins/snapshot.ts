@@ -1,3 +1,5 @@
+import { storageLayout } from "../platform/state-storage";
+import { isStateName } from "yoke-wire/state-names";
 import { createHash, randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import * as fs from "node:fs";
@@ -13,14 +15,13 @@ import {
   type PluginManifest,
   type PluginScope,
   type PluginUi,
-} from "agent-team-wire/protocol/plugin";
+} from "yoke-wire/protocol/plugin";
 import { validateWebApp, webAssetType } from "./web-app";
 
 export const packageDirs = ["scripts", "mcp", "widgets"] as const;
 const maxFile = webAppAssetLimit;
 const maxPackage = webAppPackageLimit;
 const maxFiles = 384;
-const at = ".agent-team";
 export type Draft = Record<string, string | null>;
 export type Package = {
   manifest: PluginManifest;
@@ -74,9 +75,10 @@ export function ordinaryPath(root: string, relative: string) {
 }
 
 export function stagePath(root: string, input: string) {
-  if (!input.startsWith(at + "/")) throw Error("Stage paths must be inside .agent-team/");
-  const relative = assetPath(input.slice(at.length + 1));
-  ordinaryPath(root, input);
+  const [name, ...parts] = input.split("/");
+  if (!isStateName(name)) throw Error("Stage paths must be inside the project plugin directory");
+  const relative = assetPath(parts.join("/"));
+  ordinaryPath(storageLayout(root).root, relative);
   if (relative !== "plugin.toml" && !packageDirs.some((dir) => relative.startsWith(dir + "/"))) {
     throw Error("Stage paths must belong to the plugin manifest or its assets");
   }
@@ -188,12 +190,16 @@ export function referenceNames(allowlist?: readonly string[]) {
   const raw =
     allowlist !== undefined
       ? allowlist
-      : (process.env.ARTEAM_PLUGIN_ENV_ALLOWLIST ?? "").split(/[,\s]+/);
+      : (
+          process.env.YOKE_PLUGIN_ENV_ALLOWLIST ??
+          process.env.ARTEAM_PLUGIN_ENV_ALLOWLIST ??
+          ""
+        ).split(/[,\s]+/);
   return [...new Set(raw.filter((name) => /^[A-Za-z_][A-Za-z0-9_]{0,127}$/.test(name)))].sort();
 }
 
 const prohibitedEnv =
-  /^(NODE_|LD_|DYLD_|BUN_|DENO_|PATH$|SYSTEMROOT$|SYSTEMDRIVE$|COMSPEC$|ELECTRON_|UV_|ARTEAM_)/i;
+  /^(NODE_|LD_|DYLD_|BUN_|DENO_|PATH$|SYSTEMROOT$|SYSTEMDRIVE$|COMSPEC$|ELECTRON_|UV_|YOKE_|ARTEAM_|AGENT_TEAM_)/i;
 export function pluginEnv(
   refs: NonNullable<PluginManifest["env_refs"]>,
   allowlist?: readonly string[],
@@ -339,8 +345,9 @@ export function loadSnapshot(
   allowlist?: readonly string[],
 ): Snapshot {
   const root = fs.realpathSync(scope.root);
-  for (const file of Object.keys(draft)) stagePath(root, at + "/" + file);
-  const files = collect(ordinaryPath(root, at), draft);
+  const layout = storageLayout(root);
+  for (const file of Object.keys(draft)) stagePath(root, [layout.name, file].join("/"));
+  const files = collect(layout.root, draft);
   const plugin =
     typeof files["plugin.toml"] === "string"
       ? {

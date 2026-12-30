@@ -1,3 +1,4 @@
+import { t as uiText, useLocale } from "../i18n";
 import { useEffect, useRef, useState } from "react";
 import type { AgentInfo } from "../state/useServer";
 import { useDialogKeys, useOverlayDismiss } from "./dialogs";
@@ -24,6 +25,7 @@ export function UpgradeTaskDialog({
   onUpgrade: (name: string, path?: string) => void;
   onClose: () => void;
 }) {
+  useLocale();
   const inputRef = useRef<HTMLInputElement>(null);
   const [dirPath, setDirPath] = useState("");
   const [suggestOpen, setSuggestOpen] = useState(false);
@@ -101,7 +103,7 @@ export function UpgradeTaskDialog({
         className="dialog"
         role="dialog"
         aria-modal="true"
-        aria-label="Upgrade to project"
+        aria-label={uiText("upgradeToProject")}
         onClick={(e) => e.stopPropagation()}
         onSubmit={(e) => {
           e.preventDefault();
@@ -109,18 +111,18 @@ export function UpgradeTaskDialog({
           onUpgrade(inputRef.current?.value.trim() || currentName, trimmedPath || undefined);
         }}
       >
-        <div className="dialog-title">Upgrade to project</div>
+        <div className="dialog-title">{uiText("upgradeToProject")}</div>
         <p className="dialog-body" aria-live="polite">
           {trimmedPath
-            ? "This chat becomes the project leader. Agents start fresh sessions with folder access, Git and plugins. Project tools can expose earlier messages to workers."
-            : "This chat becomes the project leader. Leave the folder blank to keep your current sessions. Workers can use the shared board and notes."}
+            ? uiText("thisChatBecomesTheProjectLeaderAgents")
+            : uiText("thisChatBecomesTheProjectLeaderLeave")}
         </p>
         <label className="dialog-field">
-          <span>Project name</span>
+          <span>{uiText("projectName")}</span>
           <input ref={inputRef} defaultValue={currentName} maxLength={160} autoFocus />
         </label>
         <label className="dialog-field path-field">
-          <span>Workspace folder (optional)</span>
+          <span>{uiText("workspaceFolderOptional")}</span>
           <input
             value={dirPath}
             onChange={(e) => handlePathChange(e.target.value)}
@@ -133,7 +135,7 @@ export function UpgradeTaskDialog({
             onBlur={() => {
               blurTimerRef.current = setTimeout(() => setSuggestOpen(false), 150);
             }}
-            placeholder="Leave empty for folderless, or e.g. ~/projects/app"
+            placeholder={uiText("leaveEmptyForFolderlessOrEG")}
             autoComplete="off"
             spellCheck={false}
           />
@@ -156,18 +158,19 @@ export function UpgradeTaskDialog({
         </label>
         {trimmedPath && agents.length > 0 && (
           <p className="dialog-body">
-            Folder access will be granted to: {agents.map((a) => a.name).join(", ")}.
+            {uiText("folderAccessWillBeGrantedTo") + " "}
+            {agents.map((a) => a.name).join(", ")}.
           </p>
         )}
         {needsReview && (
           <p className="dialog-body" role="status">
-            Conversation members changed while this dialog was open.{" "}
+            {uiText("conversationMembersChangedWhileThisDialogWas")}{" "}
             <button
               type="button"
               className="btn-secondary"
               onClick={() => setReviewedKey(accessKey)}
             >
-              Confirm updated access
+              {uiText("confirmUpdatedAccess")}
             </button>
           </p>
         )}
@@ -176,15 +179,15 @@ export function UpgradeTaskDialog({
         )}
         {!hostConnected && (
           <p className="dialog-body" role="status">
-            Waiting for this device to reconnect.
+            {uiText("waitingForThisDeviceToReconnect")}
           </p>
         )}
         <div className="dialog-actions">
           <button type="button" className="btn-secondary" onClick={onClose}>
-            Cancel
+            {uiText("cancel")}
           </button>
           <button type="submit" className="btn-primary" disabled={!canSubmit}>
-            Upgrade
+            {uiText("upgrade")}
           </button>
         </div>
       </form>

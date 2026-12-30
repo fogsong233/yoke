@@ -174,26 +174,26 @@ class MarkdownParserTest {
     @Test
     fun backtickLinkDoesNotEmitNestedCodeFileRefAndBareFileAutolinkWorks() {
         val md = """
-            See [`library.ts`](file:///D:/agent-team/server/local/library/library.ts)
-            and [**`cwd-tracker.ts`**](file:///D:/agent-team/server/core/workspace/cwd-tracker.ts#L10-L20)
-            and bare file:///D:/agent-team/server/index.ts#L5-L9 here.
+            See [`library.ts`](file:///D:/yoke/server/local/library/library.ts)
+            and [**`cwd-tracker.ts`**](file:///D:/yoke/server/core/workspace/cwd-tracker.ts#L10-L20)
+            and bare file:///D:/yoke/server/index.ts#L5-L9 here.
         """.trimIndent()
         val p = MarkdownParser.parse(md).single() as MdBlock.Paragraph
         val links = p.inlines.filterIsInstance<MdInline.Link>()
         assertEquals(
-            "D:/agent-team/server/local/library/library.ts",
+            "D:/yoke/server/local/library/library.ts",
             links[0].fileRef,
         )
         assertNull((links[0].children.single() as MdInline.Code).fileRef)
         assertEquals(
-            "D:/agent-team/server/core/workspace/cwd-tracker.ts#L10-L20",
+            "D:/yoke/server/core/workspace/cwd-tracker.ts#L10-L20",
             links[1].fileRef,
         )
         val strong = links[1].children.single() as MdInline.Strong
         assertNull((strong.children.single() as MdInline.Code).fileRef)
         assertTrue(
             "Expected bare file:/// autolink with fileRef, got: $links",
-            links.size >= 3 && links[2].fileRef == "D:/agent-team/server/index.ts#L5-L9",
+            links.size >= 3 && links[2].fileRef == "D:/yoke/server/index.ts#L5-L9",
         )
     }
 

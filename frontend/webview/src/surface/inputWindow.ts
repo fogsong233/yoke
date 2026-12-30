@@ -1,6 +1,6 @@
-import { InputSender } from "agent-team-wire/kernel/machines";
-import * as K from "agent-team-wire/kernel/bindings";
-import type { SurfaceInputReceipt } from "agent-team-wire/protocol/surface";
+import { InputSender } from "yoke-wire/kernel/machines";
+import * as K from "yoke-wire/kernel/bindings";
+import type { SurfaceInputReceipt } from "yoke-wire/protocol/surface";
 import type { SurfaceAction } from "./types";
 
 type Packet = Extract<SurfaceAction, { type: "surface_human_input" }>;

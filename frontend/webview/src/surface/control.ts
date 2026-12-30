@@ -1,4 +1,5 @@
-import type { SurfaceInputReceipt } from "agent-team-wire/protocol/surface";
+import { t as uiText } from "../i18n/runtime";
+import type { SurfaceInputReceipt } from "yoke-wire/protocol/surface";
 import { InputWindow } from "./inputWindow";
 import type {
   SurfaceAction,
@@ -94,7 +95,7 @@ export class SurfaceControl {
     if (this.owner?.leaseId !== lease.leaseId) return;
     this.clearOwner();
     this.retiredLeases.retire(lease);
-    this.error = "Input confirmation lost. Take control again.";
+    this.error = uiText("inputConfirmationLostTakeControlAgain");
     this.send({ type: "surface_lease_revoke", leaseId: lease.leaseId, reason: "input_reset" });
     this.changed();
   }
@@ -151,7 +152,7 @@ export class SurfaceControl {
     this.pending = pending;
     if (pending)
       this.confirmation = setTimeout(() => {
-        this.error = "The device has yet to confirm the control change.";
+        this.error = uiText("theDeviceHasYetToConfirmThe");
         if (pending.kind !== "takeover") this.setPending();
         this.synchronize();
         this.changed();
@@ -201,7 +202,7 @@ export class SurfaceControl {
     if (this.pending?.kind === "stop") {
       this.setPending();
       if (surface.controlMode !== "idle")
-        this.error = "The device still reports an active controller.";
+        this.error = uiText("theDeviceStillReportsAnActiveController");
     }
     const request = this.pending;
     this.stateChanged(surface);
@@ -289,7 +290,7 @@ export class SurfaceControl {
       this.pending === pending
     ) {
       this.setPending();
-      this.error = "Could not request control.";
+      this.error = uiText("couldNotRequestControl");
       this.changed();
     }
   }
@@ -305,8 +306,8 @@ export class SurfaceControl {
     this.setPending();
     this.error =
       this.surface?.kind === "android"
-        ? "The phone denied control. Check accessibility permissions and try again."
-        : "The device denied control.";
+        ? uiText("thePhoneDeniedControlCheckAccessibilityPermissions")
+        : uiText("theDeviceDeniedControl");
     this.changed();
   }
 
@@ -326,7 +327,7 @@ export class SurfaceControl {
     if (this.pending !== pending) return;
     if (!this.send({ type: "surface_lease_revoke", leaseId: lease.leaseId, reason: "hand-back" })) {
       this.setPending();
-      this.error = "Could not return control.";
+      this.error = uiText("couldNotReturnControl");
       this.changed();
     }
   }
@@ -344,7 +345,7 @@ export class SurfaceControl {
       queueMicrotask(() => this.requestState());
     } else {
       this.setPending();
-      this.error = "Could not revoke control.";
+      this.error = uiText("couldNotRevokeControl");
       this.changed();
     }
   }

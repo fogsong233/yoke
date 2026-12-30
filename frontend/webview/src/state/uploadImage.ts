@@ -1,3 +1,4 @@
+import { t as uiText } from "../i18n/runtime";
 export function imageCandidate(file: File) {
   return (
     file.type.startsWith("image/") ||
@@ -20,7 +21,7 @@ async function compressToBlob(file: File, maxDim = 1600, quality = 0.85): Promis
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
     return await new Promise<Blob>((resolve, reject) => {
-      timer = setTimeout(() => reject(new Error("Compression timeout")), 10000);
+      timer = setTimeout(() => reject(new Error(uiText("compressionTimeout"))), 10000);
       img.onload = () => {
         try {
           let { width, height } = img;
@@ -46,7 +47,7 @@ async function compressToBlob(file: File, maxDim = 1600, quality = 0.85): Promis
         }
       };
       img.onerror = () => {
-        reject(new Error(`Failed to load image: ${file.name}`));
+        reject(new Error(uiText("imageReadError", { name: file.name })));
       };
       img.src = src;
     });
@@ -87,8 +88,7 @@ export async function uploadImage(file: File): Promise<{ name: string; url: stri
   const cached = hosted && convertedImages.get(file);
   let body = cached || (original ? file : await compressToBlob(file).catch(() => file));
   let res = await send(body);
-  const invalid = () =>
-    new Error("Cannot read this image. Try a screenshot or export it as JPEG or PNG.");
+  const invalid = () => new Error(uiText("cannotReadThisImageTryAScreenshot"));
   if (original && body === file && res.status === 415) {
     body = await compressToBlob(file).catch(() => {
       throw invalid();
@@ -98,7 +98,7 @@ export async function uploadImage(file: File): Promise<{ name: string; url: stri
   if (res.status === 415) throw invalid();
   if (!res.ok) {
     const detail = (await res.json().catch(() => null)) as { error?: string } | null;
-    throw new Error(detail?.error || `Upload failed: ${res.status}`);
+    throw new Error(detail?.error || uiText("uploadStatusError", { status: res.status }));
   }
   if (hosted && body !== file) convertedImages.set(file, body);
   const uploaded = (await res.json()) as { name: string; url: string };

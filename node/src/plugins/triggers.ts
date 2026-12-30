@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { compileCron } from "agent-team-wire/protocol/cron";
+import { compileCron } from "yoke-wire/protocol/cron";
 import {
   gateResult,
   gateStatus,
@@ -13,7 +13,7 @@ import {
   type PluginTrigger,
   type TriggerSource,
   type TriggerStatus,
-} from "agent-team-wire/protocol/plugin";
+} from "yoke-wire/protocol/plugin";
 import { materialize, runScript } from "./runner";
 import { runReadonly } from "./readonly";
 import { writeAtomic, type Snapshot } from "./snapshot";

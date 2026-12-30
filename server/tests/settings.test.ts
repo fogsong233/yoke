@@ -119,7 +119,7 @@ turn_secret = "cfg-secret"
       path.resolve("/base/dir", "relative-web"),
     );
     expect(resolveIceOptions(configured, env)).toEqual({
-      AGENT_TEAM_STUN: "stun:cfg.example.com:3478",
+      YOKE_STUN: "stun:cfg.example.com:3478",
       TURN_KEY_ID: "env-key",
       TURN_KEY_API_TOKEN: "env-token",
       TURN_URLS: "turns:env.turn:5349",
@@ -131,7 +131,7 @@ turn_secret = "cfg-secret"
     expect(resolveServerHost(empty, env)).toBe("10.0.0.1");
     expect(resolveServerWebDir(empty, "/base/dir", env)).toBe("/env/web");
     expect(resolveIceOptions(empty, env)).toEqual({
-      AGENT_TEAM_STUN: "stun:env.example.com:3478",
+      YOKE_STUN: "stun:env.example.com:3478",
       TURN_KEY_ID: "env-key",
       TURN_KEY_API_TOKEN: "env-token",
       TURN_URLS: "turns:env.turn:5349",

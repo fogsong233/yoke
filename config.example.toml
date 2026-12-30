@@ -12,14 +12,14 @@
 # Server settings (each key overrides its corresponding env var when set)
 [server]
 enabled = true
-# port = 9800            # overrides AGENT_TEAM_PORT
-# host = "0.0.0.0"       # overrides AGENT_TEAM_HOST
-# web_dir = "./webview"  # overrides AGENT_TEAM_WEB_DIR
-# debug = false          # overrides AGENT_TEAM_DEBUG=1
+# port = 9800            # overrides YOKE_PORT
+# host = "0.0.0.0"       # overrides YOKE_HOST
+# web_dir = "./webview"  # overrides YOKE_WEB_DIR
+# debug = false          # overrides YOKE_DEBUG=1
 # URL for remote image/file uploads (optional)
 # remote_uploads_url = "http://your-server/uploads"
 
-# Optional Center ICE / TURN configuration (overrides AGENT_TEAM_STUN / TURN_*)
+# Optional Center ICE / TURN configuration (overrides YOKE_STUN / TURN_*)
 # [rtc]
 # stun = "stun:stun.cloudflare.com:3478"
 # turn_urls = "turns:turn.example.com:5349"
@@ -59,9 +59,9 @@ enabled = true
 # url = "wss://panel.example.org/api/node"
 # proxy = "http://127.0.0.1:7897"
 # codex_home = "/home/me/.codex"        # overrides CODEX_HOME
-# pdfimages = "/usr/bin/pdfimages"      # overrides AGENT_TEAM_PDFIMAGES
-# plugin_env_allowlist = ["MY_API_KEY"] # overrides ARTEAM_PLUGIN_ENV_ALLOWLIST
-# debug = false                         # overrides AGENT_TEAM_DEBUG=1
+# pdfimages = "/usr/bin/pdfimages"      # overrides YOKE_PDFIMAGES
+# plugin_env_allowlist = ["MY_API_KEY"] # overrides YOKE_PLUGIN_ENV_ALLOWLIST
+# debug = false                         # overrides YOKE_DEBUG=1
 # token = "..."
 
 # Optional read-only folders for the browser's Devices menu. Configure on
@@ -125,9 +125,9 @@ type = "local"
 #
 # Company remote Linux <- SSH -R <- macOS Chrome (see docs/browser-control.md):
 # Option A (recommended on multi-user Linux): reverse-forward a 0600 Unix socket
-# with `node browser-bridge.mjs --ssh <host> --remote-socket ~/.cache/agent-team/cdp.sock`
+# with `node browser-bridge.mjs --ssh <host> --remote-socket ~/.cache/yoke/cdp.sock`
 # [browser]
-# socket = "~/.cache/agent-team/cdp.sock"
+# socket = "~/.cache/yoke/cdp.sock"
 #
 # Option B (fallback when sshd disables streamlocal forwarding): loopback TCP + token
 # [browser]

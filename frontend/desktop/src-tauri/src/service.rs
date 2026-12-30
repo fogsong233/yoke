@@ -1,3 +1,4 @@
+use crate::ui_error::UiError;
 #[cfg(target_os = "linux")]
 use std::{env, fs, path::PathBuf, process::Command};
 
@@ -32,15 +33,15 @@ pub fn enabled() -> Option<bool> {
 }
 
 #[cfg(not(target_os = "linux"))]
-pub fn set(_enabled: bool, _install: Option<std::path::PathBuf>) -> Result<(), String> {
-    Err("仅支持 Linux 用户服务。".into())
+pub fn set(_enabled: bool, _install: Option<std::path::PathBuf>) -> Result<(), UiError> {
+    Err(UiError::LinuxServiceOnly)
 }
 
 #[cfg(target_os = "linux")]
-fn definition(executable: &std::path::Path) -> Result<String, String> {
-    let path = executable.to_str().ok_or("请使用 UTF-8 路径。")?;
+fn definition(executable: &std::path::Path) -> Result<String, UiError> {
+    let path = executable.to_str().ok_or(UiError::Utf8PathRequired)?;
     if !executable.is_absolute() || path.contains(['\n', '\r', '"', '\\', '%', '$']) {
-        return Err("请将应用移动到普通的绝对路径。".into());
+        return Err(UiError::PlainPathRequired);
     }
     Ok(format!(
         "{HEADER}[Unit]\nDescription=Yoke Desktop\nPartOf=graphical-session.target\n\n[Service]\nExecStart=\"{path}\" --background\nRestart=on-failure\n\n[Install]\nWantedBy=graphical-session.target\n"
@@ -48,13 +49,13 @@ fn definition(executable: &std::path::Path) -> Result<String, String> {
 }
 
 #[cfg(target_os = "linux")]
-pub fn set(enabled: bool, install: Option<PathBuf>) -> Result<(), String> {
-    let unit = unit().ok_or("找不到用户配置目录。")?;
+pub fn set(enabled: bool, install: Option<PathBuf>) -> Result<(), UiError> {
+    let unit = unit().ok_or(UiError::UserConfigMissing)?;
     if let Ok(metadata) = fs::symlink_metadata(&unit) {
         if !metadata.is_file()
             || !fs::read_to_string(&unit).is_ok_and(|text| text.starts_with(HEADER))
         {
-            return Err("已有同名服务，请先检查用户服务目录。".into());
+            return Err(UiError::ServiceExists);
         }
     }
     let run = |args: &[&str]| {
@@ -66,22 +67,22 @@ pub fn set(enabled: bool, install: Option<PathBuf>) -> Result<(), String> {
         {
             return Ok(());
         }
-        Err("无法配置用户服务，请确认 systemd 用户会话已启动。")
+        Err(UiError::ConfigureServiceFailed)
     };
     if enabled {
         let executable = install
             .map(|dir| dir.join("current/yoke-desktop"))
             .or_else(|| env::var_os("APPIMAGE").map(PathBuf::from))
             .or_else(|| env::current_exe().ok())
-            .ok_or("找不到应用程序。")?;
+            .ok_or(UiError::AppMissing)?;
         let definition = definition(&executable)?;
-        fs::create_dir_all(unit.parent().unwrap()).map_err(|e| e.to_string())?;
-        fs::write(&unit, definition).map_err(|e| e.to_string())?;
+        fs::create_dir_all(unit.parent().unwrap()).map_err(|_| UiError::ServiceFileFailed)?;
+        fs::write(&unit, definition).map_err(|_| UiError::ServiceFileFailed)?;
         run(&["daemon-reload"])?;
         run(&["enable", NAME])?;
     } else {
         run(&["disable", NAME])?;
-        fs::remove_file(unit).map_err(|e| e.to_string())?;
+        fs::remove_file(unit).map_err(|_| UiError::ServiceFileFailed)?;
         run(&["daemon-reload"])?;
     }
     Ok(())

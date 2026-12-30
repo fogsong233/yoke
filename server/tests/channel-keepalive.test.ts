@@ -4,7 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import WebSocket from "ws";
-import { Channel } from "agent-team-wire/protocol/channel";
+import { Channel } from "yoke-wire/protocol/channel";
 import { LocalCenter } from "../local/center";
 
 describe("LocalCenter keepalive negotiation and hidden browser handling", () => {

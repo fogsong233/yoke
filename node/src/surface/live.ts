@@ -1,4 +1,4 @@
-import type { LiveBrowserConfig } from "agent-team-wire/config";
+import type { LiveBrowserConfig } from "yoke-wire/config";
 import {
   surfaceCaptureProfiles,
   surfaceNodeMessage,
@@ -9,11 +9,11 @@ import {
   type SurfaceInputReceipt,
   type SurfacePeerBinding,
   type SurfaceRegistration,
-} from "agent-team-wire/protocol/surface";
-import type { PoolLinkCommand } from "agent-team-wire/transport/pool-signal";
-import type { BrowserOwner } from "agent-team-wire/transport/peer-owner";
-import { decodePeerPacket, encodePeerPacket } from "agent-team-wire/transport/peer-packet";
-import { untilAborted } from "agent-team-wire/transport/pool";
+} from "yoke-wire/protocol/surface";
+import type { PoolLinkCommand } from "yoke-wire/transport/pool-signal";
+import type { BrowserOwner } from "yoke-wire/transport/peer-owner";
+import { decodePeerPacket, encodePeerPacket } from "yoke-wire/transport/peer-packet";
+import { untilAborted } from "yoke-wire/transport/pool";
 import { devicePeerPool } from "../transport/device-pool";
 import { SurfaceManager, type SurfaceDriver } from "./manager";
 import { InputFailure } from "./ordered-input";

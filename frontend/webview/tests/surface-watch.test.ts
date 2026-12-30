@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { LinkLost } from "agent-team-wire/transport/route";
+import { LinkLost } from "yoke-wire/transport/route";
 import { SurfaceSessions } from "../../../server/core/surface/sessions";
 import { createSurfaceCenter } from "../src/surface/center";
 import {

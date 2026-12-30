@@ -123,7 +123,7 @@ class AndroidWorkspacesTest {
         assertThrows(IllegalArgumentException::class.java) { file(home, ".") }
         granted = true
         val task = node.taskCwd(id)
-        assertEquals(File(storage, "Arteam/conversations/$id"), task)
+        assertEquals(File(storage, ".yoke/tasks/$id"), task)
         assertTrue(task.isDirectory)
         assertEquals(task.parentFile, node.taskCwd("../../codex").parentFile)
         assertEquals(home, node.privateTaskDir(id))
@@ -131,6 +131,15 @@ class AndroidWorkspacesTest {
         granted = false
         assertEquals(File(home, "workspace"), node.taskCwd(id))
         assertThrows(IllegalArgumentException::class.java) { node.cwd(task.absolutePath) }
+    }
+
+    @Test fun existingSharedConversationKeepsItsOriginalWorkingDirectory() {
+        granted = true
+        val legacy = File(storage, "Arteam/conversations/previous")
+        assertTrue(legacy.mkdirs())
+        assertEquals(legacy, node.taskCwd("previous"))
+        assertEquals(File(storage, ".yoke/tasks/fresh"), node.taskCwd("fresh"))
+        assertFalse(File(storage, ".yoke/tasks/previous").exists())
     }
 
     @Test fun privateProjectToolsCanReadOnlyTheSelectedProjectEvenAfterAnExternalGrant() {

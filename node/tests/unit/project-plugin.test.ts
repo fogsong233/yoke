@@ -16,7 +16,7 @@ import {
   webAppBundle,
   type PluginEvent,
   type PluginTool,
-} from "agent-team-wire/protocol/plugin";
+} from "yoke-wire/protocol/plugin";
 import { Plugins } from "../../src/plugins/runtime";
 
 const fixture = fileURLToPath(new URL("../fixtures/project-plugin", import.meta.url));
@@ -38,7 +38,7 @@ function sample(
 ) {
   const root = mkdtempSync(join(tmpdir(), "project-plugin-node-"));
   roots.push(root);
-  cpSync(fixture, join(root, ".agent-team"), { recursive: true });
+  cpSync(fixture, join(root, ".yoke"), { recursive: true });
   const scope = { root, projectId: "test" };
   const plugins = new Plugins(root, publish);
   services.add(plugins);
@@ -70,7 +70,7 @@ it("auto-applies completion visibility and restores the default after rollback",
   try {
     const original = await apply();
     expect((await decide(original, "approve")).summary.plugin?.hideAgentCommands).toBe(false);
-    const manifest = join(root, ".agent-team", "plugin.toml");
+    const manifest = join(root, ".yoke", "plugin.toml");
     writeFileSync(manifest, "hide_agent_commands = true\n" + readFileSync(manifest, "utf8"));
     expect((await control("plugin_validate")).result).toMatchObject({ risk: "auto" });
     const applied = await control("plugin_apply");
@@ -159,7 +159,7 @@ it(
         await mcp.close();
       }
 
-      const script = join(root, ".agent-team", "scripts", "status.mjs");
+      const script = join(root, ".yoke", "scripts", "status.mjs");
       const original = readFileSync(script, "utf8");
       writeFileSync(script, original.replace("All systems operational", "Second snapshot"));
       const update = await apply();
@@ -229,7 +229,7 @@ it(
       await expect(
         plugins.request(scope, { ...action, request: { ...action.request, nodeId: "increment" } }),
       ).rejects.toThrow("already in use");
-      const entry = join(root, ".agent-team", "widgets", "dashboard", "index.html");
+      const entry = join(root, ".yoke", "widgets", "dashboard", "index.html");
       const html = readFileSync(entry, "utf8");
       writeFileSync(entry, html.replace('src="app.js"', 'src="https://example.invalid/app.js"'));
       await expect(control("plugin_validate")).rejects.toThrow("approved local assets");
@@ -269,9 +269,9 @@ it("gates probe events, runs read-only workers, and restores trigger controls", 
     return Promise.resolve(true);
   };
   const { root, scope, plugins, apply, decide } = sample(publish);
-  const manifest = join(root, ".agent-team", "plugin.toml");
-  const path = join(root, ".agent-team", "scripts", "health.mjs");
-  const worker = join(root, ".agent-team", "scripts", "outage-worker.mjs");
+  const manifest = join(root, ".yoke", "plugin.toml");
+  const path = join(root, ".yoke", "scripts", "health.mjs");
+  const worker = join(root, ".yoke", "scripts", "outage-worker.mjs");
   const envValue = "fixture:healthy:sample-secret-1";
   vi.stubEnv("ARTEAM_PLUGIN_ENV_ALLOWLIST", "TEST_PLUGIN_HEALTH");
   vi.stubEnv("TEST_PLUGIN_HEALTH", envValue);
@@ -373,10 +373,10 @@ it("rejects escaping stage paths, unknown refs and secret-bearing output", async
   try {
     await expect(
       control("plugin_stage_write", {
-        files: [{ path: ".agent-team/scripts/../../../outside.mjs", content: "error" }],
+        files: [{ path: ".yoke/scripts/../../../outside.mjs", content: "error" }],
       }),
     ).rejects.toThrow("Invalid plugin path");
-    const manifest = join(root, ".agent-team", "plugin.toml");
+    const manifest = join(root, ".yoke", "plugin.toml");
     writeFileSync(
       manifest,
       'env_refs = { TOKEN = "EXAMPLE_PLUGIN_TOKEN" }\n' + readFileSync(manifest, "utf8"),
@@ -384,7 +384,7 @@ it("rejects escaping stage paths, unknown refs and secret-bearing output", async
     await expect(control("plugin_validate")).rejects.toThrow("Environment reference unavailable");
     vi.stubEnv("ARTEAM_PLUGIN_ENV_ALLOWLIST", "EXAMPLE_PLUGIN_TOKEN");
     writeFileSync(
-      join(root, ".agent-team", "scripts", "status.mjs"),
+      join(root, ".yoke", "scripts", "status.mjs"),
       "console.log(JSON.stringify({text: process.env.TOKEN}))",
     );
     expect(JSON.stringify(await control("plugin_inspect"))).not.toContain(secret);

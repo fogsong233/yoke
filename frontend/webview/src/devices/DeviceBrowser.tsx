@@ -1,6 +1,7 @@
+import { t as uiText, useLocale } from "../i18n";
 import { deviceLabel } from "../core/device-label";
 import { useRef, useState } from "react";
-import type { ShareTarget } from "agent-team-wire/protocol/shares";
+import type { ShareTarget } from "yoke-wire/protocol/shares";
 import { useTransient } from "../core/navigation";
 import type { HostInfo } from "../state/useServer";
 import { useDialogKeys, useOverlayDismiss } from "../workspace/dialogs";
@@ -70,6 +71,7 @@ function SelectedDirectory({
   back: () => void;
   onClose: () => void;
 }) {
+  useLocale();
   const focus = useRef<HTMLButtonElement>(null);
   useDialogKeys(focus, back);
   const overlay = useOverlayDismiss(onClose);
@@ -78,16 +80,16 @@ function SelectedDirectory({
       <div
         className="dialog dialog-device-files"
         role="dialog"
-        aria-label="Shared files"
+        aria-label={uiText("sharedFiles")}
         aria-modal="true"
       >
         <div className="device-files-heading">
           <button className="btn-secondary" ref={focus} onClick={back}>
-            {initialPath ? "Results" : "Devices"}
+            {initialPath ? uiText("results") : uiText("devices")}
           </button>
           <strong title={name}>{name}</strong>
           <button className="btn-secondary" onClick={onClose}>
-            Close
+            {uiText("close")}
           </button>
         </div>
         {name ? (
@@ -104,7 +106,7 @@ function SelectedDirectory({
           />
         ) : (
           <p role="alert" className="file-note">
-            Shared folder unavailable. Select an online device to try again.
+            {uiText("sharedFolderUnavailableSelectAnOnlineDevice")}
           </p>
         )}
       </div>

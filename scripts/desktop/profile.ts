@@ -1,7 +1,7 @@
 import TOML from "@iarna/toml";
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
-import { NODE_PATH } from "agent-team-wire/kernel/bindings";
+import { NODE_PATH } from "yoke-wire/kernel/bindings";
 import { isSetupPending, parseConfig } from "../../server/local/config/config";
 
 const setup = z.discriminatedUnion("mode", [

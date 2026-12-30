@@ -25,7 +25,7 @@ function fixture(storage: string) {
   const raw = storage + " # keep this comment\r\n[server]\r\nport = 8021\r\n";
   fs.writeFileSync(config, raw);
   const source = installation({ config, env: {} });
-  for (const name of dataTrees) {
+  for (const name of dataTrees(source.dataDir)) {
     fs.mkdirSync(join(source.dataDir, name), { recursive: true });
     fs.writeFileSync(join(source.dataDir, name, "keep"), name);
   }
@@ -70,7 +70,7 @@ it.each(["publish", "config"])("allows retry after a failed %s rename", async (s
   expect(fs.readdirSync(target).filter((name) => name !== ".yoke.lock")).toEqual([]);
   vi.mocked(fs.renameSync).mockReset();
   migrate(source, target);
-  for (const name of dataTrees) {
+  for (const name of dataTrees(source.dataDir)) {
     expect(fs.readFileSync(join(source.dataDir, name, "keep"), "utf8")).toBe(name);
     expect(fs.readFileSync(join(target, name, "keep"), "utf8")).toBe(name);
   }

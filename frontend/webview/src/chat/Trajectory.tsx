@@ -1,3 +1,4 @@
+import { t as uiText, useLocale } from "../i18n";
 import { useContext, useEffect, useMemo, useState, type ReactNode } from "react";
 import { timelineBlocks } from "../chat/events";
 import { FileOpenContext, fileTarget } from "../chat/fileRef";
@@ -23,13 +24,55 @@ type StepProps = {
 };
 
 const stepLabels = {
-  thought: { verb: "Thought", icon: "spark", count: ["thought", "thoughts"] },
-  search: { verb: "Searched", icon: "search", count: ["search", "searches"] },
-  read: { verb: "Read", icon: "files", count: ["read", "reads"] },
-  edit: { verb: "Edited", icon: "edit", count: ["edit", "edits"] },
-  run: { verb: "Ran", icon: "terminal", count: ["run", "runs"] },
-  call: { verb: "Called", icon: "tool", count: ["tool call", "tool calls"] },
-  subagent: { verb: "Called", icon: "layers", count: ["subagent", "subagents"] },
+  thought: {
+    get verb() {
+      return uiText("thought");
+    },
+    icon: "spark",
+    count: ["thought", "thoughts"],
+  },
+  search: {
+    get verb() {
+      return uiText("searched");
+    },
+    icon: "search",
+    count: ["search", "searches"],
+  },
+  read: {
+    get verb() {
+      return uiText("read");
+    },
+    icon: "files",
+    count: ["read", "reads"],
+  },
+  edit: {
+    get verb() {
+      return uiText("edited");
+    },
+    icon: "edit",
+    count: ["edit", "edits"],
+  },
+  run: {
+    get verb() {
+      return uiText("ran");
+    },
+    icon: "terminal",
+    count: ["run", "runs"],
+  },
+  call: {
+    get verb() {
+      return uiText("called");
+    },
+    icon: "tool",
+    count: [uiText("toolCall"), uiText("toolCalls")],
+  },
+  subagent: {
+    get verb() {
+      return uiText("called");
+    },
+    icon: "layers",
+    count: ["subagent", "subagents"],
+  },
 } as const;
 
 type Kind = keyof typeof stepLabels;
@@ -170,6 +213,7 @@ function measuredWork(steps: Step[]) {
 }
 
 function Trajectory({ steps, onLoadDetails, ...props }: Details & { steps: Step[] }) {
+  useLocale();
   const [expanded, setExpanded] = useState<boolean>();
   const [openSteps, setOpenSteps] = useState<Record<string, boolean>>({});
   const live = steps.some((step) => !!step.live);
@@ -205,10 +249,14 @@ function Trajectory({ steps, onLoadDetails, ...props }: Details & { steps: Step[
         >
           <Icon name={open ? "chevronDown" : "chevron"} size={12} />
           <span className="trajectory-work">
-            {live ? "Working…" : elapsed ? `Worked for ${elapsed}` : "Work details"}
+            {live
+              ? uiText("working2")
+              : elapsed
+                ? uiText("workedForParameter", { arg1: elapsed })
+                : uiText("workDetails")}
           </span>
           <span className="trajectory-count">
-            · {steps.length} {steps.length === 1 ? "step" : "steps"}
+            · {steps.length} {steps.length === 1 ? uiText("step") : uiText("steps")}
             <span className="trajectory-breakdown"> · {counts.join(" · ")}</span>
           </span>
         </button>
@@ -221,7 +269,7 @@ function Trajectory({ steps, onLoadDetails, ...props }: Details & { steps: Step[
             if (!allOpen) for (const step of steps) reveal(step);
           }}
         >
-          {allOpen ? "Collapse all" : "Expand all"}
+          {allOpen ? uiText("collapseAll") : uiText("expandAll")}
         </button>
       </div>
       {open && (
@@ -281,6 +329,7 @@ function TrajectoryRow({
   onLoadEvents,
   onLoadDetails,
 }: Details & { step: Step; open: boolean; onToggle: () => void }) {
+  useLocale();
   const { kind, event, live, action } = step;
   const info = stepLabels[kind];
   const stepPath = [...tracePath, step.id];
@@ -337,18 +386,20 @@ function TrajectoryRow({
   const thought = live?.text ?? event?.content ?? "";
   const label =
     kind === "thought"
-      ? thought.split("\n")[0] || (live ? "Thinking…" : "Reasoning")
+      ? thought.split("\n")[0] || (live ? uiText("thinking") : uiText("reasoning"))
       : agent
-        ? agent.description || agent.agentType || "Subagent"
+        ? agent.description || agent.agentType || uiText("subagent")
         : command || ref || first || name || event?.kind || "";
-  const status = exitCode !== undefined ? `exit ${exitCode}` : failed ? "Failed" : undefined;
+  const status =
+    exitCode !== undefined ? `exit ${exitCode}` : failed ? uiText("failed") : undefined;
   const lines = output ? output.trimEnd().split(/\r?\n/) : [];
   const runTrace =
     openTrace && !partial
       ? () =>
           openTrace({
             id: JSON.stringify(stepPath),
-            title: kind === "run" ? command?.split(/\s+/)[0] || "Command" : name || info.verb,
+            title:
+              kind === "run" ? command?.split(/\s+/)[0] || uiText("command") : name || info.verb,
             command,
             input: kind === "run" ? undefined : input,
             output,
@@ -380,11 +431,11 @@ function TrajectoryRow({
     if (action && event)
       return <PanelActionItem ev={event} action={action} onLoadDetails={onLoadDetails} />;
     const title = {
-      read: "Excerpt",
-      edit: "Patch",
-      search: "Results",
-      run: "Output",
-      call: "Output",
+      read: uiText("excerpt"),
+      edit: uiText("patch"),
+      search: uiText("results"),
+      run: uiText("output"),
+      call: uiText("output"),
     }[kind as Exclude<Kind, "thought" | "subagent">];
     const inline = kind === "run" ? lines.slice(0, inlineLines).join("\n") : output;
     return (
@@ -399,7 +450,7 @@ function TrajectoryRow({
           <strong className="clip">{title}</strong>
           {ref && openFile && (
             <button type="button" className="text-button" onClick={() => openFile(ref)}>
-              Open file
+              {uiText("openFile")}
             </button>
           )}
           {(kind === "run" || kind === "call") && hasOutput && (
@@ -409,7 +460,7 @@ function TrajectoryRow({
               aria-pressed={wrap}
               onClick={() => setWrap(!wrap)}
             >
-              Wrap
+              {uiText("wrap")}
             </button>
           )}
           {(output || patch) && <CopyButton text={() => patch || output} />}
@@ -418,7 +469,7 @@ function TrajectoryRow({
             lines.length <= inlineLines &&
             (kind === "run" || kind === "call") && (
               <button type="button" className="text-button" onClick={runTrace}>
-                View trace
+                {uiText("viewTrace")}
               </button>
             )}
         </div>
@@ -464,13 +515,19 @@ function TrajectoryRow({
             <MdBlock>{input}</MdBlock>
           </div>
         )}
-        {hasOutput && !result && !partial && <div className="trajectory-prose">No output</div>}
+        {hasOutput && !result && !partial && (
+          <div className="trajectory-prose">{uiText("noOutput")}</div>
+        )}
         {kind === "run" && lines.length > inlineLines && (
           <div className="trajectory-drawer-bar">
-            <span className="clip">Showing 10 of {lines.length} lines</span>
+            <span className="clip">
+              {uiText("showing10Of") + " "}
+              {lines.length}
+              {" " + uiText("lines")}
+            </span>
             {runTrace && (
               <button type="button" className="text-button" onClick={runTrace}>
-                View all
+                {uiText("viewAll")}
               </button>
             )}
           </div>
@@ -478,7 +535,7 @@ function TrajectoryRow({
         {kind === "call" && runTrace && hasOutput && lines.length > inlineLines && (
           <div className="trajectory-drawer-bar">
             <button type="button" className="text-button" onClick={runTrace}>
-              View all
+              {uiText("viewAll")}
             </button>
           </div>
         )}
@@ -510,18 +567,21 @@ function TrajectoryRow({
             {removed > 0 && <span className="diff-minus">−{removed}</span>}
             {exitCode !== undefined ? (
               <span className="trace-exit" data-error={failed}>
-                exit {exitCode}
+                {uiText("exit") + " "}
+                {exitCode}
               </span>
             ) : failed ? (
               <span className="trace-exit" data-error="true">
-                Failed
+                {uiText("failed")}
               </span>
             ) : null}
             {elapsed !== undefined && (
               <span className="trajectory-time">{formatRunTime(elapsed)}</span>
             )}
             {(live || active || activeTask) && (
-              <span className="trajectory-time">{age ? `${age}s` : "Running…"}</span>
+              <span className="trajectory-time">
+                {age ? uiText("parameterS", { arg1: age }) : uiText("running2")}
+              </span>
             )}
             <Icon name={open ? "chevronDown" : "chevron"} size={12} />
           </button>
@@ -529,8 +589,8 @@ function TrajectoryRow({
             <button
               className="icon-button"
               type="button"
-              aria-label="Cancel subagent"
-              title="Cancel subagent"
+              aria-label={uiText("cancelSubagent")}
+              title={uiText("cancelSubagent")}
               onClick={() => onCancel(agent.taskId)}
             >
               <Icon name="stop" size={13} />
@@ -542,7 +602,7 @@ function TrajectoryRow({
             {drawer()}
             {partial && (
               <p className="trajectory-prose" role="status">
-                Loading details…
+                {uiText("loadingDetails")}
               </p>
             )}
           </div>
@@ -596,6 +656,7 @@ function SubagentDetail({
   onLoadDetails,
   onCancel,
 }: Details & { agent: NonNullable<StreamEvent["subagent"]> }) {
+  useLocale();
   const { taskId, prompt, summary, events, usage, status } = agent;
   const missing = (agent.eventCount ?? 0) > (events?.length ?? 0);
   const pending = (!prompt && agent.hasPrompt) || (!summary && !!agent.summaryLength);
@@ -623,9 +684,9 @@ function SubagentDetail({
         />
       )}
       {summary && <MdBlock>{summary}</MdBlock>}
-      {(missing || pending) && <div role="status">Loading subagent details…</div>}
+      {(missing || pending) && <div role="status">{uiText("loadingSubagentDetails")}</div>}
       {!prompt && !summary && !events?.length && !missing && !pending && (
-        <div>No transcript yet</div>
+        <div>{uiText("noTranscriptYet")}</div>
       )}
     </div>
   );

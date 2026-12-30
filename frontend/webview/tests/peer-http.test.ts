@@ -1,8 +1,8 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { legacyPeerTransfer } from "../src/transport/peer-transfer";
 import { responseFailure } from "../src/transport/peer-http";
-import { recoverRoute } from "agent-team-wire/transfer/routing";
-import { CENTER, STOP } from "agent-team-wire/kernel/bindings";
+import { recoverRoute } from "yoke-wire/transfer/routing";
+import { CENTER, STOP } from "yoke-wire/kernel/bindings";
 
 afterEach(() => {
   vi.unstubAllGlobals();

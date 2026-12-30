@@ -6,8 +6,8 @@ import {
   pooledPost,
   pooledProbe,
 } from "../../node/tests/unit/transfer-probe";
-import { transferReply } from "agent-team-wire/protocol/transfer";
-import { LinkLost } from "agent-team-wire/transport/route";
+import { transferReply } from "yoke-wire/protocol/transfer";
+import { LinkLost } from "yoke-wire/transport/route";
 import assert from "node:assert/strict";
 import { randomBytes, createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
@@ -20,8 +20,8 @@ import { test } from "node:test";
 import WebSocket from "ws";
 import { ExecutionNode } from "../../scripts/device-runtime";
 import { FakeHost } from "../tests/fakes";
-import { Channel } from "agent-team-wire/protocol/channel";
-import type { SurfaceInfo } from "agent-team-wire/protocol/surface";
+import { Channel } from "yoke-wire/protocol/channel";
+import type { SurfaceInfo } from "yoke-wire/protocol/surface";
 
 type Frame = {
   type: string;
@@ -127,7 +127,7 @@ void test("Cloudflare authenticates both sockets and restores history and queued
   assert.equal(login.status, 303);
   const cookie = login.headers.get("set-cookie")!.split(";")[0];
   assert.equal((await fetch(origin, { headers: { cookie } })).status, 200);
-  assert.equal((await fetch(origin + "/.agent-team/session", { headers })).status, 400);
+  assert.equal((await fetch(origin + "/.yoke/session", { headers })).status, 400);
   const manifest = await fetch(origin + "/manifest.webmanifest");
   assert.equal(manifest.status, 200);
   const installed = (await manifest.json()) as {

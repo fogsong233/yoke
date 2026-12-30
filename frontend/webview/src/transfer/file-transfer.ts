@@ -1,5 +1,6 @@
+import { t as uiText } from "../i18n/runtime";
 import { Hash } from "fast-sha256";
-import type { TransferRequest, TransferReply } from "agent-team-wire/protocol/transfer";
+import type { TransferRequest, TransferReply } from "yoke-wire/protocol/transfer";
 import {
   CENTER,
   DIRECT,
@@ -7,16 +8,16 @@ import {
   STOP,
   cooldownMs,
   maxWindow as transferWindow,
-} from "agent-team-wire/kernel/bindings";
-import { readEnd, resumeOffset, windowEnd } from "agent-team-wire/transfer/core";
-import { startRoute, recoverRoute } from "agent-team-wire/transfer/routing";
-import { kernel } from "agent-team-wire/kernel/runtime";
-import { RAW_LIMIT } from "agent-team-wire/protocol/files";
+} from "yoke-wire/kernel/bindings";
+import { readEnd, resumeOffset, windowEnd } from "yoke-wire/transfer/core";
+import { startRoute, recoverRoute } from "yoke-wire/transfer/routing";
+import { kernel } from "yoke-wire/kernel/runtime";
+import { RAW_LIMIT } from "yoke-wire/protocol/files";
 import { hasReadyPeer, peerClientHeaders } from "../transport/browser-peer-pool";
 import { peerTransfer } from "../transport/peer-transfer";
 import { responseFailure } from "../transport/peer-http";
-import { PeerFailure, type ConnectionStatus, type Route } from "agent-team-wire/transport/route";
-import type { FileTarget } from "agent-team-wire/protocol/shares";
+import { PeerFailure, type ConnectionStatus, type Route } from "yoke-wire/transport/route";
+import type { FileTarget } from "yoke-wire/protocol/shares";
 import { fileQuery } from "../core/file-target";
 import { recordTransfer } from "../state/peerStatus";
 
@@ -91,11 +92,11 @@ export type Download = { size: number; raw: string };
 async function downloadRaw(ws: FileTarget, download: Download, name: string, signal: AbortSignal) {
   const started = performance.now();
   const res = await fetch(download.raw, { mode: "same-origin", redirect: "error", signal });
-  if (res.status === 413) throw Error("The file grew. Reopen it to download over P2P.");
-  if (!res.ok) throw Error("Download failed. Check your connection and try again.");
+  if (res.status === 413) throw Error(uiText("theFileGrewReopenItToDownload"));
+  if (!res.ok) throw Error(uiText("downloadFailedCheckYourConnectionAndTry"));
   const blob = await res.blob();
   signal.throwIfAborted();
-  if (blob.size !== download.size) throw Error("The file changed. Reopen it and try again.");
+  if (blob.size !== download.size) throw Error(uiText("theFileChangedReopenItAndTry"));
   saveBlob([blob], name);
   recordTransfer(ws, {
     at: Date.now(),
@@ -131,8 +132,8 @@ export async function transferFile(
     if (!res.ok) throw await responseFailure(res, res.statusText);
     const body: unknown = await res.json();
     if (!body || typeof body !== "object" || !("op" in body))
-      throw Error("Unexpected transfer response");
-    if (body.op !== request.op) throw Error("Unexpected transfer response");
+      throw Error(uiText("unexpectedTransferResponse"));
+    if (body.op !== request.op) throw Error(uiText("unexpectedTransferResponse"));
     return body as Extract<TransferReply, { op: T["op"] }>;
   }
   async function call<T extends TransferRequest>(request: T) {
@@ -186,7 +187,7 @@ export async function transferFile(
     peer = undefined;
     const available = !!(allowPeer && handle.rtc && typeof RTCPeerConnection !== "undefined");
     const routePlan = startRoute(size, available, available && isHostInPeerCooldown(ws, hostId));
-    if (routePlan === STOP) throw Error("Invalid file size");
+    if (routePlan === STOP) throw Error(uiText("invalidFileSize"));
     if (routePlan === DIRECT) {
       connection = "connecting";
       peer = peerTransfer(
@@ -220,7 +221,7 @@ export async function transferFile(
           signal.throwIfAborted();
           const next = windowEnd(size, offset, peer && resumable ? transferWindow : 1);
           const bytes = new Uint8Array(await file.slice(offset, next).arrayBuffer());
-          if (bytes.length !== next - offset) throw Error("Incomplete file read");
+          if (bytes.length !== next - offset) throw Error(uiText("incompleteFileRead"));
           let written;
           try {
             written = peer
@@ -236,7 +237,7 @@ export async function transferFile(
             fallback(error, resumable);
             continue;
           }
-          if (written.offset !== next) throw Error("Unexpected upload offset");
+          if (written.offset !== next) throw Error(uiText("unexpectedUploadOffset"));
           hash.update(bytes);
           current = offset = next;
           progress({ offset, size, name, connection });
@@ -250,7 +251,7 @@ export async function transferFile(
           saved.sha256 !== sha256 ||
           saved.path !== (path === "." ? name : path + "/" + name)
         )
-          throw Error("Invalid upload receipt");
+          throw Error(uiText("invalidUploadReceipt"));
       };
       try {
         await runUpload(true);
@@ -274,11 +275,9 @@ export async function transferFile(
         const opened = await call({ op: "open", path });
         id = opened.id;
         const size = opened.size;
-        if (!Number.isSafeInteger(size) || size < 0) throw Error("Invalid file size");
+        if (!Number.isSafeInteger(size) || size < 0) throw Error(uiText("invalidFileSize"));
         if (!destination && size > blobLimit)
-          throw Error(
-            "Downloads over 128 MiB require a browser with streaming file saves over HTTPS or localhost.",
-          );
+          throw Error(uiText("downloadsOver128MibRequireABrowser"));
         signal.throwIfAborted();
         output = await destination?.createWritable();
         current = 0;
@@ -303,13 +302,13 @@ export async function transferFile(
             typeof block.data === "string"
               ? Uint8Array.from(atob(block.data), (c) => c.charCodeAt(0))
               : new Uint8Array(block.data);
-          if (bytes.length !== count) throw Error("Incomplete download");
+          if (bytes.length !== count) throw Error(uiText("incompleteDownload"));
           const next = readEnd(size, offset, width, offset, bytes.length, block.sha256);
-          if (next < 0) throw Error("Download checksum mismatch");
+          if (next < 0) throw Error(uiText("downloadChecksumMismatch"));
           hash.update(bytes);
           offset = next;
           if (offset === size && block.sha256 !== digest(hash))
-            throw Error("Download checksum mismatch");
+            throw Error(uiText("downloadChecksumMismatch"));
           if (output) await output.write(bytes);
           else parts.push(bytes);
           current = offset;

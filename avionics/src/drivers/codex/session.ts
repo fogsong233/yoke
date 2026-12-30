@@ -544,7 +544,7 @@ export class CodexSession extends EventEmitter {
     return {
       type: "namespace",
       name: PANEL_NAMESPACE,
-      description: "The agent-team panel: its projects, sessions and board.",
+      description: "The Yoke panel: its projects, sessions and board.",
       tools: definitions.map((definition) => ({ type: "function", ...definition })),
     };
   }
@@ -893,7 +893,7 @@ export class CodexSession extends EventEmitter {
     }
     if (method === "item/tool/call")
       return this.callTool(params as unknown as DynamicToolCallParams);
-    return Promise.reject(new Error(`agent-team does not answer ${method}`));
+    return Promise.reject(new Error(`Yoke does not answer ${method}`));
   }
 
   private async refreshTaskLogin(previous: unknown) {

@@ -1,3 +1,4 @@
+import { t as uiText, useLocale } from "../i18n";
 import {
   useId,
   useLayoutEffect,
@@ -15,13 +16,30 @@ import { other, zone, type Pane, type Dock, type Drop } from "./dock";
 import { usePointerTrack } from "./gestures";
 import "./dock.css";
 
-const labels = { files: "Files", sessions: "Sessions" };
+const labels = {
+  get files() {
+    return uiText("files2");
+  },
+  get sessions() {
+    return uiText("sessions");
+  },
+};
 const hint = {
-  top: "Move above",
-  bottom: "Move below",
-  left: "Move left",
-  right: "Move right",
-  merge: "Merge as tabs",
+  get top() {
+    return uiText("moveAbove");
+  },
+  get bottom() {
+    return uiText("moveBelow");
+  },
+  get left() {
+    return uiText("moveLeft");
+  },
+  get right() {
+    return uiText("moveRight");
+  },
+  get merge() {
+    return uiText("mergeAsTabs");
+  },
 };
 type Body = {
   content: ReactNode;
@@ -77,6 +95,7 @@ export function DockPanels({
   sessions: Body;
   scope: string;
 }) {
+  useLocale();
   const { config, columns, folded } = dock;
   const merged = config.mode === "merged";
   const [drop, setDrop] = useState<DropSite>();
@@ -165,7 +184,7 @@ export function DockPanels({
 
   function grip(pane: Pane) {
     const closed = folded.includes(pane);
-    const title = pane === "files" && dock.files === "changes" ? "Changes" : labels[pane];
+    const title = pane === "files" && dock.files === "changes" ? uiText("changes") : labels[pane];
     const count = pane === "files" ? files.count : sessions.count;
     return (
       <button
@@ -180,7 +199,7 @@ export function DockPanels({
         aria-controls={contentId[pane]}
         aria-expanded={merged ? undefined : !closed}
         aria-pressed={merged ? pane === config.active : undefined}
-        title={`Drag to arrange ${labels[pane]}`}
+        title={uiText("dragToArrangeParameter", { arg1: labels[pane] })}
         onPointerDown={(e) => start(e, pane)}
         onKeyDown={(e) => {
           if (!merged) return;
@@ -222,12 +241,12 @@ export function DockPanels({
         {merged ? (
           <>
             <Tool
-              label={closed ? "Expand panels" : "Collapse panels"}
+              label={closed ? uiText("expandPanels") : uiText("collapsePanels")}
               aria-expanded={!closed}
               icon={closed ? "chevron" : "chevronDown"}
               onClick={() => dock.toggle(pane)}
             />
-            <div className="dock-selector" role="group" aria-label="Sidebar panels">
+            <div className="dock-selector" role="group" aria-label={uiText("sidebarPanels")}>
               {grip(config.first)}
               {grip(other(config.first))}
             </div>
@@ -240,16 +259,19 @@ export function DockPanels({
           {body.actions}
           <Tool
             data-filter=""
-            label={`Filter ${name}`}
+            label={uiText("filterParameter", { arg1: name })}
             icon="search"
             aria-pressed={filter != null}
             onClick={toggleFilter}
           />
           <Menu
-            label={`${name} panel actions`}
+            label={uiText("parameterPanelActions", { arg1: name })}
             items={[
               ...(body.menu ?? []),
-              { label: filter == null ? `Filter ${name}` : "Clear filter", run: toggleFilter },
+              {
+                label: filter == null ? uiText("filterPanel", { name }) : "Clear filter",
+                run: toggleFilter,
+              },
               { label: "Stack panels", separator: true, run: () => place(config.first, "top") },
               {
                 label: "Side by side",
@@ -286,7 +308,7 @@ export function DockPanels({
           if (el) panes.current.set(pane, el);
           else panes.current.delete(pane);
         }}
-        aria-label={merged && !inactive ? "Files and sessions" : labels[pane]}
+        aria-label={merged && !inactive ? uiText("filesAndSessions") : labels[pane]}
         style={position}
         data-closed={closed}
       >
@@ -300,8 +322,8 @@ export function DockPanels({
                 if (el) inputs.current.set(pane, el);
                 else inputs.current.delete(pane);
               }}
-              aria-label={`Filter ${labels[pane]}`}
-              placeholder={`Filter ${labels[pane]}`}
+              aria-label={uiText("filterParameter", { arg1: labels[pane] })}
+              placeholder={uiText("filterParameter", { arg1: labels[pane] })}
               value={filter}
               onChange={(e) => dock.filter(pane, e.target.value)}
               onKeyDown={(e) => {
@@ -336,7 +358,7 @@ export function DockPanels({
       {frame("sessions")}
       {split && (
         <Divider
-          label={columns ? "Resize panel widths" : "Resize panel heights"}
+          label={columns ? uiText("resizePanelWidths") : uiText("resizePanelHeights")}
           vertical={columns}
           value={fraction * length}
           min={limit * length}

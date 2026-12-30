@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { MultiplexPeer } from "agent-team-wire/transport/multiplex";
-import { receivePeerPacket } from "agent-team-wire/transport/peer-packet";
+import { MultiplexPeer } from "yoke-wire/transport/multiplex";
+import { receivePeerPacket } from "yoke-wire/transport/peer-packet";
 import { LiveSurface } from "../../src/surface/live";
 import { DesktopDriver } from "../../src/desktop/driver";
 import type { NativeDesktop, NativeRequest } from "../../src/desktop/native";
@@ -11,7 +11,7 @@ import {
   desktopSignalOffset,
   readVideoSignal,
   videoBlock,
-} from "agent-team-wire/transport/desktop-video";
+} from "yoke-wire/transport/desktop-video";
 const offerSdp = "v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=recvonly\r\n";
 const answerSdp = "v=0\r\nm=video 9 UDP/TLS/RTP/SAVPF 96\r\na=sendonly\r\n";
 

@@ -1,3 +1,4 @@
+import { statePath } from "../config/storage";
 import type { Project } from "../../core/project/project";
 import * as fs from "fs";
 import * as path from "path";
@@ -8,10 +9,10 @@ import { fromMsysPath } from "../platform/paths";
 // directory, not in the repository: structured objectives (objectives.ts)
 // and free-form notes the lead (or its subagents) keep as markdown files.
 //
-//   .agent-team/projects/<id>/project.json
-//   .agent-team/projects/<id>/objectives/<area>/<name>.toml
-//   .agent-team/projects/<id>/issues/<module>.toml
-//   .agent-team/projects/<id>/notes/*.md
+//   .yoke/projects/<id>/project.json
+//   .yoke/projects/<id>/objectives/<area>/<name>.toml
+//   .yoke/projects/<id>/issues/<module>.toml
+//   .yoke/projects/<id>/notes/*.md
 
 export class ProjectStore {
   private dir: string;
@@ -21,7 +22,7 @@ export class ProjectStore {
     protected readonly baseDir: string,
     include?: (project: Project) => boolean,
   ) {
-    this.dir = path.join(baseDir, ".agent-team", "projects");
+    this.dir = statePath(baseDir, "projects");
     if (!fs.existsSync(this.dir)) return;
     for (const id of fs.readdirSync(this.dir)) {
       const file = path.join(this.dir, id, "project.json");

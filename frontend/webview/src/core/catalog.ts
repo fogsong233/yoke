@@ -1,3 +1,4 @@
+import { t as uiText } from "../i18n/runtime";
 import type { Project, Workspace } from "../state/useServer";
 import { isAgentActive } from "../workspace/agents";
 
@@ -16,7 +17,11 @@ export interface Collection {
   lastActive: number;
 }
 
-export function catalog(workspaces: Workspace[], projects: Project[] = []) {
+export function catalog(
+  workspaces: Workspace[],
+  projects: Project[] = [],
+  temporaryName = uiText("temporaryChats"),
+) {
   const byProject = new Map(projects.map((project) => [project.id, project]));
   const groups = new Map<string, Collection>();
   const activity = (w: Workspace) => w.lastMessageAt ?? w.createdAt;
@@ -35,7 +40,7 @@ export function catalog(workspaces: Workspace[], projects: Project[] = []) {
         name:
           project?.name ??
           (temporary
-            ? "Temporary chats"
+            ? temporaryName
             : ws.cwd.split(/[\\/]/).filter(Boolean).at(-1) || ws.project || ws.name),
         temporary,
         sessions: [],
@@ -70,14 +75,14 @@ export function sections(groups: Collection[], pinned: string[], recent: string[
   const latest = take(recent.slice(0, 5));
   const sorted = [...matches.values()].sort((a, b) => a.name.localeCompare(b.name));
   return [
-    { title: "Pinned", groups: pins },
-    { title: "Recent", groups: latest },
+    { title: uiText("pinned"), groups: pins },
+    { title: uiText("recent"), groups: latest },
     {
-      title: query ? "Results" : "All projects",
+      title: query ? uiText("results") : uiText("allProjects"),
       groups: sorted.filter((g) => g.sessions.length && g.project?.archivedAt == null),
     },
     {
-      title: "Archived",
+      title: uiText("archived3"),
       groups: [...matches.values()].filter(
         (g) => !g.sessions.length || g.project?.archivedAt != null,
       ),

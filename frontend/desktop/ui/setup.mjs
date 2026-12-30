@@ -1,4 +1,5 @@
 import jsQR from "jsqr";
+import { chooseLanguage, errorText, locale, preference, t, translatePage } from "./i18n";
 import { decode, request, selectMode } from "./pairing.mjs";
 
 const { invoke } = window.__TAURI__.core;
@@ -6,31 +7,23 @@ const byId = (id) => document.getElementById(id);
 const form = byId("setup");
 const video = byId("video");
 const error = byId("error");
-const labels = {
-  setup: "设置这台设备",
-  online: "服务在线",
-  connecting: "正在连接中心",
-  starting: "正在启动…",
-  stopped: "已停止",
-  failed: "服务启动失败",
-  invalid: "请检查配置",
-  unsafe: "已阻止不安全的监听地址",
-};
 let current;
 let scanning = false;
+let updateStatus;
 let install = null;
+let errorCode;
 let busy = false;
 let choosing = false;
 
-function display(status) {
-  if (current && Object.keys(status).every((key) => current[key] === status[key])) return;
+function display(status, force = false) {
+  if (!force && current && Object.keys(status).every((key) => current[key] === status[key])) return;
   current = status;
   byId("version").textContent = status.version;
   const storage = !status.bound || choosing;
   byId("storage").hidden = !storage;
   byId("cancel").hidden = !status.bound;
   byId("location").hidden = storage;
-  byId("title").textContent = storage ? "选择数据目录" : labels[status.phase];
+  byId("title").textContent = t(storage ? "chooseDirectory" : status.phase);
   byId("title").dataset.phase = status.phase;
   form.hidden =
     storage || !["setup", "invalid", "stopped"].includes(status.phase) || status.configured;
@@ -44,33 +37,32 @@ function display(status) {
   byId("summary").textContent = [status.origin, status.id].filter(Boolean).join(" · ");
   byId("detail").textContent =
     {
-      online: status.execute
-        ? "这台设备可执行任务，也可登录 Studio 进行控制。"
-        : "仅运行本地中心。",
-      connecting: "正在自动重连。请检查网络和中心的设备注册状态。",
-      failed: "请检查是否有其他进程正在使用该目录，或检查随包运行环境后重新启动。",
-      unsafe: "该配置允许外部访问且没有登录认证。请配置登录认证或改为仅监听本机。",
+      online: status.execute ? t("hostOnline") : t("centerOnline"),
+      connecting: t("reconnecting"),
+      failed: t("failedDetail"),
+      unsafe: t("unsafeDetail"),
     }[status.phase] ?? "";
-  byId("folder").textContent = "数据目录  " + status.folder;
+  byId("folder").textContent = t("dataPath", { path: status.folder });
   byId("paths").textContent = [
-    "配置文件  " + status.config_path,
-    status.install_dir && "安装目录  " + status.install_dir,
+    t("configPath", { path: status.config_path }),
+    status.install_dir && t("installPath", { path: status.install_dir }),
   ]
     .filter(Boolean)
     .join("\n");
-  byId("toggle").textContent = status.running ? "停止服务" : "启动服务";
+  byId("toggle").textContent = t(status.running ? "stopService" : "startService");
   byId("studio").disabled = !status.origin;
   byId("screen").hidden = !status.execute;
   byId("emergency").hidden = !status.execute;
   byId("desktop").checked = status.desktop;
   byId("login").hidden = typeof status.service !== "boolean";
   byId("service").checked = Boolean(status.service);
-  error.textContent =
+  showError(
     status.phase === "invalid"
       ? !status.bound || status.configured
-        ? "请检查配置路径、访问权限和文件内容。"
-        : "请检查地址、设备 ID 和令牌，远程中心须使用 HTTPS。"
-      : "";
+        ? "invalidConfig"
+        : "invalidPairing"
+      : undefined,
+  );
 }
 
 async function refresh() {
@@ -80,13 +72,13 @@ async function refresh() {
 async function action(command, args) {
   if (busy) return;
   busy = true;
-  error.textContent = "";
+  showError();
   try {
     await invoke(command, args);
     await refresh();
   } catch (e) {
     await refresh().catch(() => {});
-    error.textContent = String(e);
+    showError(e);
   } finally {
     busy = false;
   }
@@ -95,7 +87,7 @@ async function action(command, args) {
 function fill(value) {
   const pairing = decode(value);
   for (const [key, text] of Object.entries(pairing)) form.elements[key].value = text;
-  error.textContent = "";
+  showError();
   stopCamera();
 }
 
@@ -104,7 +96,7 @@ function stopCamera() {
   video.srcObject?.getTracks().forEach((track) => track.stop());
   video.srcObject = null;
   video.hidden = true;
-  byId("camera").textContent = "扫码";
+  byId("camera").textContent = t("scan");
 }
 
 function read(source, width, height) {
@@ -123,7 +115,7 @@ byId("paste").oninput = (event) => {
   try {
     fill(event.target.value);
   } catch {
-    error.textContent = "请粘贴完整的配对码。";
+    showError("fullPairing");
   } finally {
     event.target.value = "";
   }
@@ -137,7 +129,7 @@ byId("file").onchange = async (event) => {
     bitmap = await createImageBitmap(file);
     fill(read(bitmap, bitmap.width, bitmap.height));
   } catch {
-    error.textContent = "未识别到有效的配对二维码。";
+    showError("invalidQr");
   } finally {
     bitmap?.close();
     event.target.value = "";
@@ -146,7 +138,7 @@ byId("file").onchange = async (event) => {
 byId("camera").onclick = async () => {
   if (scanning) return stopCamera();
   scanning = true;
-  byId("camera").textContent = "停止扫码";
+  byId("camera").textContent = t("stopScan");
   try {
     const stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
     if (!scanning) return stream.getTracks().forEach((track) => track.stop());
@@ -160,7 +152,7 @@ byId("camera").onclick = async () => {
     }
   } catch {
     stopCamera();
-    error.textContent = "扫码失败，请检查摄像头权限或选择二维码图片。";
+    showError("cameraFailed");
   }
 };
 document.onvisibilitychange = () => {
@@ -187,7 +179,7 @@ async function choose(file) {
     const path = await invoke("browse", { file });
     if (path) directory.value = path;
   } catch (e) {
-    error.textContent = String(e);
+    showError(e);
   }
 }
 byId("browse").onclick = () => choose(false);
@@ -207,7 +199,7 @@ byId("storage").onsubmit = async (event) => {
   event.preventDefault();
   if (busy) return;
   busy = true;
-  error.textContent = "";
+  showError();
   try {
     await invoke("bind", {
       folder: directory.value.trim(),
@@ -222,7 +214,7 @@ byId("storage").onsubmit = async (event) => {
     choosing = false;
     current = null;
     await refresh().catch(() => {});
-    error.textContent = String(e);
+    showError(e);
   } finally {
     busy = false;
   }
@@ -238,17 +230,16 @@ byId("desktop").onchange = async (event) => {
   checkbox.checked = current.desktop;
   if (busy) return;
   busy = checkbox.disabled = true;
-  error.textContent = "";
+  showError();
   try {
     const receipt = await invoke("desktop", { enabled });
     checkbox.checked = current.desktop = receipt.enabled;
     if (receipt.outcome === "save_failed" && !enabled && !receipt.enabled)
-      error.textContent = "已停止桌面共享，保存配置失败。重启前请检查配置文件。";
-    else if (receipt.outcome !== "applied")
-      error.textContent = "桌面权限更改失败，请检查配置和运行环境。";
+      showError("desktopSaveFailed");
+    else if (receipt.outcome !== "applied") showError("desktopFailed");
   } catch (e) {
     await refresh().catch(() => {});
-    error.textContent = String(e);
+    showError(e);
   } finally {
     busy = checkbox.disabled = false;
   }
@@ -259,16 +250,11 @@ byId("updates").onclick = async () => {
   button.disabled = true;
   try {
     const result = await invoke("update", { install });
+    updateStatus = result.kind;
     install = result.version ?? null;
-    byId("release").textContent = result.message;
-    button.textContent =
-      install === "managed"
-        ? "一键升级并重启"
-        : install
-          ? "校验并安装 " + result.version
-          : "检查更新";
+    showUpdate();
   } catch (e) {
-    error.textContent = String(e);
+    showError(e);
   } finally {
     button.disabled = false;
   }
@@ -277,8 +263,41 @@ async function poll() {
   try {
     if (!busy) await refresh();
   } catch (e) {
-    error.textContent = String(e);
+    showError(e);
   }
   setTimeout(poll, 800);
 }
+function showError(code) {
+  errorCode = code;
+  error.textContent = code === undefined ? "" : errorText(code);
+}
+
+function showUpdate() {
+  byId("release").textContent = updateStatus ? t(updateStatus) : "";
+  byId("updates").textContent =
+    install === "managed"
+      ? t("upgradeRestart")
+      : install
+        ? t("installVersion", { version: install })
+        : t("checkUpdates");
+}
+
+function applyLanguage() {
+  translatePage(document);
+  byId("language").value = preference();
+  const previousError = errorCode;
+  if (current) display(current, true);
+  else byId("title").textContent = t("starting");
+  if (previousError !== undefined) showError(previousError);
+  byId("camera").textContent = t(scanning ? "stopScan" : "scan");
+  showUpdate();
+  void Promise.resolve(invoke("set_language", { locale: locale() })).catch(showError);
+}
+
+byId("language").onchange = (event) => {
+  chooseLanguage(event.target.value);
+  applyLanguage();
+};
+window.addEventListener("languagechange", applyLanguage);
+applyLanguage();
 void poll();

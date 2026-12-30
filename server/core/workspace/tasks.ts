@@ -1,6 +1,6 @@
 import type { Workspace } from "./workspace";
-import { AGENT_PRESETS, findModelOption, type ModelOption } from "agent-team-wire/presets";
-import type { TaskModel } from "agent-team-wire/protocol/task";
+import { AGENT_PRESETS, findModelOption, type ModelOption } from "yoke-wire/presets";
+import type { TaskModel } from "yoke-wire/protocol/task";
 
 export function initializeTask(
   w: Workspace,

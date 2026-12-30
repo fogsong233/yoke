@@ -1,4 +1,4 @@
-import type { StreamEvent } from "agent-team-wire/protocol/session";
+import type { StreamEvent } from "yoke-wire/protocol/session";
 import type { Message } from "./workspace";
 
 export type EntryKind = "said" | "thinking" | "tool_call" | "tool_output" | "error" | "subagent";

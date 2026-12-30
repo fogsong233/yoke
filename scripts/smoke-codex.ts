@@ -3,7 +3,7 @@
 // Usage: npm run smoke:codex -- <slug> [effort]
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
-import type { StreamEvent } from "agent-team-wire/protocol/session";
+import type { StreamEvent } from "yoke-wire/protocol/session";
 import { CodexSession } from "../node/src/session/codex.ts";
 import { codexBinary } from "../node/src/platform/executables.ts";
 

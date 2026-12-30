@@ -1,3 +1,4 @@
+import { t as uiText } from "../../i18n/runtime";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AUTO_RELOAD, type AgentInfo, type Workspace } from "../../state/useServer";
 import type { AgentPopoverActions } from "../../chat/AgentPopover";
@@ -114,7 +115,7 @@ export function useSessionController(
   const openWorkspace = useCallback(
     (id: string, target: "chat" | "layout" = "chat") => {
       if (!workspacesRef.current.some((w) => w.id === id)) {
-        notify("That session no longer exists.");
+        notify(uiText("thatSessionNoLongerExists"));
         return;
       }
       onSelectWorkspace(id);
@@ -387,7 +388,7 @@ export function useSessionController(
       setPendingJump({ ...jump, pages: jump.pages + 1 });
     } else {
       setPendingJump(null);
-      notify("That message is no longer in the history.");
+      notify(uiText("thatMessageIsNoLongerInThe"));
     }
   }, [
     pendingJump,

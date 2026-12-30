@@ -15,7 +15,7 @@ import { ProcessGroup } from "../../src/platform/process-group";
 import { endedText, logTail, ShellTask } from "../../src/session/agy-tasks";
 import { PanelMcpSocket } from "../../src/session/panel-mcp";
 import { LocalHost } from "../../src/session/host";
-import { HostRegistry } from "agent-team-wire/protocol/host";
+import { HostRegistry } from "yoke-wire/protocol/host";
 import {
   closeHistory,
   loadAll,
@@ -24,7 +24,7 @@ import {
 } from "../../../server/local/workspace/state";
 import { Workspace } from "../../../server/core/workspace/workspace";
 import type { RpcMessage, Transport } from "../../src/session/codex-rpc";
-import type { StreamEvent } from "agent-team-wire/protocol/session";
+import type { StreamEvent } from "yoke-wire/protocol/session";
 
 type Params = Record<string, unknown>;
 type Update = Record<string, unknown>;

@@ -1,3 +1,4 @@
+import { t as uiText, useLocale } from "../i18n";
 import { useEffect, useState } from "react";
 import { formatBytes, formatResetTime } from "../format";
 import { Icon } from "../ui/icons";
@@ -58,6 +59,7 @@ function Reading({
 }
 
 function Limits({ limits }: { limits: readonly Limit[] }) {
+  useLocale();
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 30_000);
@@ -74,14 +76,26 @@ function Limits({ limits }: { limits: readonly Limit[] }) {
             <span className="usage-ellipsis" title={account}>
               {account}
             </span>
-            <span className="usage-period">{period}</span>
+            <span className="usage-period">
+              {period === "Credits" ? uiText("credits") : period}
+            </span>
             <Reading
               label={`${account} · ${period}`}
               fraction={utilization}
-              amount={credits ? `${credits.remaining} / ${credits.total} left` : undefined}
+              amount={
+                credits
+                  ? uiText("creditsRemaining", {
+                      remaining: credits.remaining,
+                      total: credits.total,
+                    })
+                  : undefined
+              }
             />
             {resetAt != null && Number.isFinite(resetAt) && (
-              <small>Resets {formatResetTime(resetAt, now)}</small>
+              <small>
+                {uiText("resets") + " "}
+                {formatResetTime(resetAt, now)}
+              </small>
             )}
           </div>
         );
@@ -91,6 +105,7 @@ function Limits({ limits }: { limits: readonly Limit[] }) {
 }
 
 export function UsageBar(props: UsageProps) {
+  useLocale();
   const { session, server } = props;
   const [anchor, setAnchor] = useState<HTMLElement | null>(null);
   const { online, metrics, summary, limits, accounts, defaultAccount } = deviceUsage(props);
@@ -103,7 +118,7 @@ export function UsageBar(props: UsageProps) {
         <button
           type="button"
           className="usage-toggle"
-          aria-label="Usage"
+          aria-label={uiText("usage")}
           aria-expanded={!!anchor}
           aria-haspopup="dialog"
           title={session.deviceName}
@@ -113,17 +128,17 @@ export function UsageBar(props: UsageProps) {
             <span className="usage-summary">
               {summary.map((limit) => (
                 <span
-                  key={limit.period}
+                  key={limit.period === "Credits" ? uiText("credits") : limit.period}
                   data-tone={tone(limit.utilization)}
                   title={`${accountName(limit)} · ${limit.period} · ${percent(limit.utilization)}`}
                 >
-                  {limit.period}
+                  {limit.period === "Credits" ? uiText("credits") : limit.period}
                   <Track fraction={limit.utilization} />
                 </span>
               ))}
             </span>
           ) : (
-            <span className="usage-ellipsis">{online ? "Usage" : "Offline"}</span>
+            <span className="usage-ellipsis">{online ? uiText("usage") : uiText("offline4")}</span>
           )}
           {cpu !== undefined && (
             <span className="usage-stat" title="CPU">
@@ -146,17 +161,23 @@ export function UsageBar(props: UsageProps) {
         </button>
       </div>
       {anchor && (
-        <Popover anchor={anchor} above label="Usage" className="usage-details" onClose={close}>
+        <Popover
+          anchor={anchor}
+          above
+          label={uiText("usage")}
+          className="usage-details"
+          onClose={close}
+        >
           <div className="usage-heading">
-            <strong>Usage</strong>
+            <strong>{uiText("usage")}</strong>
             <span className="usage-ellipsis" title={session.deviceName}>
               {session.deviceName}
             </span>
-            <button type="button" aria-label="Close usage" onClick={close}>
+            <button type="button" aria-label={uiText("closeUsage")} onClick={close}>
               <Icon name="close" size={15} />
             </button>
           </div>
-          {!online && <div className="usage-info">Offline · Last known usage</div>}
+          {!online && <div className="usage-info">{uiText("offlineLastKnownUsage")}</div>}
           {metrics && (
             <div className="usage-metrics">
               {cpu !== undefined && (
@@ -180,11 +201,11 @@ export function UsageBar(props: UsageProps) {
           {limits.length ? (
             <Limits limits={limits} />
           ) : (
-            <div className="usage-info">No quota data available</div>
+            <div className="usage-info">{uiText("noQuotaDataAvailable")}</div>
           )}
           {accounts.length > 0 && (
             <label className="usage-account">
-              Default account
+              {uiText("defaultAccount")}
               <select
                 disabled={!online}
                 value={defaultAccount ?? ""}
@@ -192,7 +213,7 @@ export function UsageBar(props: UsageProps) {
                   server.setDefaultAccount(event.target.value || null, session.device?.id)
                 }
               >
-                <option value="">Local</option>
+                <option value="">{uiText("local")}</option>
                 {accounts.map((account) => (
                   <option key={account} value={account}>
                     {account}

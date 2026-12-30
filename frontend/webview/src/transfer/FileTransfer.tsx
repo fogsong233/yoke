@@ -1,6 +1,7 @@
+import { t as uiText, useLocale } from "../i18n";
 import { useEffect, useRef, useState } from "react";
-import type { FileTarget } from "agent-team-wire/protocol/shares";
-import { TransferFailure } from "agent-team-wire/protocol/failure";
+import type { FileTarget } from "yoke-wire/protocol/shares";
+import { TransferFailure } from "yoke-wire/protocol/failure";
 import {
   transferFile,
   type Download,
@@ -11,19 +12,37 @@ import { formatSize } from "../format";
 import { Icon } from "../panels/Icon";
 
 const connectionLabel: Record<TransferConnection, string> = {
-  connecting: "Connecting",
-  relaying: "Connecting via TURN",
-  direct: "P2P connected",
-  relay: "TURN connected",
-  server: "Center relay",
-  reconnecting: "Reconnecting",
+  get connecting() {
+    return uiText("connecting");
+  },
+  get relaying() {
+    return uiText("connectingViaTurn");
+  },
+  get direct() {
+    return uiText("p2pConnected");
+  },
+  get relay() {
+    return uiText("turnConnected");
+  },
+  get server() {
+    return uiText("centerRelay");
+  },
+  get reconnecting() {
+    return uiText("reconnecting");
+  },
 };
 
 export function DownloadAction(props: { onClick: () => void; disabled?: boolean }) {
+  useLocale();
   return (
-    <button className="fp-btn fp-download" aria-label="Download" title="Download file" {...props}>
+    <button
+      className="fp-btn fp-download"
+      aria-label={uiText("download")}
+      title={uiText("downloadFile")}
+      {...props}
+    >
       <Icon name="download" />
-      <span>Download</span>
+      <span>{uiText("download")}</span>
     </button>
   );
 }
@@ -41,6 +60,7 @@ export function FileTransfer({
   download?: Download;
   refresh: () => void;
 }) {
+  useLocale();
   const folder = !download;
   const input = useRef<HTMLInputElement>(null);
   const active = useRef<AbortController | null>(null);
@@ -65,7 +85,7 @@ export function FileTransfer({
       if (!controller.signal.aborted && !(e instanceof DOMException && e.name === "AbortError"))
         setError(
           e instanceof TransferFailure && e.code === "expired"
-            ? "The file may have changed or the transfer expired. Reopen the file and try again."
+            ? uiText("theFileMayHaveChangedOrThe")
             : e instanceof Error
               ? e.message
               : String(e),
@@ -88,7 +108,7 @@ export function FileTransfer({
           type="file"
           hidden
           ref={input}
-          aria-label="File to upload"
+          aria-label={uiText("fileToUpload")}
           onChange={(event) => {
             const file = event.target.files?.[0];
             event.target.value = "";
@@ -99,11 +119,11 @@ export function FileTransfer({
       {folder ? (
         <button
           className="fp-btn"
-          title="Upload to this folder"
+          title={uiText("uploadToThisFolder")}
           disabled={!!progress}
           onClick={() => input.current?.click()}
         >
-          Upload
+          {uiText("upload")}
         </button>
       ) : (
         <DownloadAction disabled={!!progress} onClick={() => void run()} />
@@ -112,15 +132,19 @@ export function FileTransfer({
         <div className="fp-transfer" role="status">
           <span title={progress.name}>
             {progress.finishing
-              ? "Finalizing · "
+              ? uiText("finalizing")
               : progress.connection
                 ? connectionLabel[progress.connection] + " · "
-                : !progress.size && "Preparing file · "}
+                : !progress.size && uiText("preparingFile")}
             {progress.name}
           </span>
           {showBytes ? (
             <>
-              <progress value={progress.offset} max={size} aria-label="Transferred bytes" />
+              <progress
+                value={progress.offset}
+                max={size}
+                aria-label={uiText("transferredBytes")}
+              />
               <span>
                 {formatSize(progress.offset)} / {formatSize(size)}
               </span>
@@ -131,7 +155,7 @@ export function FileTransfer({
             disabled={progress.finishing}
             onClick={() => active.current?.abort()}
           >
-            Cancel
+            {uiText("cancel")}
           </button>
         </div>
       )}

@@ -1,8 +1,8 @@
+import { t as uiText } from "../i18n/runtime";
 import type { Outgoing } from "./delivery";
 
 const week = 7 * 86400000;
-const unavailable =
-  "Retry protection is limited to this tab. Check history before retrying after a reload.";
+const unavailable = () => uiText("retryProtectionIsLimitedToThisTab");
 type Entry = { clientId: string; started: number; after?: string };
 type Ticket = Entry & { key: string; persistent: boolean; workspace: string };
 
@@ -59,7 +59,7 @@ function modify(
         transaction?.abort();
       } catch {}
       clearTimeout(deadline);
-      reject(Error("Delivery storage unavailable"));
+      reject(Error(uiText("deliveryStorageUnavailable")));
     };
     const deadline = setTimeout(fail, 4000);
     open.onupgradeneeded = () => open.result.createObjectStore("pending");
@@ -208,7 +208,7 @@ export class Outbox {
           persistent = false;
         }
       }
-      this.report(unavailable);
+      this.report(unavailable());
       return change(backup ?? memory);
     };
     let entry = await update((current) => {
@@ -228,29 +228,18 @@ export class Outbox {
     if (!entry) return null;
     if (!isExpired(entry) && after && entry.after !== after) {
       const previousId = entry.clientId;
-      const asNew = window.confirm(
-        "An earlier identical message is still unconfirmed. A different message has since been accepted here. Check history first. Send this as a new message?",
-      );
-      if (
-        !asNew &&
-        !window.confirm("Retry the earlier send with its original ID? Cancel to keep the draft.")
-      )
-        return null;
+      const asNew = window.confirm(uiText("anEarlierIdenticalMessageIsStillUnconfirmed"));
+      if (!asNew && !window.confirm(uiText("retryTheEarlierSendWithItsOriginal"))) return null;
       entry = await update((current) =>
         current?.clientId === previousId ? (asNew ? fresh() : { ...current, after }) : current,
       );
       if (!entry) return null;
     }
     if (isExpired(entry)) {
-      if (
-        !window.confirm(
-          "This send was not confirmed within seven days. Check history first. Sending again may create a duplicate. Send as a new message?",
-        )
-      )
-        return null;
+      if (!window.confirm(uiText("thisSendWasNotConfirmedWithinSeven"))) return null;
       entry = await update((current) => (current && isExpired(current) ? fresh() : current));
       if (!entry) {
-        this.report("The send changed in another tab. Check history before retrying.");
+        this.report(uiText("theSendChangedInAnotherTabCheck"));
         return null;
       }
     }
@@ -284,15 +273,13 @@ export class Outbox {
       const clear = () =>
         modify(key, (current) => (current?.clientId === clientId ? undefined : current));
       if (!persistent) {
-        void clear().catch(() => this.report(unavailable));
+        void clear().catch(() => this.report(unavailable()));
         return;
       }
       try {
         await clear();
       } catch {
-        this.report(
-          "Message accepted, but retry storage failed. Check history before sending the same text again.",
-        );
+        this.report(uiText("messageAcceptedButRetryStorageFailedCheck"));
         try {
           await clear();
         } catch {

@@ -21,7 +21,7 @@ export async function privateSocketAddress() {
 export function ipcPath() {
   return path.join(
     process.platform === "win32" ? "\\\\.\\pipe" : os.tmpdir(),
-    `agent-team-mcp-${process.pid}-${randomBytes(process.platform === "win32" ? 16 : 6).toString("hex")}.sock`,
+    `yoke-mcp-${process.pid}-${randomBytes(process.platform === "win32" ? 16 : 6).toString("hex")}.sock`,
   );
 }
 export function protectSocket(file: string) {

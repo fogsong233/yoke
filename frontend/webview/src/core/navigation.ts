@@ -19,7 +19,7 @@ export const settingsTabs = [
   "Providers",
   "Browser",
   "Login",
-];
+] as const;
 export interface Route {
   workspace?: string;
   panel?: "files" | "changes";
@@ -38,6 +38,19 @@ export interface Route {
   devices?: boolean;
   add?: string;
   maximized?: boolean;
+}
+
+function sameRoute(a: Route, b: Route) {
+  const { file: af, ...restA } = a;
+  const { file: bf, ...restB } = b;
+  const keys = new Set([...Object.keys(restA), ...Object.keys(restB)] as (keyof typeof restA)[]);
+  return (
+    [...keys].every((key) => restA[key] === restB[key]) &&
+    af?.owner === bf?.owner &&
+    af?.path === bf?.path &&
+    af?.line === bf?.line &&
+    af?.endLine === bf?.endLine
+  );
 }
 
 const enc = encodeURIComponent;
@@ -294,7 +307,7 @@ export class Navigation {
     const hash = routeHash(route);
     const before = routeHash(this.route);
     const same = hash === before;
-    if (same && JSON.stringify(this.route) === JSON.stringify(route)) return;
+    if (same && sameRoute(this.route, route)) return;
     const overlay = this.overlays.get(this.entry.key);
     if (overlay) {
       this.overlays.delete(this.entry.key);

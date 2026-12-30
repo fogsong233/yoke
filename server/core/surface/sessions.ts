@@ -1,5 +1,5 @@
-import { LinkLost, PeerFailure } from "agent-team-wire/transport/route";
-import type { SurfaceWatchFailureCode } from "agent-team-wire/protocol/surface";
+import { LinkLost, PeerFailure } from "yoke-wire/transport/route";
+import type { SurfaceWatchFailureCode } from "yoke-wire/protocol/surface";
 import { SurfaceRouter, SurfaceWatchFailure, type SurfaceClientAccess } from "./router";
 
 type Send = (message: unknown) => void | Promise<void>;

@@ -1,3 +1,4 @@
+import { useLocale } from "./i18n";
 import { PluginContext } from "./plugin/PluginView";
 import { useEffect, useCallback } from "react";
 import { useServer } from "./state/useServer";
@@ -15,6 +16,7 @@ import "./ui/dialogs.css";
 import "./ui/design.css";
 
 export function App() {
+  useLocale();
   const server = useServer();
   const { nav, route } = useNavigation(null);
   const { drafts, controllers } = useWorkspaceControllers(server, nav, true, false);

@@ -1,3 +1,4 @@
+import { t as uiText, useLocale } from "../i18n";
 import { useCallback, useEffect, useState, type FormEvent } from "react";
 import type { HostInfo } from "../state/useServer";
 import { PairingCode } from "./PairingCode";
@@ -51,6 +52,7 @@ async function copyText(value: string): Promise<boolean> {
 }
 
 export function DeviceRegistry({ hosts }: { hosts?: HostInfo[] }) {
+  useLocale();
   const [status, setStatus] = useState<"loading" | "ready" | "unsupported" | "error">("loading");
   const [nodes, setNodes] = useState<RegisteredNode[]>([]);
   const [error, setError] = useState("");
@@ -75,7 +77,7 @@ export function DeviceRegistry({ hosts }: { hosts?: HostInfo[] }) {
       }
       if (!res.ok) {
         const body = (await res.json().catch(() => ({}))) as { error?: string };
-        setError(body.error || "Could not load registered devices.");
+        setError(body.error || uiText("couldNotLoadRegisteredDevices"));
         setStatus((prev) => (prev === "ready" ? "ready" : "error"));
         return;
       }
@@ -89,7 +91,7 @@ export function DeviceRegistry({ hosts }: { hosts?: HostInfo[] }) {
       setStatus("ready");
     } catch {
       if (signal?.aborted) return;
-      setError("Could not load registered devices.");
+      setError(uiText("couldNotLoadRegisteredDevices"));
       setStatus((prev) => (prev === "ready" ? "ready" : "error"));
     }
   }, []);
@@ -125,7 +127,7 @@ export function DeviceRegistry({ hosts }: { hosts?: HostInfo[] }) {
         error?: string;
       };
       if (!res.ok || !body.id || !body.token) {
-        setError(body.error || "Could not add device.");
+        setError(body.error || uiText("couldNotAddDevice"));
         return;
       }
       setIssued({
@@ -139,7 +141,7 @@ export function DeviceRegistry({ hosts }: { hosts?: HostInfo[] }) {
       setLabel("");
       await loadNodes();
     } catch {
-      setError("Could not add device.");
+      setError(uiText("couldNotAddDevice"));
     } finally {
       setSubmitting(false);
     }
@@ -177,11 +179,9 @@ export function DeviceRegistry({ hosts }: { hosts?: HostInfo[] }) {
 
   return (
     <div className="device-registry">
-      <p className="dialog-body">
-        Register execution devices for this center or revoke dynamic device tokens.
-      </p>
+      <p className="dialog-body">{uiText("registerExecutionDevicesForThisCenterOr")}</p>
 
-      {status === "loading" && <p className="dialog-body">Loading devices…</p>}
+      {status === "loading" && <p className="dialog-body">{uiText("loadingDevices")}</p>}
 
       {error && (
         <div role="alert" className="device-registry-alert">
@@ -196,7 +196,7 @@ export function DeviceRegistry({ hosts }: { hosts?: HostInfo[] }) {
                 void loadNodes();
               }}
             >
-              Retry
+              {uiText("retry")}
             </button>
           )}
         </div>
@@ -207,7 +207,7 @@ export function DeviceRegistry({ hosts }: { hosts?: HostInfo[] }) {
           <form className="device-registry-form" onSubmit={(e) => void handleAdd(e)}>
             <div className="device-registry-inputs">
               <label className="dialog-field">
-                <span>Device ID</span>
+                <span>{uiText("deviceId")}</span>
                 <input
                   type="text"
                   autoComplete="off"
@@ -219,11 +219,11 @@ export function DeviceRegistry({ hosts }: { hosts?: HostInfo[] }) {
                 />
               </label>
               <label className="dialog-field">
-                <span>Label (optional)</span>
+                <span>{uiText("labelOptional")}</span>
                 <input
                   type="text"
                   autoComplete="off"
-                  placeholder="My phone"
+                  placeholder={uiText("myPhone")}
                   maxLength={128}
                   value={label}
                   disabled={submitting}
@@ -233,7 +233,7 @@ export function DeviceRegistry({ hosts }: { hosts?: HostInfo[] }) {
             </div>
             {idInvalid && (
               <p className="device-registry-hint" role="alert">
-                Use 1–64 letters, digits, underscores, or hyphens (cannot be &ldquo;local&rdquo;).
+                {uiText("use164LettersDigitsUnderscoresOr")}
               </p>
             )}
             <div className="device-registry-submit">
@@ -242,7 +242,7 @@ export function DeviceRegistry({ hosts }: { hosts?: HostInfo[] }) {
                 className="btn-primary"
                 disabled={submitting || !trimmedId || idInvalid}
               >
-                {submitting ? "Adding…" : "Add device"}
+                {submitting ? uiText("adding") : uiText("addDevice")}
               </button>
             </div>
           </form>
@@ -251,10 +251,10 @@ export function DeviceRegistry({ hosts }: { hosts?: HostInfo[] }) {
             <Surface
               className="device-registry-issued"
               role="region"
-              aria-label="Device credentials"
+              aria-label={uiText("deviceCredentials")}
             >
               <div className="device-registry-issued-header">
-                <strong>Device credentials</strong>
+                <strong>{uiText("deviceCredentials")}</strong>
                 <button
                   type="button"
                   className="btn-secondary"
@@ -263,36 +263,34 @@ export function DeviceRegistry({ hosts }: { hosts?: HostInfo[] }) {
                     setCopiedField(null);
                   }}
                 >
-                  Close
+                  {uiText("close")}
                 </button>
               </div>
-              <p className="device-registry-warning">
-                Save this token now. It cannot be viewed again after closing.
-              </p>
+              <p className="device-registry-warning">{uiText("saveThisTokenNowItCannotBe")}</p>
               <div className="device-registry-cred-row">
-                <span className="device-registry-cred-label">Center URL</span>
+                <span className="device-registry-cred-label">{uiText("centerUrl")}</span>
                 <code className="device-registry-cred-value">{centerUrl}</code>
                 <button
                   type="button"
                   className="btn-secondary"
                   onClick={() => void handleCopy("url", centerUrl)}
                 >
-                  {copiedField === "url" ? "Copied" : "Copy"}
+                  {copiedField === "url" ? uiText("copied") : uiText("copy")}
                 </button>
               </div>
               <div className="device-registry-cred-row">
-                <span className="device-registry-cred-label">Device ID</span>
+                <span className="device-registry-cred-label">{uiText("deviceId")}</span>
                 <code className="device-registry-cred-value">{issued.id}</code>
                 <button
                   type="button"
                   className="btn-secondary"
                   onClick={() => void handleCopy("id", issued.id)}
                 >
-                  {copiedField === "id" ? "Copied" : "Copy"}
+                  {copiedField === "id" ? uiText("copied") : uiText("copy")}
                 </button>
               </div>
               <div className="device-registry-cred-row">
-                <span className="device-registry-cred-label">Device Token</span>
+                <span className="device-registry-cred-label">{uiText("deviceToken")}</span>
                 <code className="device-registry-cred-value" data-testid="issued-device-token">
                   {issued.token}
                 </code>
@@ -301,7 +299,7 @@ export function DeviceRegistry({ hosts }: { hosts?: HostInfo[] }) {
                   className="btn-secondary"
                   onClick={() => void handleCopy("token", issued.token)}
                 >
-                  {copiedField === "token" ? "Copied" : "Copy token"}
+                  {copiedField === "token" ? uiText("copied") : uiText("copyToken")}
                 </button>
               </div>
               <PairingCode url={centerUrl} id={issued.id} token={issued.token} />
@@ -310,7 +308,7 @@ export function DeviceRegistry({ hosts }: { hosts?: HostInfo[] }) {
 
           <div className="device-registry-list">
             {nodes.length === 0 ? (
-              <p className="dialog-body">No devices registered yet.</p>
+              <p className="dialog-body">{uiText("noDevicesRegisteredYet")}</p>
             ) : (
               nodes.map((node) => {
                 const live = hosts?.find((h) => h.id === node.id);
@@ -324,12 +322,12 @@ export function DeviceRegistry({ hosts }: { hosts?: HostInfo[] }) {
                         <span
                           className="device-registry-dot"
                           data-online={online}
-                          title={online ? "Online" : "Offline"}
-                          aria-label={online ? "Online" : "Offline"}
+                          title={online ? uiText("online2") : uiText("offline4")}
+                          aria-label={online ? uiText("online2") : uiText("offline4")}
                         />
                         <strong className="device-registry-id">{node.id}</strong>
                         <span className="device-registry-badge" data-source={node.source}>
-                          {node.source === "secret" ? "Secret" : "Dynamic"}
+                          {node.source === "secret" ? uiText("secret") : uiText("dynamic")}
                         </span>
                       </div>
                       {node.label && <div className="device-registry-label">{node.label}</div>}
@@ -344,7 +342,7 @@ export function DeviceRegistry({ hosts }: { hosts?: HostInfo[] }) {
                               disabled={revoking}
                               onClick={() => void handleRevoke(node.id)}
                             >
-                              {revoking ? "Revoking…" : "Confirm revoke"}
+                              {revoking ? uiText("revoking") : uiText("confirmRevoke")}
                             </button>
                             <button
                               type="button"
@@ -352,7 +350,7 @@ export function DeviceRegistry({ hosts }: { hosts?: HostInfo[] }) {
                               disabled={revoking}
                               onClick={() => setConfirmRevokeId(null)}
                             >
-                              Cancel
+                              {uiText("cancel")}
                             </button>
                           </>
                         ) : (
@@ -362,7 +360,7 @@ export function DeviceRegistry({ hosts }: { hosts?: HostInfo[] }) {
                             disabled={revokingId !== null}
                             onClick={() => setConfirmRevokeId(node.id)}
                           >
-                            Revoke
+                            {uiText("revoke")}
                           </button>
                         ))}
                     </div>

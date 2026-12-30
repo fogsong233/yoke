@@ -596,7 +596,7 @@ export class ClaudeSession extends EventEmitter {
     this.emit("event", { kind: "error", content: `Usage limit reached (${label}).${resetStr}` });
   }
 
-  // Debug-only (gated behind AGENT_TEAM_DEBUG on the server): inject the
+  // Debug-only (gated behind YOKE_DEBUG on the server): inject the
   // exact rejection the SDK would emit, to exercise the recovery pipeline
   // end-to-end without burning a real quota window.
   simulateRateLimit(info: { rateLimitType?: string; resetsAt?: number }): void {
@@ -1858,7 +1858,8 @@ export class ClaudeSession extends EventEmitter {
     };
 
     const claudeExecutable =
-      this.launch?.executable ?? process.env.AGENT_TEAM_CLAUDE_EXECUTABLE?.trim();
+      this.launch?.executable ??
+      (process.env.YOKE_CLAUDE_EXECUTABLE ?? process.env.AGENT_TEAM_CLAUDE_EXECUTABLE)?.trim();
     if (claudeExecutable) opts.pathToClaudeCodeExecutable = claudeExecutable;
 
     if (this.sessionId) {

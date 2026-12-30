@@ -1,9 +1,9 @@
 // In-memory stand-ins for the CLI sessions a Workspace drives: they record
 // what was sent and never start a process.
 import { EventEmitter } from "events";
-import type { Host, HostSessionHandle, HostInfo } from "agent-team-wire/protocol/host";
-import type { SessionConfig, SessionState, UsageStats } from "agent-team-wire/protocol/session";
-import type { PanelToolset } from "agent-team-wire/protocol/panel-tools";
+import type { Host, HostSessionHandle, HostInfo } from "yoke-wire/protocol/host";
+import type { SessionConfig, SessionState, UsageStats } from "yoke-wire/protocol/session";
+import type { PanelToolset } from "yoke-wire/protocol/panel-tools";
 
 const emptyUsage: UsageStats = {
   input_tokens: 0,

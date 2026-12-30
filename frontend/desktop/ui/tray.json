@@ -1,0 +1,18 @@
+{
+  "en": {
+    "openStudio": "Open Studio",
+    "statusSettings": "Status and settings",
+    "startService": "Start service",
+    "stopService": "Stop service",
+    "restartYoke": "Restart Yoke",
+    "exitSafely": "Quit safely"
+  },
+  "zh-CN": {
+    "openStudio": "打开 Studio",
+    "statusSettings": "状态与设置",
+    "startService": "启动服务",
+    "stopService": "停止服务",
+    "restartYoke": "重启 Yoke",
+    "exitSafely": "安全退出"
+  }
+}

@@ -7,11 +7,11 @@ import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { WebSocketServer } from "ws";
-import { webAppFrameHeaders, webAppFramePath } from "agent-team-wire/protocol/web-app-frame";
+import { webAppFrameHeaders, webAppFramePath } from "yoke-wire/protocol/web-app-frame";
 import { headless } from "./headless-drivers.mjs";
 
 const assets = fileURLToPath(new URL("../../../dist/webview/", import.meta.url));
-const screenshots = resolve(process.env.YOKE_UI_SCREENSHOTS ?? ".agent-team/web-ui-review");
+const screenshots = resolve(process.env.YOKE_UI_SCREENSHOTS ?? ".yoke/web-ui-review");
 const mime = {
   ".html": "text/html",
   ".svg": "image/svg+xml",

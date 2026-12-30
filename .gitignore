@@ -5,7 +5,10 @@ config.toml
 .yoke.lock
 .yoke.lock-journal
 .yoke-owner.json
+.yoke-manager.lock
+.yoke-upgrade/
 .wrangler/tmp/
+.yoke/
 .agent-team/
 .cache/
 .logs/

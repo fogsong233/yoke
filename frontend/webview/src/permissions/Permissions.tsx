@@ -1,3 +1,4 @@
+import { t as uiText, useLocale, type MessageKey } from "../i18n";
 import { useEffect, useRef, useState } from "react";
 import {
   permissionActions,
@@ -7,7 +8,7 @@ import {
   permissionScopeKey,
   type PermissionScope,
   type PermissionsState,
-} from "agent-team-wire/protocol/permissions";
+} from "yoke-wire/protocol/permissions";
 import { deviceLabel } from "../core/device-label";
 import type { useServer, Workspace } from "../state/useServer";
 import { OperationDialog } from "../ui/OperationDialog";
@@ -34,15 +35,44 @@ type Server = Pick<
   | "workspaces"
 >;
 type Context = { server: Server; workspace?: Workspace; agentId?: string };
+const scopeMessages = {
+  Global: "global",
+  Device: "device",
+  Project: "project",
+  Session: "session",
+  Agent: "agent",
+} as const satisfies Record<ReturnType<typeof scopeKind>, MessageKey>;
+const presetMessages = {
+  Default: "default2",
+  "Ask first": "askFirst",
+  "Read only": "readOnlyPreset",
+  "Block all": "blockAll",
+} as const satisfies Record<keyof typeof presets, MessageKey>;
 const actions: Record<PermissionAction, string> = {
-  view: "View screens and browsers",
-  input: "Control screens and browsers",
-  files: "Search files and list folders",
-  transfer: "Send and receive files",
-  dispatch: "Start, stop and archive agents",
-  message: "Message other agents",
-  history: "Read conversation history",
-  project: "Edit project boards",
+  get view() {
+    return uiText("viewScreensAndBrowsers");
+  },
+  get input() {
+    return uiText("controlScreensAndBrowsers");
+  },
+  get files() {
+    return uiText("searchFilesAndListFolders");
+  },
+  get transfer() {
+    return uiText("sendAndReceiveFiles");
+  },
+  get dispatch() {
+    return uiText("startStopAndArchiveAgents");
+  },
+  get message() {
+    return uiText("messageOtherAgents");
+  },
+  get history() {
+    return uiText("readConversationHistory");
+  },
+  get project() {
+    return uiText("editProjectBoards");
+  },
 };
 function hostName(server: Server, id: string) {
   const host = server.hosts.find((entry) => entry.id === id);
@@ -58,7 +88,7 @@ function scopeLabel(server: Server, scope: PermissionScope) {
   const agent = ws?.agents.find((a) => a.id === scope.agentId);
   const project = server.projects.find((p) => p.id === scope.projectId);
   return [
-    scopeKind(scope),
+    uiText(scopeMessages[scopeKind(scope)]),
     agent && ws ? distinctName(ws.agents, agent.id, agent.name) : scope.agentId,
     ws ? distinctName(server.workspaces, ws.id, ws.name) : scope.workspaceId,
     project ? distinctName(server.projects, project.id, project.name) : scope.projectId,
@@ -76,8 +106,9 @@ export function PermissionsButton({
   open: boolean;
   onClick: () => void;
 }) {
+  useLocale();
   const count = server.permissions?.pending.length ?? 0;
-  const label = count ? `Permissions · ${count} pending` : "Permissions";
+  const label = count ? uiText("permissionsPending", { count }) : uiText("permissions");
   return (
     <button
       type="button"
@@ -107,6 +138,7 @@ function AccessList({
   state: PermissionsState;
   inspect: (scope: PermissionScope) => void;
 }) {
+  useLocale();
   const [now, setNow] = useState(Date.now);
   const running = !!(state.pending.length || state.active.length);
   useEffect(() => {
@@ -124,7 +156,8 @@ function AccessList({
         <div className="permission-line">
           <strong>{actions[entry.action]}</strong>
           <time title={new Date(entry.expiresAt).toLocaleTimeString()}>
-            {remaining > 60 ? Math.ceil(remaining / 60) + " min" : remaining + "s"} left
+            {remaining > 60 ? Math.ceil(remaining / 60) + uiText("min") : remaining + uiText("s")}
+            {" " + uiText("left")}
           </time>
         </div>
         <div className="permission-identity">
@@ -158,18 +191,18 @@ function AccessList({
               })
             }
           >
-            Agent policy
+            {uiText("agentPolicy")}
           </button>
           {pending ? (
             <>
               <button type="button" className="btn-flat" onClick={() => decide("deny")}>
-                Deny
+                {uiText("deny")}
               </button>
               <button type="button" className="btn-flat" onClick={() => decide("15m")}>
-                Allow 15 min
+                {uiText("allow15Min")}
               </button>
               <button type="button" className="btn-solid" onClick={() => decide("once")}>
-                Allow once
+                {uiText("allowOnce")}
               </button>
             </>
           ) : (
@@ -183,7 +216,7 @@ function AccessList({
                 })
               }
             >
-              Revoke
+              {uiText("revoke")}
             </button>
           )}
         </div>
@@ -193,32 +226,30 @@ function AccessList({
   return (
     <>
       <div className="permission-line">
-        <h3>Pending requests</h3>
+        <h3>{uiText("pendingRequests")}</h3>
         {running && (
           <button
             type="button"
             className="btn-flat"
-            title="Cancel all pending requests and active grants. Keep saved policies."
+            title={uiText("cancelAllPendingRequestsAndActiveGrants")}
             onClick={() => server.sendPermission({ type: "permissions_revoke", id: "all" })}
           >
-            Revoke all
+            {uiText("revokeAll")}
           </button>
         )}
       </div>
       {state.pending.length ? (
         state.pending.map((entry) => row(entry, true))
       ) : (
-        <p>No requests waiting.</p>
+        <p>{uiText("noRequestsWaiting")}</p>
       )}
-      <h3>Active grants</h3>
+      <h3>{uiText("activeGrants")}</h3>
       {state.active.length ? (
         state.active.map((entry) => row(entry, false))
       ) : (
-        <p>No active grants.</p>
+        <p>{uiText("noActiveGrants")}</p>
       )}
-      {running && (
-        <p>Revoke all cancels pending requests and active grants. Saved policies stay in effect.</p>
-      )}
+      {running && <p>{uiText("revokeAllCancelsPendingRequestsAndActive")}</p>}
     </>
   );
 }
@@ -272,6 +303,7 @@ function PolicyEditor({
   scope: PermissionScope;
   select: (scope: PermissionScope) => void;
 }) {
+  useLocale();
   const [draft, setDraft] = useState<{ modes: Modes; revision: number }>();
   const key = permissionScopeKey(scope);
   const saved = state.rules.find((r) => permissionScopeKey(r) === key)?.modes ?? {};
@@ -297,12 +329,13 @@ function PolicyEditor({
   function inherited(action: PermissionAction) {
     const rule = broader[action];
     if (!rule) return;
-    const label = rule.modes[action] === "deny" ? "Blocked by " : "Approval required by ";
+    const label =
+      rule.modes[action] === "deny" ? uiText("blockedBy") : uiText("approvalRequiredBy");
     return <small>{label + scopeLabel(server, rule)}</small>;
   }
   const host = server.hosts.find((h) => h.id === current?.hostId) ?? server.hosts[0];
   const initialAgent = current?.agents.find((a) => a.id === agentId) ?? current?.agents[0];
-  const choices: Record<string, PermissionScope | undefined> = {
+  const choices: Record<ReturnType<typeof scopeKind>, PermissionScope | undefined> = {
     Global: {},
     Device: host && { hostId: host.id },
     Project: currentProject && { projectId: currentProject.id },
@@ -318,13 +351,13 @@ function PolicyEditor({
     <>
       {state.rules.length > 0 && (
         <Choice
-          label="Saved policies"
+          label={uiText("savedPolicies")}
           options={state.rules.map((r) => ({
             id: permissionScopeKey(r),
             name: scopeLabel(server, r),
           }))}
           value={state.rules.some((r) => permissionScopeKey(r) === key) ? key : ""}
-          placeholder="Choose a saved policy"
+          placeholder={uiText("chooseASavedPolicy")}
           onChange={(id) => {
             const saved = state.rules.find((r) => permissionScopeKey(r) === id);
             if (saved) select(saved);
@@ -333,18 +366,24 @@ function PolicyEditor({
       )}
       <div className="permission-scopes">
         <label className="dialog-field">
-          Scope
-          <select value={kind} onChange={(event) => select(choices[event.target.value]!)}>
-            {Object.entries(choices).map(([name, initial]) => (
-              <option key={name} value={name} disabled={!initial}>
-                {name}
+          {uiText("scope")}
+          <select
+            value={kind}
+            onChange={(event) => {
+              const selected = choices[event.target.value as keyof typeof choices];
+              if (selected) select(selected);
+            }}
+          >
+            {(Object.keys(choices) as (keyof typeof choices)[]).map((name) => (
+              <option key={name} value={name} disabled={!choices[name]}>
+                {uiText(scopeMessages[name])}
               </option>
             ))}
           </select>
         </label>
         {kind === "Project" && (
           <Choice
-            label="Project"
+            label={uiText("project")}
             options={projects}
             value={scope.projectId}
             onChange={(projectId) => select({ ...scope, projectId })}
@@ -352,7 +391,7 @@ function PolicyEditor({
         )}
         {scope.workspaceId && (
           <Choice
-            label="Session"
+            label={uiText("session")}
             options={sessions.map((w) => ({
               id: w.id,
               name: w.name + " · " + hostName(server, w.hostId),
@@ -363,7 +402,7 @@ function PolicyEditor({
         )}
         {scope.agentId && (
           <Choice
-            label="Agent"
+            label={uiText("agent")}
             options={selectedWs?.agents ?? []}
             value={scope.agentId}
             onChange={(agentId) => select({ ...scope, agentId })}
@@ -371,28 +410,28 @@ function PolicyEditor({
         )}
         {kind !== "Global" && (
           <Choice
-            label="Target device"
+            label={uiText("targetDevice")}
             options={server.hosts.map((h) => ({
               id: h.id,
               name: deviceLabel(h, server.hosts),
             }))}
             value={scope.hostId}
-            placeholder={kind === "Device" ? undefined : "All devices"}
+            placeholder={kind === "Device" ? undefined : uiText("allDevices")}
             onChange={(hostId) => select({ ...scope, hostId: hostId || undefined })}
           />
         )}
       </div>
-      <div className="permission-presets" role="group" aria-label="Policy presets">
-        {Object.entries(presets).map(([name, preset]) => (
+      <div className="permission-presets" role="group" aria-label={uiText("policyPresets")}>
+        {(Object.keys(presets) as (keyof typeof presets)[]).map((name) => (
           <button
             key={name}
             type="button"
             className="text-button"
-            aria-pressed={sameModes(modes, preset)}
+            aria-pressed={sameModes(modes, presets[name])}
             disabled={stale}
-            onClick={() => change(preset)}
+            onClick={() => change(presets[name])}
           >
-            {name}
+            {uiText(presetMessages[name])}
           </button>
         ))}
       </div>
@@ -409,25 +448,21 @@ function PolicyEditor({
                 change(setMode(modes, action, event.target.value as PermissionMode));
               }}
             >
-              <option value="default">Default</option>
-              <option value="ask">Ask first</option>
-              <option value="deny">Block</option>
+              <option value="default">{uiText("default2")}</option>
+              <option value="ask">{uiText("askFirst")}</option>
+              <option value="deny">{uiText("block")}</option>
             </select>
             {inherited(action)}
           </label>
         ))}
       </div>
-      <p>
-        Default keeps existing permissions. The strictest matching policy applies. Screen and
-        browser access still requires delegation. These policies do not change local shell or OS
-        permissions.
-      </p>
-      {dirty && state.pending.length > 0 && <p>Saving will cancel all pending requests.</p>}
-      {stale && <p role="alert">Policies changed elsewhere. Reload before editing.</p>}
+      <p>{uiText("defaultKeepsExistingPermissionsTheStrictestMatching")}</p>
+      {dirty && state.pending.length > 0 && <p>{uiText("savingWillCancelAllPendingRequests")}</p>}
+      {stale && <p role="alert">{uiText("policiesChangedElsewhereReloadBeforeEditing")}</p>}
       <div className="dialog-actions">
         {dirty && (
           <button type="button" className="btn-flat" onClick={() => setDraft(undefined)}>
-            {stale ? "Reload" : "Discard"}
+            {stale ? uiText("reload") : uiText("discard")}
           </button>
         )}
         <button
@@ -442,7 +477,7 @@ function PolicyEditor({
             })
           }
         >
-          {dirty && !Object.keys(modes).length ? "Remove policy" : "Save policy"}
+          {dirty && !Object.keys(modes).length ? uiText("removePolicy") : uiText("savePolicy")}
         </button>
       </div>
     </>
@@ -450,6 +485,7 @@ function PolicyEditor({
 }
 
 export function PermissionsDialog({ onClose, ...context }: Context & { onClose: () => void }) {
+  useLocale();
   const { server } = context;
   const state = server.permissions;
   const focus = useRef<HTMLButtonElement>(null);
@@ -461,7 +497,7 @@ export function PermissionsDialog({ onClose, ...context }: Context & { onClose: 
   };
   return (
     <OperationDialog
-      title="Permissions"
+      title={uiText("permissions")}
       focus={focus}
       onClose={onClose}
       transient
@@ -475,7 +511,10 @@ export function PermissionsDialog({ onClose, ...context }: Context & { onClose: 
           aria-pressed={!policies}
           onClick={() => setPolicies(false)}
         >
-          Access{state && state.pending.length > 0 ? ` · ${state.pending.length} pending` : ""}
+          {uiText("access")}
+          {state && state.pending.length > 0
+            ? uiText("parameterPending", { arg1: state.pending.length })
+            : ""}
         </button>
         <button
           type="button"
@@ -483,13 +522,13 @@ export function PermissionsDialog({ onClose, ...context }: Context & { onClose: 
           aria-pressed={policies}
           onClick={() => inspect(scope ?? {})}
         >
-          Policies
+          {uiText("policies")}
         </button>
         {server.connected && server.permissionsEnabled && (
           <button
             type="button"
             className="icon-button"
-            aria-label="Refresh permissions"
+            aria-label={uiText("refreshPermissions")}
             onClick={() => server.sendPermission({ type: "permissions_list" })}
           >
             <Icon name="refresh" />
@@ -498,11 +537,11 @@ export function PermissionsDialog({ onClose, ...context }: Context & { onClose: 
       </div>
       {server.permissionsError && <p role="alert">{server.permissionsError}</p>}
       {!server.connected ? (
-        <p role="status">Reconnect to manage permissions.</p>
+        <p role="status">{uiText("reconnectToManagePermissions")}</p>
       ) : !server.permissionsEnabled ? (
-        <p role="status">Permission policies are unavailable for this connection.</p>
+        <p role="status">{uiText("permissionPoliciesAreUnavailableForThisConnection")}</p>
       ) : !state ? (
-        <p role="status">Loading permissions…</p>
+        <p role="status">{uiText("loadingPermissions")}</p>
       ) : (
         <>
           <div hidden={!policies}>

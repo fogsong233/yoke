@@ -1,10 +1,10 @@
-import { connectPeers } from "agent-team-wire/transport/center";
-import { acquireDevicePair } from "agent-team-wire/transport/pooled-center";
-import { peerId } from "agent-team-wire/transport/pooled-client";
-import { LinkLost, PeerFailure } from "agent-team-wire/transport/route";
-import { peerLoss } from "agent-team-wire/transport/signal";
-import type { RtcEndpoint, RtcResponse } from "agent-team-wire/protocol/transfer";
-import { blockCount, readEnd, windowEnd } from "agent-team-wire/transfer/core";
+import { connectPeers } from "yoke-wire/transport/center";
+import { acquireDevicePair } from "yoke-wire/transport/pooled-center";
+import { peerId } from "yoke-wire/transport/pooled-client";
+import { LinkLost, PeerFailure } from "yoke-wire/transport/route";
+import { peerLoss } from "yoke-wire/transport/signal";
+import type { RtcEndpoint, RtcResponse } from "yoke-wire/protocol/transfer";
+import { blockCount, readEnd, windowEnd } from "yoke-wire/transfer/core";
 
 export async function peerCopy(
   source: RtcEndpoint,

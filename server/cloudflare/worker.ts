@@ -1,4 +1,4 @@
-import { iceProvider, type IceOptions } from "agent-team-wire/transport/ice";
+import { iceProvider, type IceOptions } from "yoke-wire/transport/ice";
 import { randomBytes } from "node:crypto";
 import { EventEmitter } from "node:events";
 import type {
@@ -16,9 +16,9 @@ import { z } from "zod";
 import { RemoteHost } from "../core/remote";
 import { BrowserPeers } from "../core/transport/browser-peers";
 import { browserAccess as peerAccess, browserPrincipal } from "../core/transport/browser-access";
-import { NODE_ID_HEADER, NODE_KEEPALIVE_HEADER, NODE_PATH } from "agent-team-wire/kernel/bindings";
-import { DeviceUnavailable } from "agent-team-wire/protocol/channel";
-import { webAppFrameHeaders, webAppFramePath } from "agent-team-wire/protocol/web-app-frame";
+import { NODE_ID_HEADER, NODE_KEEPALIVE_HEADER, NODE_PATH } from "yoke-wire/kernel/bindings";
+import { DeviceUnavailable } from "yoke-wire/protocol/channel";
+import { webAppFrameHeaders, webAppFramePath } from "yoke-wire/protocol/web-app-frame";
 import { sharedDevice } from "../core/transfer/files";
 import { installFiles } from "../core/login-brand";
 import { remoteEndpoint } from "../core/transfer/copy";

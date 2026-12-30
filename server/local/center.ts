@@ -1,11 +1,11 @@
-import { configurationFile } from "agent-team-wire/runtime-storage";
+import { configurationFile } from "yoke-wire/runtime-storage";
 import { PanelClients } from "../core/panel-clients";
 import { TaskSearches } from "../core/search/tasks";
-import { NODE_ID_HEADER, NODE_KEEPALIVE_HEADER, NODE_PATH } from "agent-team-wire/kernel/bindings";
-import { DeviceUnavailable } from "agent-team-wire/protocol/channel";
+import { NODE_ID_HEADER, NODE_KEEPALIVE_HEADER, NODE_PATH } from "yoke-wire/kernel/bindings";
+import { DeviceUnavailable } from "yoke-wire/protocol/channel";
 import { remoteEndpoint } from "../core/transfer/copy";
-import { iceProvider, type IceOptions } from "agent-team-wire/transport/ice";
-import type { IceProvider } from "agent-team-wire/transport/signal";
+import { iceProvider, type IceOptions } from "yoke-wire/transport/ice";
+import type { IceProvider } from "yoke-wire/transport/signal";
 import { sharedDevice } from "../core/transfer/files";
 import { ServerCore } from "../core/center";
 import { BrowserPeers } from "../core/transport/browser-peers";
@@ -16,7 +16,7 @@ import {
 } from "../core/transport/browser-access";
 import { SurfaceSessions } from "../core/surface/sessions";
 import type { SurfaceRouter } from "../core/surface/router";
-import { surfaceSnapshotReply } from "agent-team-wire/protocol/surface";
+import { surfaceSnapshotReply } from "yoke-wire/protocol/surface";
 import { historyOf } from "./workspace/state";
 import { localUploads } from "./uploads";
 import { RemoteHost } from "../core/remote";
@@ -777,9 +777,9 @@ export class LocalCenter extends LocalWorkspaces {
 
     const script = `#!/bin/bash
 sleep 1
-systemctl --user restart agent-team-server
+systemctl --user restart yoke-server
 `;
-    const tmpScript = path.join(os.tmpdir(), "agent-team-restart.sh");
+    const tmpScript = path.join(os.tmpdir(), "yoke-restart.sh");
     fs.writeFileSync(tmpScript, script, { mode: 0o755 });
 
     const child = spawn("bash", [tmpScript], {

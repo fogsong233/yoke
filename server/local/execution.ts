@@ -1,12 +1,12 @@
-import type { BrowserConfig, LiveBrowserConfig, NodeConfig } from "agent-team-wire/config";
-import type { QuotaEntry } from "agent-team-wire/protocol/device";
-import type { Host } from "agent-team-wire/protocol/host";
-import type { RateLimitSnapshot } from "agent-team-wire/protocol/session";
-import type { ShareRef, SharedRead } from "agent-team-wire/protocol/shares";
-import type { TransferEndpoint } from "agent-team-wire/protocol/transfer";
+import type { BrowserConfig, LiveBrowserConfig, NodeConfig } from "yoke-wire/config";
+import type { QuotaEntry } from "yoke-wire/protocol/device";
+import type { Host } from "yoke-wire/protocol/host";
+import type { RateLimitSnapshot } from "yoke-wire/protocol/session";
+import type { ShareRef, SharedRead } from "yoke-wire/protocol/shares";
+import type { TransferEndpoint } from "yoke-wire/protocol/transfer";
 import type { SurfacePeerEndpoint } from "../core/transport/browser-peers";
 import type { ShareSearch } from "../core/search/tasks";
-import type { IceProvider } from "agent-team-wire/transport/signal";
+import type { IceProvider } from "yoke-wire/transport/signal";
 import type { AppConfig } from "./config/config";
 
 export type LocalExecution = {

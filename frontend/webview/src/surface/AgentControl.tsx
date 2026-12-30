@@ -1,5 +1,6 @@
+import { t as uiText, useLocale } from "../i18n";
 import { useContext, useEffect, useState, useRef } from "react";
-import { matchesPermissionScope } from "agent-team-wire/protocol/permissions";
+import { matchesPermissionScope } from "yoke-wire/protocol/permissions";
 import { SurfaceContext } from "./surface-context";
 import type { SurfaceInfo } from "./types";
 
@@ -12,6 +13,7 @@ export function AgentControl({
   release?: string;
   ready: boolean;
 }) {
+  useLocale();
   const { center, workspace, permissions } = useContext(SurfaceContext);
   const [selected, select] = useState("");
   const [pending, setPending] = useState(false);
@@ -68,7 +70,7 @@ export function AgentControl({
           done(
             "message" in raw && typeof raw.message === "string"
               ? raw.message
-              : "Device denied control.",
+              : uiText("deviceDeniedControl"),
           );
         }
         if (raw.type === "surface_state" && "surface" in raw) {
@@ -83,7 +85,7 @@ export function AgentControl({
         }
       },
       (online) => {
-        if (!online && awaiting.current) done("Connection lost");
+        if (!online && awaiting.current) done(uiText("connectionLost"));
       },
     );
     return off;
@@ -92,7 +94,7 @@ export function AgentControl({
     if (!pending) return;
     const timer = setTimeout(() => {
       awaiting.current = undefined;
-      setError("Waiting for device confirmation timed out. Check control status.");
+      setError(uiText("waitingForDeviceConfirmationTimedOutCheck"));
       setPending(false);
     }, 35000);
     return () => clearTimeout(timer);
@@ -100,10 +102,10 @@ export function AgentControl({
   if (controller)
     return (
       <div className="live-viewport-hint" role="status">
-        {observing ? "Read-only access for" : "Controlled by"}{" "}
+        {observing ? uiText("readOnlyAccessFor") : uiText("controlledBy")}{" "}
         {controller.workspaceId === workspace?.id
           ? (agents.find((a) => a.id === controller.agentId)?.name ?? controller.agentId)
-          : "another conversation"}{" "}
+          : uiText("anotherConversation")}{" "}
         · {controller.runId.slice(0, 8)}
       </div>
     );
@@ -128,7 +130,7 @@ export function AgentControl({
         ...(observe && { readOnly: true }),
       })
     ) {
-      setError("Connection lost");
+      setError(uiText("connectionLost"));
       awaiting.current = undefined;
       setPending(false);
     }
@@ -137,7 +139,7 @@ export function AgentControl({
     <div className="live-viewport-inputs">
       <div className="live-viewport-tools">
         <select
-          aria-label="Control agent"
+          aria-label={uiText("controlAgent")}
           value={member?.id ?? ""}
           onChange={(event) => {
             setError(undefined);
@@ -145,17 +147,17 @@ export function AgentControl({
           }}
           disabled={!!pending}
         >
-          <option value="">Choose agent</option>
+          <option value="">{uiText("chooseAgent")}</option>
           {agents.map((agent) => (
             <option key={agent.id} value={agent.id} disabled={agent.busy}>
               {agent.name} · {workspace.name}
-              {agent.busy ? " (busy)" : ""}
+              {agent.busy ? uiText("busy") : ""}
             </option>
           ))}
         </select>
         {pending || blocked ? (
           <button type="button" disabled>
-            {pending ? "Waiting for approval…" : "Blocked"}
+            {pending ? uiText("waitingForApproval") : uiText("blocked")}
           </button>
         ) : (
           <>
@@ -163,15 +165,15 @@ export function AgentControl({
               <button
                 type="button"
                 disabled={disabled}
-                title="The agent can observe this target without sending input."
+                title={uiText("theAgentCanObserveThisTargetWithout")}
                 onClick={() => delegate(true)}
               >
-                Allow read-only
+                {uiText("allowReadOnly")}
               </button>
             )}
             {!readOnly && (
               <button type="button" disabled={disabled} onClick={() => delegate(false)}>
-                {release ? "Hand over to agent" : "Allow agent"}
+                {release ? uiText("handOverToAgent") : uiText("allowAgent")}
               </button>
             )}
           </>
@@ -180,18 +182,19 @@ export function AgentControl({
       <span className="live-viewport-hint">
         {error ??
           (blocked
-            ? "Viewing this target is blocked by a permission policy."
+            ? uiText("viewingThisTargetIsBlockedByA")
             : member?.busy
-              ? "Wait for the agent to finish, or choose an idle agent."
+              ? uiText("waitForTheAgentToFinishOr")
               : readOnly
-                ? "Read only · The agent can observe this target for up to 5 min on its next turn. Input is blocked by policy."
-                : "Next turn · up to 5 min. Send instructions in chat. Closing preview does not stop the agent.")}
+                ? uiText("readOnlyTheAgentCanObserveThis")
+                : uiText("nextTurnUpTo5MinSend"))}
       </span>
     </div>
   );
 }
 
 export function AddressBar({ navigate }: { navigate: (url: string) => boolean }) {
+  useLocale();
   const [url, setUrl] = useState("");
   const [error, setError] = useState(false);
   return (
@@ -217,17 +220,17 @@ export function AddressBar({ navigate }: { navigate: (url: string) => boolean })
       }}
     >
       <input
-        placeholder="Enter website address"
-        aria-label="Browser address"
+        placeholder={uiText("enterWebsiteAddress")}
+        aria-label={uiText("browserAddress")}
         autoComplete="off"
         value={url}
         onChange={(event) => setUrl(event.target.value.trim())}
         maxLength={8192}
       />
       <button type="submit" disabled={!url}>
-        Go
+        {uiText("go")}
       </button>
-      {error && <span role="alert">Enter an HTTP or HTTPS address without credentials.</span>}
+      {error && <span role="alert">{uiText("enterAnHttpOrHttpsAddressWithout")}</span>}
     </form>
   );
 }

@@ -1,3 +1,4 @@
+import { statePath, storageLayout } from "../platform/state-storage";
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
@@ -30,7 +31,7 @@ import {
   type UiNode,
   type Widget,
   type WorkspaceView,
-} from "agent-team-wire/protocol/plugin";
+} from "yoke-wire/protocol/plugin";
 import {
   canonical,
   checkWidget,
@@ -448,7 +449,7 @@ export class ProjectPlugin {
             manifest: z.toJSONSchema(pluginManifest, { io: "input", unrepresentable: "any" }),
             widget: z.toJSONSchema(pluginUi, { io: "input", unrepresentable: "any" }),
             components: uiComponentTypes,
-            root: ".agent-team/",
+            root: storageLayout(this.scope.root).name + "/",
             workspace_views: {
               binding: z.toJSONSchema(z.strictObject(pluginTools.plugin_bind_workspace.shape)),
               launcher: "Open the view from the workspace toolbar, including on the Project Lead.",
@@ -834,7 +835,7 @@ export class Plugins {
     if (!project) {
       project = new ProjectPlugin(
         scope,
-        path.join(this.base, ".agent-team", "plugin-runtime", key),
+        statePath(this.base, "plugin-runtime", key),
         (event) => this.publish(scope, event),
         this.proxy,
         this.envAllowlist,

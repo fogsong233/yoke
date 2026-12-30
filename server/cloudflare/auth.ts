@@ -13,7 +13,7 @@ import { loginBrand, loginHead } from "../core/login-brand";
 
 declare const Response: typeof ResponseClass;
 
-export const SESSION_PATH = "/.agent-team/session";
+export const SESSION_PATH = "/.yoke/session";
 export const SESSION_HEADER = "x-agent-team-session";
 export const NODE_AUTH_HEADER = "x-agent-node-auth";
 export const NODE_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;

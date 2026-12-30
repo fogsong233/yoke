@@ -7,9 +7,9 @@ import { restrictDirectory } from "../../../server/local/platform/private-files"
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import type { Query, SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 import { ClaudeSession } from "../../src/session/claude";
-import type { StreamEvent } from "agent-team-wire/protocol/session";
+import type { StreamEvent } from "yoke-wire/protocol/session";
 import { LocalHost } from "../../src/session/host";
-import { HostRegistry, HostSessionHandle } from "agent-team-wire/protocol/host";
+import { HostRegistry, HostSessionHandle } from "yoke-wire/protocol/host";
 import { Workspace, type WorkspaceCallbacks } from "../../../server/core/workspace/workspace";
 import { summarizeMessages } from "../../../server/core/workspace/summary";
 import { readRecording, recordingPath, RECORD_CWD, DEFAULT_MODEL } from "./harness";

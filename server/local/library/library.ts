@@ -1,18 +1,18 @@
 import { bindSearch } from "../../core/search/delegate";
-import type { SearchFilter, SearchBinding } from "agent-team-wire/protocol/task-search";
-import type { TransferEndpoint } from "agent-team-wire/protocol/transfer";
+import type { SearchFilter, SearchBinding } from "yoke-wire/protocol/task-search";
+import type { TransferEndpoint } from "yoke-wire/protocol/transfer";
 import { createHash, randomUUID } from "node:crypto";
 import * as fs from "fs";
 import * as path from "path";
 import { Workspace, WorkspaceCallbacks } from "../../core/workspace/workspace";
 import { historyOf, loadSettings, libraryIndex } from "../workspace/state";
 import { loadConfig } from "../config/config";
-import type { Host } from "agent-team-wire/protocol/host";
+import type { Host } from "yoke-wire/protocol/host";
 import {
   pluginClientReply,
   type PluginClientReply,
   type PluginClientRequest,
-} from "agent-team-wire/protocol/plugin";
+} from "yoke-wire/protocol/plugin";
 
 import { LocalWorkspaces } from "../workspace/local";
 export const libraryWrites = new Set([

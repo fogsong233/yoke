@@ -1,3 +1,4 @@
+import { t as uiText } from "../i18n/runtime";
 import { useLayoutEffect, useEffect, useRef, useState, useCallback } from "react";
 import type { Message } from "./useServer";
 import { imageCandidate } from "./uploadImage";
@@ -94,7 +95,7 @@ function database() {
     const fail = () => {
       failed = true;
       clearTimeout(timeout);
-      reject(new Error("Draft storage unavailable"));
+      reject(new Error(uiText("draftStorageUnavailable")));
     };
     const timeout = setTimeout(fail, 4000);
     req.onerror = fail;
@@ -134,7 +135,7 @@ export async function loadImages(id: string) {
           : [],
       );
     };
-    request.onerror = () => reject(request.error ?? new Error("Draft storage unavailable"));
+    request.onerror = () => reject(request.error ?? new Error(uiText("draftStorageUnavailable")));
   });
 }
 async function equalBytes(a: File, b: File) {
@@ -199,7 +200,7 @@ export async function saveImages(
           },
           () => {
             matches = false;
-            reject(Error("Unable to compare draft images"));
+            reject(Error(uiText("unableToCompareDraftImages")));
           },
         );
         // File reads finish outside IDB callbacks. Keep the same write transaction active until the comparison finishes.
@@ -220,7 +221,7 @@ export async function saveImages(
       };
     }
     tx.oncomplete = () => resolve(saved);
-    tx.onabort = () => reject(tx.error ?? Error("Draft storage unavailable"));
+    tx.onabort = () => reject(tx.error ?? Error(uiText("draftStorageUnavailable")));
   });
 }
 

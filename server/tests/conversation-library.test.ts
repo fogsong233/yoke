@@ -16,7 +16,7 @@ const create = {
 };
 
 it("recovers an interrupted promotion in the portable library", async () => {
-  const base = mkdtempSync(join(tmpdir(), "arteam-pending-"));
+  const base = mkdtempSync(join(tmpdir(), "yoke-pending-"));
   writeFileSync(join(base, "config.toml"), "");
   class Tasks extends FakeHost {
     sessions = new Map<string, FakeSession>();
@@ -44,7 +44,7 @@ it("recovers an interrupted promotion in the portable library", async () => {
     await source.request({ body: { ...create, hostId: "local" } });
     const workspaceId = source.snapshot().workspaces[0].id;
     source.close();
-    const dir = join(base, ".agent-team", "projects", "proj-interrupted");
+    const dir = join(base, ".yoke", "projects", "proj-interrupted");
     mkdirSync(dir, { recursive: true });
     writeFileSync(
       join(dir, "project.json"),
@@ -71,7 +71,7 @@ it("recovers an interrupted promotion in the portable library", async () => {
 it.each(["claude-opus-5-5", "gpt-6.2-sol"])(
   "keeps the original %s task on its device through two independent centers and revokes old worker tools",
   async (model) => {
-    const base = mkdtempSync(join(tmpdir(), "arteam-task-"));
+    const base = mkdtempSync(join(tmpdir(), "yoke-task-"));
     writeFileSync(join(base, "config.toml"), "");
     class Tasks extends FakeHost {
       override getInfo() {
@@ -157,7 +157,7 @@ it.each(["claude-opus-5-5", "gpt-6.2-sol"])(
 );
 
 it("rejects creation on older hosts without changing the library", async () => {
-  const base = mkdtempSync(join(tmpdir(), "arteam-old-"));
+  const base = mkdtempSync(join(tmpdir(), "yoke-old-"));
   writeFileSync(join(base, "config.toml"), "");
   const source = openSource(base, () => {}, new FakeHost());
   try {
@@ -172,7 +172,7 @@ it("rejects creation on older hosts without changing the library", async () => {
 });
 
 it("binds a folder to an existing task project and supports folder on upgrade in the portable library", async () => {
-  const base = mkdtempSync(join(tmpdir(), "arteam-bind-"));
+  const base = mkdtempSync(join(tmpdir(), "yoke-bind-"));
   const chordDir = join(base, "chord-repo");
   const directDir = join(base, "direct-repo");
   writeFileSync(join(base, "config.toml"), "");

@@ -1,7 +1,8 @@
+import { t as uiText, useLocale } from "../i18n";
 import { useCallback, useEffect, useRef, useState, type ContextType } from "react";
 import { createPortal } from "react-dom";
-import { webAppRpc, type webAppView, type Widget } from "agent-team-wire/protocol/plugin";
-import { webAppFramePath } from "agent-team-wire/protocol/web-app-frame";
+import { webAppRpc, type webAppView, type Widget } from "yoke-wire/protocol/plugin";
+import { webAppFramePath } from "yoke-wire/protocol/web-app-frame";
 import type { z } from "zod";
 import { subscribeColorMode } from "../ui/colorMode";
 import { ConfirmDialog } from "../workspace/dialogs";
@@ -65,6 +66,7 @@ export function WebAppView({
   gateway: ContextType<typeof PluginContext>;
   onChat?: () => void;
 }) {
+  useLocale();
   const online = gateway?.workspaceId === workspaceId;
   const send = gateway?.send;
   const subscribeReply = gateway?.subscribeReply;
@@ -196,7 +198,7 @@ export function WebAppView({
   );
 
   const reloadView = useCallback(() => {
-    clearPending("View reloaded");
+    clearPending(uiText("viewReloaded"));
     setRuntimeError(null);
     setConfirmQueue([]);
     setDocumentSource(webAppDocument());
@@ -207,31 +209,31 @@ export function WebAppView({
     const current = latest.current;
     const context = current.gateway;
     const ws = context?.workspaceId;
-    if (!context || !ws) return reply(request.id, "Workspace is offline");
+    if (!context || !ws) return reply(request.id, uiText("workspaceIsOffline"));
 
     if (request.method === "sendChat") {
       const [text] = request.args;
       const sendChat = context.sendChat;
-      if (!sendChat) return reply(request.id, "Chat is unavailable");
+      if (!sendChat) return reply(request.id, uiText("chatIsUnavailable"));
       void sendChat(text, !!confirmed).then(
         (ok) => {
-          reply(request.id, ok ? undefined : "Chat is unavailable");
+          reply(request.id, ok ? undefined : uiText("chatIsUnavailable"));
           if (ok && !confirmed) current.onChat?.();
         },
-        () => reply(request.id, "Chat is unavailable"),
+        () => reply(request.id, uiText("chatIsUnavailable")),
       );
       return;
     }
 
     if (pendingActions.current.size + pendingFetches.current.size >= maxConcurrentRequests) {
-      return reply(request.id, "Too many concurrent requests");
+      return reply(request.id, uiText("tooManyConcurrentRequests"));
     }
 
     if (request.method === "fetch") {
       const [url, init] = request.args;
       const allowOrigins = current.ui.allowOrigins ?? [];
       if (!allowOrigins.length) {
-        return reply(request.id, "External network access is not enabled for this web app");
+        return reply(request.id, uiText("externalNetworkAccessIsNotEnabledFor"));
       }
       const requestId = crypto.randomUUID();
       if (
@@ -247,11 +249,11 @@ export function WebAppView({
           body: init?.body,
         })
       ) {
-        return reply(request.id, "Workspace is offline");
+        return reply(request.id, uiText("workspaceIsOffline"));
       }
       const timer = setTimeout(() => {
         if (!pendingFetches.current.delete(requestId)) return;
-        reply(request.id, "Network request timed out");
+        reply(request.id, uiText("networkRequestTimedOut"));
       }, 20_000);
       pendingFetches.current.set(requestId, { rpcId: request.id, timer });
       return;
@@ -280,11 +282,11 @@ export function WebAppView({
         confirmed,
       })
     ) {
-      return reply(request.id, "Workspace is offline");
+      return reply(request.id, uiText("workspaceIsOffline"));
     }
     const timer = setTimeout(() => {
       if (!pendingActions.current.delete(actionId)) return;
-      reply(request.id, "Action result unavailable");
+      reply(request.id, uiText("actionResultUnavailable"));
     }, 65_000);
     pendingActions.current.set(actionId, { rpcId: request.id, timer });
   }
@@ -325,7 +327,7 @@ export function WebAppView({
           setRuntimeError(
             typeof message === "string" && message.trim()
               ? message.slice(0, 300)
-              : "Web app script error",
+              : uiText("webAppScriptError"),
           );
           return;
         }
@@ -341,15 +343,15 @@ export function WebAppView({
       let body: string | undefined;
       if (request.method === "call") {
         const action = current.ui.actions.find(({ id }) => id === request.args[0]);
-        if (!action) return reply(request.id, "Unknown web app action");
+        if (!action) return reply(request.id, uiText("unknownWebAppAction"));
         title = action.id;
         body = action.confirm;
       } else if (request.method === "fetch") {
         perform(request);
         return;
       } else {
-        if (!current.gateway?.sendChat) return reply(request.id, "Chat is unavailable");
-        title = "Send to chat";
+        if (!current.gateway?.sendChat) return reply(request.id, uiText("chatIsUnavailable"));
+        title = uiText("sendToChat");
         body = request.args[1]?.send ? request.args[0] : undefined;
       }
       if (body) {
@@ -369,11 +371,11 @@ export function WebAppView({
         <div className="plugin-state-card" role="status">
           {online && <span className="plugin-spinner" aria-hidden="true" />}
           <span className="plugin-state-title">
-            {online ? "Loading web app…" : "Web app unavailable"}
+            {online ? uiText("loadingWebApp") : uiText("webAppUnavailable")}
           </span>
           {!online && (
             <button type="button" className="plugin-btn" onClick={requestBundle}>
-              Retry
+              {uiText("retry")}
             </button>
           )}
         </div>
@@ -390,14 +392,14 @@ export function WebAppView({
           <span className="plugin-runtime-banner-text">{runtimeError}</span>
           <div className="plugin-runtime-banner-actions">
             <button type="button" className="plugin-btn" onClick={reloadView}>
-              Reload
+              {uiText("reload")}
             </button>
             <button
               type="button"
               className="plugin-btn plugin-btn-ghost"
               onClick={() => setRuntimeError(null)}
             >
-              Dismiss
+              {uiText("dismiss")}
             </button>
           </div>
         </div>

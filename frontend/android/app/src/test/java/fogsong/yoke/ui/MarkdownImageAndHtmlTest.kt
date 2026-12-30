@@ -79,7 +79,7 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [34], qualifiers = "w360dp-h800dp-xhdpi")
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class MarkdownImageAndHtmlTest {
-    private val localPath = "D:/agent-team/.agent-team/design-studies/studio/light.jpg"
+    private val localPath = "D:/yoke/.yoke/design-studies/studio/light.jpg"
     private val altText = "新版浅色工作台"
 
     private fun createClient(): CenterClient = CenterClient(

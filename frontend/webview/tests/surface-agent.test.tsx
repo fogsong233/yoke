@@ -5,7 +5,7 @@ import { SurfaceContext } from "../src/surface/surface-context";
 import type { SurfaceCenter } from "../src/surface/transport";
 import type { SurfaceInfo } from "../src/surface/types";
 import type { Workspace } from "../src/state/useServer";
-import type { PermissionsState } from "agent-team-wire/protocol/permissions";
+import type { PermissionsState } from "yoke-wire/protocol/permissions";
 
 afterEach(cleanup);
 const surface: SurfaceInfo = {

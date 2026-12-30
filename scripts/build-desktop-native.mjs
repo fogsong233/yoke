@@ -10,7 +10,8 @@ if (!win && process.platform !== "linux") throw Error("Desktop capture requires 
 const ext = win ? ".exe" : "";
 const crate = join(root, "node", "desktop-native");
 const destination = join(root, "dist", "node", "bin");
-const target = resolve(process.env.CARGO_TARGET_DIR ?? join(root, ".agent-team", "desktop-native"));
+const target = resolve(process.env.CARGO_TARGET_DIR ?? join(root, ".yoke", "desktop-native"));
+const ffmpegRelease = process.env.YOKE_FFMPEG_RELEASE;
 const debug = process.argv.includes("--dev");
 const multimedia = "ffmpeg" + ext;
 const ffmpeg =
@@ -27,6 +28,8 @@ function ff(...args) {
 const encoders = ff("-encoders");
 if (!/\blibx264\b/.test(encoders))
   throw Error("FFmpeg must include the libx264 software fallback.");
+if (ffmpegRelease && new URL(ffmpegRelease).protocol !== "https:")
+  throw Error("The FFmpeg release source must use HTTPS");
 execFileSync(
   "cargo",
   [
@@ -66,4 +69,10 @@ writeFileSync(
   ) + "\n",
 );
 writeFileSync(join(destination, "ffmpeg-build.txt"), ff("-version") + "\n" + ff("-L"));
+if (ffmpegRelease) {
+  for (const suffix of ["LICENSE", "README"]) {
+    copyFileSync(ffmpeg + "." + suffix, join(destination, "ffmpeg." + suffix));
+  }
+  writeFileSync(join(destination, "ffmpeg-source.txt"), ffmpegRelease + "\n");
+}
 console.log("Native desktop media built in dist/node/bin");

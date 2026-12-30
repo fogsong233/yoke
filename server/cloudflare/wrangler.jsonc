@@ -6,7 +6,7 @@
   "workers_dev": true,
   "preview_urls": false,
   "assets": {
-    "directory": "../../.agent-team/cloudflare/webview",
+    "directory": "../../.yoke/cloudflare/webview",
     "binding": "ASSETS",
     "run_worker_first": true,
   },

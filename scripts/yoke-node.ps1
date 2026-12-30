@@ -250,14 +250,17 @@ try {
     if ($BaseDir) {
         $options = @('--data-dir', $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($BaseDir))
     }
-    Push-Location -LiteralPath $checkout
-    try {
-        $encoded = & $node --no-warnings $resolver @options
-        if ($LASTEXITCODE -ne 0) { throw "Failed to locate the node configuration" }
-        $storage = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encoded)) | ConvertFrom-Json
-    } finally { Pop-Location }
+    function Get-NodeStorage {
+        Push-Location -LiteralPath $checkout
+        try {
+            $encoded = & $node --no-warnings $resolver @options
+            if ($LASTEXITCODE -ne 0) { throw "Failed to locate the node configuration" }
+            return [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encoded)) | ConvertFrom-Json
+        } finally { Pop-Location }
+    }
+    $storage = Get-NodeStorage
     $config = $storage.configPath
-    $runDir = Join-Path $storage.dataDir '.agent-team\yoke-node'
+    $runDir = $storage.nodeDir
     $logDir = Join-Path $runDir 'logs'
     $pidFile = Join-Path $runDir 'node.pid'
     if ($Action -eq 'logs') {
@@ -265,10 +268,16 @@ try {
     } elseif ($Action -eq 'status' -and -not (Test-Path -LiteralPath $runDir -PathType Container)) {
         Show-NodeStatus
     } else {
-        [void] [IO.Directory]::CreateDirectory($runDir)
-        # Serialize state changes across PowerShell sessions sharing the base directory.
-        $guard = [IO.File]::Open((Join-Path $runDir 'manager.lock'), 'OpenOrCreate', 'Write', 'None')
+        [void] [IO.Directory]::CreateDirectory($storage.dataDir)
+        $guard = [IO.File]::Open($storage.managerLock, 'OpenOrCreate', 'Write', 'None')
         try {
+            $current = Get-NodeStorage
+            if ($current.dataDir -ne $storage.dataDir) { throw 'The Yoke data directory changed. Run the command again.' }
+            $config = $current.configPath
+            $runDir = $current.nodeDir
+            $logDir = Join-Path $runDir 'logs'
+            $pidFile = Join-Path $runDir 'node.pid'
+            [void] [IO.Directory]::CreateDirectory($runDir)
             if ($Action -eq 'stop') { Stop-ManagedNode }
             if ($Action -in @('start', 'restart')) { Start-ManagedNode -Restart:($Action -eq 'restart') }
             Show-NodeStatus

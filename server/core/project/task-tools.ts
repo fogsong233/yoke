@@ -1,7 +1,7 @@
 import { z } from "zod";
-import { allowedInTask } from "agent-team-wire/protocol/task-tools";
-import { taskName } from "agent-team-wire/protocol/task";
-import type { PanelTool, PanelToolset } from "agent-team-wire/protocol/panel-tools";
+import { allowedInTask } from "yoke-wire/protocol/task-tools";
+import { taskName } from "yoke-wire/protocol/task";
+import type { PanelTool, PanelToolset } from "yoke-wire/protocol/panel-tools";
 
 export function restrictedProjectTools(
   base: PanelToolset,

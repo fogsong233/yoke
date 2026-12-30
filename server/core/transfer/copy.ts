@@ -1,17 +1,15 @@
+import { inboxDirectory, legacyState } from "yoke-wire/state-names";
+import { TransferFailure } from "yoke-wire/protocol/failure";
 import { createHash, randomUUID } from "node:crypto";
 import { peerCopy } from "./peer-copy";
-import { readEnd, resumeOffset, windowEnd } from "agent-team-wire/transfer/core";
-import { iceProvider } from "agent-team-wire/transport/ice";
-import { hasReadyDevicePair } from "agent-team-wire/transport/pooled-center";
-import { CENTER, DIRECT, LOCAL, STOP, cooldownMs } from "agent-team-wire/kernel/bindings";
-import { startRoute, recoverRoute } from "agent-team-wire/transfer/routing";
-import type { IceProvider } from "agent-team-wire/transport/signal";
-import type { RemoteDevice } from "agent-team-wire/protocol/device";
-import {
-  rtcResponse,
-  transferReply,
-  type TransferEndpoint,
-} from "agent-team-wire/protocol/transfer";
+import { readEnd, resumeOffset, windowEnd } from "yoke-wire/transfer/core";
+import { iceProvider } from "yoke-wire/transport/ice";
+import { hasReadyDevicePair } from "yoke-wire/transport/pooled-center";
+import { CENTER, DIRECT, LOCAL, STOP, cooldownMs } from "yoke-wire/kernel/bindings";
+import { startRoute, recoverRoute } from "yoke-wire/transfer/routing";
+import type { IceProvider } from "yoke-wire/transport/signal";
+import type { RemoteDevice } from "yoke-wire/protocol/device";
+import { rtcResponse, transferReply, type TransferEndpoint } from "yoke-wire/protocol/transfer";
 
 const peerCooldowns = new WeakMap<object, WeakMap<object, number>>();
 
@@ -44,7 +42,7 @@ export function remoteEndpoint(
   cwd: string,
   id?: string,
   principal?: string,
-  ref?: import("agent-team-wire/protocol/shares").ShareRef,
+  ref?: import("yoke-wire/protocol/shares").ShareRef,
 ): TransferEndpoint {
   const location = ref
     ? { ref, principal }
@@ -152,7 +150,20 @@ export async function copyFile(
   )
     throw Error("Expected a workspace-relative path with / separators");
   const name = path.split("/").at(-1)!;
-  let dir = ".agent-team/inbox/" + randomUUID();
+  let delivery = randomUUID();
+  async function create(size: number) {
+    try {
+      return await target({ op: "create", dir: inboxDirectory(delivery), name, size });
+    } catch (error) {
+      if (
+        !(error instanceof TransferFailure) ||
+        !["invalid_name", "invalid_directory"].includes(error.code)
+      )
+        throw error;
+      check();
+      return target({ op: "create", dir: inboxDirectory(delivery, legacyState), name, size });
+    }
+  }
   check();
   let opened = await source({ op: "open", path });
   if (opened.op !== "open") throw Error("Cannot open the source file");
@@ -160,7 +171,7 @@ export async function copyFile(
   let reader = true;
   try {
     check();
-    let created = await target({ op: "create", dir, name, size: opened.size });
+    let created = await create(opened.size);
     if (created.op !== "create") throw Error("Cannot open the inbox");
     writer = created.id;
     let sha256: string;
@@ -228,8 +239,8 @@ export async function copyFile(
           if (opened.op !== "open") throw Error("Cannot open the source file");
           reader = true;
           check();
-          dir = ".agent-team/inbox/" + randomUUID();
-          created = await target({ op: "create", dir, name, size: opened.size });
+          delivery = randomUUID();
+          created = await create(opened.size);
           if (created.op !== "create") throw Error("Cannot open the inbox");
           writer = created.id;
           sha256 = await relayCopy(source, target, opened.id, writer, opened.size, check, () => {
@@ -244,11 +255,14 @@ export async function copyFile(
     }
     check();
     const saved = await target({ op: "commit", id: writer, sha256 });
+    const permitted = [inboxDirectory(delivery), inboxDirectory(delivery, legacyState)].map(
+      (folder) => [folder, name].join("/"),
+    );
     if (
       saved.op !== "commit" ||
       saved.sha256 !== sha256 ||
       saved.size !== opened.size ||
-      saved.path !== dir + "/" + name
+      !permitted.includes(saved.path)
     )
       throw Error("Invalid file delivery receipt");
     writer = undefined;

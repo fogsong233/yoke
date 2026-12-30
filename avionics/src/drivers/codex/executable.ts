@@ -14,10 +14,10 @@ const PLATFORM_PACKAGES: Record<string, [string, string]> = {
 // The native binary the @openai/codex package ships for this platform, run
 // directly: its bin/codex.js only re-spawns it, at 50 MB of node a process.
 export function codexBinary(): string {
-  const override = process.env.AGENT_TEAM_CODEX_BIN;
+  const override = process.env.YOKE_CODEX_BIN ?? process.env.AGENT_TEAM_CODEX_BIN;
   if (override) {
     if (!path.isAbsolute(override) || !fs.statSync(override, { throwIfNoEntry: false })?.isFile()) {
-      throw new Error("AGENT_TEAM_CODEX_BIN must be an absolute path to the Codex executable");
+      throw new Error("YOKE_CODEX_BIN must be an absolute path to the Codex executable");
     }
     return override;
   }

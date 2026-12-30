@@ -1,3 +1,4 @@
+import { storageLayout } from "../config/storage";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
@@ -24,7 +25,7 @@ class LocalProjectStore extends ProjectStore implements ProjectStorage {
   }
   notes(id: string, canWrite: boolean) {
     const base = this.baseDir;
-    const components = [".agent-team", "projects", id, "notes"];
+    const components = [storageLayout(base).name, "projects", id, "notes"];
     function resolve(file: string, create = false) {
       const parts = file.split("/");
       const name = parts.pop()!;

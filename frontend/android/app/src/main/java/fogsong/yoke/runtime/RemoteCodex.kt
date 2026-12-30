@@ -125,7 +125,7 @@ internal fun verifyPrivateConfig(config: JSONObject, panel: McpEndpoint?, androi
         config.string("model_provider") in listOf(null, "openai") &&
         servers.length() == expected.size && expected.all { (name, endpoint) ->
             val actual = servers.optJSONObject(name)
-            val token = if (name == "panel") "ARTEAM_PANEL_TOKEN" else "ARTEAM_MCP_TOKEN"
+            val token = if (name == "panel") "YOKE_PANEL_TOKEN" else "YOKE_MCP_TOKEN"
             actual != null && actual.string("url") == endpoint?.url &&
                 actual.string("bearer_token_env_var") == token && actual.optBoolean("required")
         }) { "Unexpected temporary conversation configuration" }

@@ -2,7 +2,7 @@ import { expect, it, vi } from "vitest";
 import type { Libraries } from "../core/libraries";
 import { PanelClients } from "../core/panel-clients";
 import type { ProjectPlugins } from "../core/project/plugins";
-import type { SurfaceRegistration } from "agent-team-wire/protocol/surface";
+import type { SurfaceRegistration } from "yoke-wire/protocol/surface";
 import { SurfaceSessions } from "../core/surface/sessions";
 import { setupProjects } from "./projectHarness";
 

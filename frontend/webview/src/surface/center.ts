@@ -1,4 +1,4 @@
-import { peerId } from "agent-team-wire/transport/pooled-client";
+import { peerId } from "yoke-wire/transport/pooled-client";
 import type { SurfaceCenter } from "./transport";
 
 type WireSocket = Pick<WebSocket, "readyState" | "send" | "close">;

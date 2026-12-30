@@ -1,26 +1,22 @@
+import { t as uiText } from "../i18n/runtime";
 import { desktopReceiver, observeVideo } from "./desktop-video";
-import type { FileTarget } from "agent-team-wire/protocol/shares";
+import type { FileTarget } from "yoke-wire/protocol/shares";
 import { fileQuery } from "../core/file-target";
-import { validAck, windowEnd } from "agent-team-wire/transfer/core";
-import { MultiplexPeer } from "agent-team-wire/transport/multiplex";
-import { encodePeerPacket, receivePeerPacket } from "agent-team-wire/transport/peer-packet";
-import {
-  blockSize,
-  transferWindow,
-  type Block,
-  type RtcFactory,
-} from "agent-team-wire/transport/peer";
-import { PeerPool, untilAborted } from "agent-team-wire/transport/pool";
-import { channelClient, peerId } from "agent-team-wire/transport/pooled-client";
-import { peerClientHeader, parsePeerReply } from "agent-team-wire/transport/peer-reply";
-import type { PeerRequest } from "agent-team-wire/transport/pool-signal";
+import { validAck, windowEnd } from "yoke-wire/transfer/core";
+import { MultiplexPeer } from "yoke-wire/transport/multiplex";
+import { encodePeerPacket, receivePeerPacket } from "yoke-wire/transport/peer-packet";
+import { blockSize, transferWindow, type Block, type RtcFactory } from "yoke-wire/transport/peer";
+import { PeerPool, untilAborted } from "yoke-wire/transport/pool";
+import { channelClient, peerId } from "yoke-wire/transport/pooled-client";
+import { peerClientHeader, parsePeerReply } from "yoke-wire/transport/peer-reply";
+import type { PeerRequest } from "yoke-wire/transport/pool-signal";
 import {
   GatewayUnavailable,
   LinkLost,
   PeerFailure,
   type Route,
   type StatusCallback,
-} from "agent-team-wire/transport/route";
+} from "yoke-wire/transport/route";
 import { connectPooledSurface, type ConnectSurfacePeer } from "../surface/transport";
 import { responseFailure } from "./peer-http";
 
@@ -109,7 +105,7 @@ function waitForNetwork(signal: AbortSignal, delay: number) {
 
 async function post(ws: PeerTarget, request: PeerRequest, signal?: AbortSignal, keepalive = false) {
   const limit = AbortSignal.timeout(17000);
-  if (!keepalive && !navigator.onLine) throw new SignalingOffline("Browser offline");
+  if (!keepalive && !navigator.onLine) throw new SignalingOffline(uiText("browserOffline"));
   const query =
     typeof ws !== "string" && "surfaceHost" in ws
       ? new URLSearchParams(ws).toString()
@@ -124,10 +120,10 @@ async function post(ws: PeerTarget, request: PeerRequest, signal?: AbortSignal, 
     keepalive,
   }).catch((error: unknown) => {
     if (error instanceof TypeError && !keepalive)
-      throw new SignalingOffline("Peer signaling unavailable");
+      throw new SignalingOffline(uiText("peerSignalingUnavailable"));
     throw error;
   });
-  if (response.type === "opaqueredirect") throw new PeerFailure("denied", "Sign in again.");
+  if (response.type === "opaqueredirect") throw new PeerFailure("denied", uiText("signInAgain"));
   if (!response.ok) {
     const failure = await responseFailure(response);
     if (failure instanceof GatewayUnavailable) throw new LinkLost(failure.message);
@@ -256,7 +252,7 @@ function dial(ws: PeerTarget, host: string, mediaOffer?: MediaOffer) {
         ? { op: "offer", link: id, route, media: mediaOffer.media, surfaceId: mediaOffer.surfaceId }
         : { op: "offer", link: id, route };
       const reply = await post(ws, offer, signal);
-      if (reply.op !== "description") throw Error("Invalid peer offer");
+      if (reply.op !== "description") throw Error(uiText("invalidPeerOffer"));
       let connection!: RTCPeerConnection;
       const browser: RtcFactory = (config) => {
         connection = new RTCPeerConnection(config);
@@ -280,7 +276,7 @@ function dial(ws: PeerTarget, host: string, mediaOffer?: MediaOffer) {
         const sdp = await peer.describe(reply.sdp);
         checking();
         if ((await post(ws, { op: "accept", link: id, sdp }, signal)).op !== "ok")
-          throw Error("Invalid peer answer");
+          throw Error(uiText("invalidPeerAnswer"));
         await peer.ready();
       } finally {
         signal.removeEventListener("abort", abort);
@@ -516,7 +512,7 @@ export function pooledTransfer(
     async (link, channel, active, end) => {
       const q = { op: "bind", link: link.id, channel, transfer: id } as const;
       try {
-        if ((await post(ws, q, active)).op !== "ok") throw Error("Invalid channel binding");
+        if ((await post(ws, q, active)).op !== "ok") throw Error(uiText("invalidChannelBinding"));
       } catch (error) {
         if (error instanceof StaleConnection) link.close();
         if (!(error instanceof SignalingOffline)) throw error;
@@ -563,7 +559,8 @@ export function pooledTransfer(
     }
   }
   function split(offset: number, bytes: number, data?: Uint8Array) {
-    if (bytes < 0 || bytes > blockSize * transferWindow) throw Error("Invalid transfer window");
+    if (bytes < 0 || bytes > blockSize * transferWindow)
+      throw Error(uiText("invalidTransferWindow"));
     const blocks: Block[] = [];
     for (let index = 0; index < bytes; index += blockSize)
       blocks.push({
@@ -588,7 +585,7 @@ export function pooledTransfer(
             receipts.length !== blocks.length ||
             receipts.some((reply, i) => !validAck(blocks[i].offset, reply))
           )
-            throw Error("Invalid upload receipt");
+            throw Error(uiText("invalidUploadReceipt"));
         },
         async (single) => {
           for (const block of blocks)
@@ -596,7 +593,7 @@ export function pooledTransfer(
               (await single.write(block.offset, block.data)).offset !==
               block.offset + block.data.length
             )
-              throw Error("Invalid upload receipt");
+              throw Error(uiText("invalidUploadReceipt"));
         },
       );
       return { offset: offset + data.length };
@@ -624,12 +621,12 @@ export function pooledTransfer(
           reply.offset !== offset + received ||
           reply.data.length !== windowEnd(bytes, received) - received
         )
-          throw Error("Incomplete download");
+          throw Error(uiText("incompleteDownload"));
         data.set(reply.data, received);
         received += reply.data.length;
-        if (received !== bytes && reply.tag) throw Error("Unexpected download checksum");
+        if (received !== bytes && reply.tag) throw Error(uiText("unexpectedDownloadChecksum"));
       }
-      if (received !== bytes) throw Error("Incomplete download");
+      if (received !== bytes) throw Error(uiText("incompleteDownload"));
       return { offset, data, sha256: replies.at(-1)?.tag };
     },
   };

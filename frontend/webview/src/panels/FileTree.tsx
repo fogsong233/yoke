@@ -1,3 +1,4 @@
+import { t as uiText, useLocale } from "../i18n";
 import {
   useEffect,
   useImperativeHandle,
@@ -66,6 +67,7 @@ export function FileTree({
   ref,
   filter,
 }: TreeProps) {
+  useLocale();
   const base = folderPath(root);
   const tree = useTreeState(query, base);
   const selected = activePath && folderPath(activePath);
@@ -121,7 +123,7 @@ export function FileTree({
     if (!result || "error" in result) {
       rows.push(
         <p key={joinPath(path, ".")} className="tree-note" role="status">
-          {result?.error ?? (online ? "Loading…" : "Device offline")}
+          {result?.error ?? (online ? uiText("loading") : uiText("deviceOffline"))}
         </p>,
       );
       return;
@@ -190,17 +192,17 @@ export function FileTree({
     if (!entries.length || truncated)
       rows.push(
         <p key={joinPath(path, ".")} className="tree-note">
-          {truncated ? "Only the first entries are listed." : "Empty folder"}
+          {truncated ? uiText("onlyTheFirstEntriesAreListed") : uiText("emptyFolder")}
         </p>,
       );
   }
 
   visit(base, directory(base), 0);
   return (
-    <div className="resource-tree" role="group" aria-label="Files tree">
+    <div className="resource-tree" role="group" aria-label={uiText("filesTree")}>
       {requests}
       {rows}
-      {!rows.length && search && <p className="tree-note">No matching files</p>}
+      {!rows.length && search && <p className="tree-note">{uiText("noMatchingFiles")}</p>}
     </div>
   );
 }

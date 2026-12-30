@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { createNativeHost } from "avionics";
-import type { SessionConfig } from "agent-team-wire/protocol/session";
+import type { SessionConfig } from "yoke-wire/protocol/session";
 import { AgySession as NativeAgySession } from "avionics/compat";
 import { LocalHost } from "../../src/session/host";
 import { AgySession } from "../../src/session/agy";

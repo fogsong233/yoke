@@ -26,7 +26,7 @@ function writePackage() {
   if (target === "combined") return;
   const dependencies = {};
   const pkg = {
-    name: "agent-team-" + target,
+    name: "yoke-" + target,
     private: true,
     type: "commonjs",
     engines: { node: ">=26" },

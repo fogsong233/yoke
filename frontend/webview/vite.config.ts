@@ -2,7 +2,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
-import { webAppFrameHeaders, webAppFramePath } from "agent-team-wire/protocol/web-app-frame";
+import { webAppFrameHeaders, webAppFramePath } from "yoke-wire/protocol/web-app-frame";
 import { brandPage, manifest } from "./manifest";
 
 const outDir = "../../dist/webview";

@@ -1,4 +1,5 @@
 use crate::storage::{node, Location};
+use crate::ui_error::UiError;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
@@ -151,7 +152,7 @@ impl Runtime {
         }
     }
 
-    pub fn start(&mut self, setup: Option<Value>) -> Result<(), String> {
+    pub fn start(&mut self, setup: Option<Value>) -> Result<(), UiError> {
         self.reap();
         if self.child.is_some() {
             return Ok(());
@@ -160,19 +161,21 @@ impl Runtime {
         let latest = Location::load(&self.resources, None)?;
         let changed = self.location.config_path != latest.config_path;
         self.location = latest;
-        self.location.register().map_err(|_| "无法记录托盘状态。")?;
+        self.location
+            .register()
+            .map_err(|_| UiError::TrayRecordFailed)?;
         if changed && setup.is_some() {
             self.set(if self.location.configured {
                 Phase::Stopped
             } else {
                 Phase::Setup
             });
-            return Err("配置路径已变化，请确认当前目录后重试。".into());
+            return Err(UiError::ChangedConfig);
         }
         self.start_current(setup)
     }
 
-    fn start_current(&mut self, setup: Option<Value>) -> Result<(), String> {
+    fn start_current(&mut self, setup: Option<Value>) -> Result<(), UiError> {
         if !self.location.bound || (!self.location.configured && setup.is_none()) {
             self.set(Phase::Setup);
             return Ok(());
@@ -181,7 +184,7 @@ impl Runtime {
         if self.spawn(setup).is_err() {
             self.stop();
             self.set(Phase::Failed);
-            return Err("无法启动随包运行环境，请检查安装和数据目录。".into());
+            return Err(UiError::StartRuntimeFailed);
         }
         Ok(())
     }
@@ -249,12 +252,12 @@ impl Runtime {
         });
     }
 
-    pub fn desktop(&mut self, enabled: bool) -> Result<AccessReceipt, String> {
+    pub fn desktop(&mut self, enabled: bool) -> Result<AccessReceipt, UiError> {
         let stdin = self
             .child
             .as_mut()
             .and_then(|child| child.stdin.as_mut())
-            .ok_or("请先启动服务。")?;
+            .ok_or(UiError::StartFirst)?;
         self.request += 1;
         let request = self.request;
         let command = serde_json::to_string(&Control::DesktopAccess { request, enabled }).unwrap();
@@ -278,10 +281,10 @@ impl Runtime {
         }
         // A lost response cannot be treated as a successful revocation.
         self.stop();
-        Err("无法确认桌面权限状态，已停止服务。请检查配置后再启动。".into())
+        Err(UiError::AccessUnknown)
     }
 
-    pub fn bind(&mut self, folder: PathBuf, existing: bool) -> Result<(), String> {
+    pub fn bind(&mut self, folder: PathBuf, existing: bool) -> Result<(), UiError> {
         self.reap();
         let running = self.child.is_some();
         Location::preflight(
@@ -302,11 +305,13 @@ impl Runtime {
                 return Err(error);
             }
         };
-        self.location.register().map_err(|_| "无法记录托盘状态。")?;
+        self.location
+            .register()
+            .map_err(|_| UiError::TrayRecordFailed)?;
         self.start_current(None)
     }
 
-    pub fn update(&self) -> Result<Child, String> {
+    pub fn update(&self) -> Result<Child, UiError> {
         self.location.install_update(&self.resources)
     }
 }

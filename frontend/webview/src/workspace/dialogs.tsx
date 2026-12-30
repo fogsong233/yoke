@@ -1,3 +1,4 @@
+import { t as uiText, useLocale } from "../i18n";
 import { deviceLabel } from "../core/device-label";
 import { useTransient } from "../core/navigation";
 import { useState, useRef, useEffect, type RefObject } from "react";
@@ -25,7 +26,7 @@ export function useOverlayDismiss(onClose: () => void, blocked = false) {
 export function ConfirmDialog({
   title,
   body,
-  confirmLabel = "Confirm",
+  confirmLabel = uiText("confirm"),
   danger = false,
   onConfirm,
   onClose,
@@ -37,6 +38,7 @@ export function ConfirmDialog({
   onConfirm: () => void;
   onClose: () => void;
 }) {
+  useLocale();
   const confirmRef = useRef<HTMLButtonElement>(null);
   useTransient(onClose);
   useDialogKeys(confirmRef, onClose);
@@ -48,7 +50,7 @@ export function ConfirmDialog({
         <p className="dialog-body">{body}</p>
         <div className="dialog-actions">
           <button type="button" className="btn-secondary" onClick={onClose}>
-            Cancel
+            {uiText("cancel")}
           </button>
           <button
             ref={confirmRef}
@@ -142,6 +144,7 @@ export function CreateWorkspaceDialog({
   projectOnly?: boolean;
   workspaces?: readonly FolderSession[];
 }) {
+  useLocale();
   const [name, setName] = useState("");
   const [projectName, setProjectName] = useState("");
   const [dirPath, setDirPath] = useState(initialPath ?? "~/");
@@ -248,27 +251,29 @@ export function CreateWorkspaceDialog({
       >
         <div className="dialog-title">
           {projectOnly
-            ? "New project"
+            ? uiText("newProject")
             : targetProjectId
               ? targetProjectName
-                ? `New workspace · ${targetProjectName}`
-                : "New Worker task"
+                ? uiText("newWorkspaceParameter", { arg1: targetProjectName })
+                : uiText("newWorkerTask")
               : projectFolder
-                ? "New Worker task"
-                : "New Workspace"}
+                ? uiText("newWorkerTask")
+                : uiText("newWorkspace2")}
         </div>
         <label className="dialog-field">
-          <span>Name</span>
+          <span>{uiText("name")}</span>
           <input
             ref={nameRef}
             value={name}
             onChange={(e) => setName(e.target.value)}
-            placeholder={projectOnly ? "Project name" : defaultName || "Workspace name..."}
+            placeholder={
+              projectOnly ? uiText("projectName") : defaultName || uiText("workspaceName")
+            }
           />
         </label>
         {folders?.length ? (
           <label className="dialog-field">
-            <span>Project folder</span>
+            <span>{uiText("projectFolder")}</span>
             <select
               value={folders.findIndex((f) => f.hostId === hostId && f.path === dirPath)}
               onChange={(event) => {
@@ -281,7 +286,7 @@ export function CreateWorkspaceDialog({
               }}
             >
               <option value={-1} disabled>
-                Custom path
+                {uiText("customPath")}
               </option>
               {folders.map((folder, index) => {
                 const device = hosts.find((h) => h.id === folder.hostId);
@@ -295,7 +300,7 @@ export function CreateWorkspaceDialog({
           </label>
         ) : null}
         <label className="dialog-field path-field">
-          <span>Path</span>
+          <span>{uiText("path")}</span>
           <input
             value={dirPath}
             onChange={(e) => handlePathChange(e.target.value)}
@@ -339,7 +344,7 @@ export function CreateWorkspaceDialog({
         )}
         {!projectOnly && newProject && (
           <label className="dialog-field">
-            <span>Project</span>
+            <span>{uiText("project")}</span>
             <input
               value={projectName}
               onChange={(e) => setProjectName(e.target.value)}
@@ -347,10 +352,12 @@ export function CreateWorkspaceDialog({
             />
           </label>
         )}
-        {!online && <p role="status">{hostId ? "Device offline" : "No devices registered"}</p>}
+        {!online && (
+          <p role="status">{hostId ? uiText("deviceOffline") : uiText("noDevicesRegistered")}</p>
+        )}
         {(hosts.length > 1 || (hostId && !hosts.some((h) => h.id === hostId))) && (
           <label className="dialog-field">
-            <span>Host</span>
+            <span>{uiText("host")}</span>
             <select
               value={hostId}
               onChange={(e) => {
@@ -363,13 +370,14 @@ export function CreateWorkspaceDialog({
             >
               {hostId && !hosts.some((h) => h.id === hostId) && (
                 <option value={hostId} disabled>
-                  {hostId} · offline
+                  {hostId}
+                  {" " + uiText("offline3")}
                 </option>
               )}
               {hosts.map((h) => (
                 <option key={h.id} value={h.id} disabled={!h.connected}>
                   {deviceLabel(h, hosts)}
-                  {h.connected ? " · online" : " · offline"}
+                  {h.connected ? uiText("online") : uiText("offline")}
                 </option>
               ))}
             </select>
@@ -377,10 +385,10 @@ export function CreateWorkspaceDialog({
         )}
         <div className="dialog-actions">
           <button type="button" className="btn-secondary" onClick={onClose}>
-            Cancel
+            {uiText("cancel")}
           </button>
           <button type="submit" className="btn-primary" disabled={!canSubmit}>
-            Create
+            {uiText("create")}
           </button>
         </div>
       </form>

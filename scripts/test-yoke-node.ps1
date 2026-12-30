@@ -7,7 +7,7 @@ $base = Join-Path $sandbox 'fake data'
 $bin = Join-Path $checkout 'scripts'
 $entry = Join-Path $checkout 'dist\node\node.js'
 $manager = Join-Path $bin 'yoke-node.cmd'
-$pidFile = Join-Path $base '.agent-team\yoke-node\node.pid'
+$pidFile = Join-Path $base '.yoke\yoke-node\node.pid'
 $tailOutput = Join-Path $sandbox 'tail.log'
 $tail = $null
 $originalPath = $env:PATH
@@ -48,15 +48,15 @@ try {
     $fixture = @'
 const { appendFileSync, existsSync } = require("node:fs");
 const { execFileSync } = require("node:child_process");
-const { join } = require("node:path");
+const { dirname, join } = require("node:path");
 const { DatabaseSync } = require("node:sqlite");
 const child = execFileSync("node.exe", ["-p", "process.execPath"], { encoding: "utf8", windowsHide: true });
 if (typeof DatabaseSync !== "function" || child.trim().toLowerCase() !== process.execPath.toLowerCase()) process.exit(4);
-const base = process.env.AGENT_TEAM_BASE_DIR;
+const base = dirname(process.env.YOKE_CONFIG);
 const config = join(base, "config.toml");
 const id = process.argv[2].split("=")[1];
 if (process.cwd() !== base || process.argv[3] !== config || !existsSync(config)) process.exit(2);
-const stop = join(base, ".agent-team", "yoke-node", "stop-" + id);
+const stop = join(base, ".yoke", "yoke-node", "stop-" + id);
 let live = false;
 console.log("stdout: " + process.pid);
 console.error("stderr: " + process.pid);
@@ -167,7 +167,7 @@ setInterval(() => {
     Assert-True ((Invoke-Manager stop).Contains('State: Stopped')) 'Stop was not idempotent'
     Assert-True ((Get-Content -LiteralPath $config -Raw) -eq '# Isolated test config') 'The manager altered its config'
     [IO.File]::WriteAllText($config, "[storage]`ndata_dir = '../heavy data'")
-    $expected = Join-Path $sandbox 'heavy data\.agent-team\yoke-node\node.pid'
+    $expected = Join-Path $sandbox 'heavy data\.yoke\yoke-node\node.pid'
     Assert-True ((Invoke-Manager status).Contains("PID file: $expected")) 'Manager ignored the configured data directory'
     Write-Output 'Yoke node manager lifecycle, ownership checks and rolling log follower passed.'
 } finally {

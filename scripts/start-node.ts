@@ -1,5 +1,6 @@
+import { statePath } from "../server/local/config/storage";
 import { existsSync, watchFile } from "node:fs";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import { run, baseDir, configPath } from "../server/local/runtime";
 import { ExecutionNode } from "./device-runtime";
 
@@ -14,7 +15,7 @@ run((config) => {
 });
 
 if (owner) {
-  const stop = join(baseDir, ".agent-team", "yoke-node", "stop-" + owner);
+  const stop = statePath(baseDir, "yoke-node", "stop-" + owner);
   const shutdown = () => process.emit("SIGTERM", "SIGTERM");
   watchFile(stop, { persistent: false, interval: 250 }, (stat) => {
     if (stat.isFile()) shutdown();

@@ -15,6 +15,7 @@ export default tseslint.config(
       "**/node_modules/",
       "uploads/",
       ".cache/",
+      ".yoke/",
       ".agent-team/",
       "**/.wrangler/tmp/",
     ],

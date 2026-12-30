@@ -29,8 +29,8 @@ import {
   type PluginSummary,
   type Widget,
   type WorkspaceView,
-} from "agent-team-wire/protocol/plugin";
-import type { Host } from "agent-team-wire/protocol/host";
+} from "yoke-wire/protocol/plugin";
+import type { Host } from "yoke-wire/protocol/host";
 import type { Project } from "./project";
 import type { Workspace } from "../workspace/workspace";
 

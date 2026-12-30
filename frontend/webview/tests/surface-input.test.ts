@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { INPUT_TIMEOUT_MS } from "agent-team-wire/kernel/bindings";
+import { INPUT_TIMEOUT_MS } from "yoke-wire/kernel/bindings";
 import { createSurfaceTransport } from "../src/surface/transport";
 import type { SurfaceRequest } from "../src/surface/types";
 

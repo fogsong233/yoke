@@ -21,7 +21,7 @@ class FileTargetResolverTest {
         name = "agent-team",
         project = "agent-team",
         hostId = "win",
-        cwd = "D:/agent-team",
+        cwd = "D:/yoke",
         projectLink = ProjectLink("proj-a", "lead"),
     )
     private val worktreeWs = WorkspaceInfo(
@@ -29,7 +29,7 @@ class FileTargetResolverTest {
         name = "android-wt",
         project = "agent-team",
         hostId = "win",
-        cwd = "D:/agent-team/worktrees/android",
+        cwd = "D:/yoke/worktrees/android",
         projectLink = ProjectLink("proj-a", "worker"),
     )
     private val offlineWs = WorkspaceInfo(
@@ -37,7 +37,7 @@ class FileTargetResolverTest {
         name = "offline-repo",
         project = "agent-team",
         hostId = "win-old",
-        cwd = "D:/agent-team/sub",
+        cwd = "D:/yoke/sub",
         projectLink = ProjectLink("proj-a", "worker"),
     )
     private val taskWs = WorkspaceInfo(
@@ -59,7 +59,7 @@ class FileTargetResolverTest {
     private val projA = ProjectInfo(
         id = "proj-a",
         name = "Agent Team",
-        root = "D:/agent-team",
+        root = "D:/yoke",
         hostId = "win",
         leadWorkspaceId = "ws-main",
     )
@@ -94,7 +94,7 @@ class FileTargetResolverTest {
             ResolvedFileTarget.Open(
                 rootId = "ws-main",
                 rootName = "agent-team",
-                path = "D:/agent-team/server/local/library/library.ts",
+                path = "D:/yoke/server/local/library/library.ts",
                 isProject = false,
                 line = 10,
                 endLine = 20,
@@ -104,23 +104,23 @@ class FileTargetResolverTest {
 
         // Worktree prefix is deeper than main repo -> picks worktree.
         val wtTarget = FileTargetResolver.resolve(
-            "D:/agent-team/worktrees/android/app/Main.kt:42",
+            "D:/yoke/worktrees/android/app/Main.kt:42",
             sourceWorkspaceId = "ws-main",
             state = state,
         )
         assertEquals(
-            ResolvedFileTarget.Open("ws-wt", "android-wt", "D:/agent-team/worktrees/android/app/Main.kt", false, 42, null),
+            ResolvedFileTarget.Open("ws-wt", "android-wt", "D:/yoke/worktrees/android/app/Main.kt", false, 42, null),
             wtTarget,
         )
 
         // Offline deeper workspace loses to connected parent workspace.
         val offlineSkip = FileTargetResolver.resolve(
-            "D:/agent-team/sub/file.ts",
+            "D:/yoke/sub/file.ts",
             sourceWorkspaceId = "ws-task",
             state = state,
         )
         assertEquals(
-            ResolvedFileTarget.Open("ws-main", "agent-team", "D:/agent-team/sub/file.ts", false, null, null),
+            ResolvedFileTarget.Open("ws-main", "agent-team", "D:/yoke/sub/file.ts", false, null, null),
             offlineSkip,
         )
 
@@ -138,20 +138,20 @@ class FileTargetResolverTest {
 
     @Test
     fun prefixBoundaryPreventsSiblingDirectoryFalseMatch() {
-        assertFalse(FileTargetResolver.isPathInside("D:/agent-team-workbench/tmp/note.md", "D:/agent-team"))
+        assertFalse(FileTargetResolver.isPathInside("D:/yoke-workbench/tmp/note.md", "D:/yoke"))
         assertFalse(FileTargetResolver.isPathInside("/srv/linux-app-2/a.md", "/srv/linux-app"))
-        assertTrue(FileTargetResolver.isPathInside("d:\\agent-team\\server\\a.ts", "D:/agent-team"))
+        assertTrue(FileTargetResolver.isPathInside("d:\\agent-team\\server\\a.ts", "D:/yoke"))
 
         val isolatedProj = ProjectInfo("proj-other", "Other", "D:/other", "win")
         val isolatedWs = WorkspaceInfo("ws-other", "other", "other", "win", cwd = "D:/other")
         val res = FileTargetResolver.resolve(
-            "D:/agent-team-workbench/tmp/note.md",
+            "D:/yoke-workbench/tmp/note.md",
             sourceWorkspaceId = "ws-other",
             state = state.copy(workspaces = state.workspaces + isolatedWs, projects = state.projects + isolatedProj),
         )
-        // Must not falsely match ws-main via "D:/agent-team" prefix; stays on source OS-matching workspace.
+        // Must not falsely match ws-main via "D:/yoke" prefix; stays on source OS-matching workspace.
         assertEquals(
-            ResolvedFileTarget.Open("ws-other", "other", "D:/agent-team-workbench/tmp/note.md", false, null, null),
+            ResolvedFileTarget.Open("ws-other", "other", "D:/yoke-workbench/tmp/note.md", false, null, null),
             res,
         )
     }

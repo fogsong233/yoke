@@ -23,7 +23,7 @@ let grant: AbortController;
 const find = () => allowMetadataSearch(join(base, "config.toml"), base, grant.signal);
 
 beforeEach(() => {
-  base = mkdtempSync(join(tmpdir(), "arteam-metadata-"));
+  base = mkdtempSync(join(tmpdir(), "yoke-metadata-"));
   grant = new AbortController();
 });
 afterEach(() => {
@@ -69,7 +69,7 @@ it("excludes service and private files, hard links, and directory links", async 
   writeFileSync(join(root, ".env.local"), "hidden");
   for (const name of [".yoke.lock", ".yoke-owner.json", ".yoke.lock-journal"])
     writeFileSync(join(root, name), "hidden");
-  for (const dir of [".ssh", ".git", ".agent-team", ".transfer-upload"]) {
+  for (const dir of [".ssh", ".git", ".yoke", ".transfer-upload"]) {
     mkdirSync(join(root, dir));
     writeFileSync(join(root, dir, "book"), "hidden");
   }

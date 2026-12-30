@@ -1,3 +1,4 @@
+import { t as uiText, useLocale } from "../i18n";
 import { useState } from "react";
 import { sections, type Collection } from "../core/catalog";
 import { Icon } from "../ui/icons";
@@ -22,23 +23,24 @@ export function Projects({
   board: (id: string) => void;
   connected: boolean;
 }) {
+  useLocale();
   const [query, setQuery] = useState("");
   const { groups, active, pinned, recent, pin } = projects;
   const lists = sections(groups, pinned, recent, query);
   return (
-    <section className="dock-panel" aria-label="Project index">
+    <section className="dock-panel" aria-label={uiText("projectIndex")}>
       <div className="dock-heading">
-        <Tool label="Back to panels" icon="back" onClick={back} />
-        <strong>Projects</strong>
+        <Tool label={uiText("backToPanels")} icon="back" onClick={back} />
+        <strong>{uiText("projects")}</strong>
         <small>{groups.length}</small>
         <span className="spacer" />
-        <Tool label="New project" icon="plus" disabled={!connected} onClick={create} />
+        <Tool label={uiText("newProject")} icon="plus" disabled={!connected} onClick={create} />
       </div>
       <input
         className="dock-query"
         type="search"
-        placeholder="Search projects"
-        aria-label="Search projects"
+        placeholder={uiText("searchProjects")}
+        aria-label={uiText("searchProjects")}
         autoFocus
         value={query}
         onChange={(e) => setQuery(e.target.value)}
@@ -66,19 +68,19 @@ export function Projects({
                   >
                     <Icon name={project ? "open" : g.temporary ? "chat" : "folder"} />
                     <span className="clip">{g.name}</span>
-                    {g.running && <span className="live-dot" aria-label="Working" />}
+                    {g.running && <span className="live-dot" aria-label={uiText("working")} />}
                   </button>
                   {project && (
                     <>
                       <Tool
                         icon="board"
-                        label={`${project.name} Board`}
+                        label={uiText("parameterBoard2", { arg1: project.name })}
                         onClick={() => board(project.id)}
                       />
                       {project.archivedAt == null && (
                         <Tool
                           icon="plus"
-                          label={`New conversation in ${project.name}`}
+                          label={uiText("newConversationInParameter", { arg1: project.name })}
                           disabled={!connected}
                           onClick={() => start(project)}
                         />
@@ -96,7 +98,7 @@ export function Projects({
             })}
           </section>
         ))}
-        {!lists.length && <p className="panel-note">No matching projects</p>}
+        {!lists.length && <p className="panel-note">{uiText("noMatchingProjects")}</p>}
       </div>
     </section>
   );

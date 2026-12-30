@@ -1,8 +1,8 @@
 import { join } from "node:path";
 import { z } from "zod";
-import type { LiveBrowserConfig } from "agent-team-wire/config";
-import type { PoolLinkCommand } from "agent-team-wire/transport/pool-signal";
-import type { BrowserOwner } from "agent-team-wire/transport/peer-owner";
+import type { LiveBrowserConfig } from "yoke-wire/config";
+import type { PoolLinkCommand } from "yoke-wire/transport/pool-signal";
+import type { BrowserOwner } from "yoke-wire/transport/peer-owner";
 import { devicePeerPool } from "../transport/device-pool";
 import { DesktopDriver } from "../desktop/driver";
 import { LiveSurface } from "./live";

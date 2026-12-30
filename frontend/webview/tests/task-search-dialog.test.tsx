@@ -3,7 +3,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import type { ComponentProps } from "react";
 import { TaskSearchDialog } from "../src/workspace/TaskSearchDialog";
 import type { HostInfo } from "../src/state/useServer";
-import type { ShareInfo } from "agent-team-wire/protocol/shares";
+import type { ShareInfo } from "yoke-wire/protocol/shares";
 
 const version = "11111111-1111-4111-8111-111111111111";
 const share = (over: Partial<ShareInfo> = {}): ShareInfo => ({

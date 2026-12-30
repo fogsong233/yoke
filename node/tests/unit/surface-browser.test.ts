@@ -11,7 +11,7 @@ import {
   type CdpTransport,
 } from "../../src/browser/driver";
 import { cd4aConfigPath } from "../../src/browser/setup";
-import { surfaceCaptureProfiles } from "agent-team-wire/protocol/surface";
+import { surfaceCaptureProfiles } from "yoke-wire/protocol/surface";
 
 const cleanups: (() => void | Promise<void>)[] = [];
 

@@ -2,9 +2,9 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { z } from "zod";
 import type { AgentOptions, RunResult, SDKCustomTool, SendOptions } from "@cursor/sdk";
 import { CursorSession, type CursorSdk } from "../../src/session/cursor";
-import type { StreamEvent } from "agent-team-wire/protocol/session";
-import type { PanelToolset } from "agent-team-wire/protocol/panel-tools";
-import { backendForModel, cursorModel, supportsFastMode } from "agent-team-wire/presets";
+import type { StreamEvent } from "yoke-wire/protocol/session";
+import type { PanelToolset } from "yoke-wire/protocol/panel-tools";
+import { backendForModel, cursorModel, supportsFastMode } from "yoke-wire/presets";
 
 // A stand-in SDK: each create/resume and send is recorded; a run ends when
 // the test finishes it.

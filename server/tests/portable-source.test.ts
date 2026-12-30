@@ -67,7 +67,7 @@ it("keeps a private library identity across center changes and refuses corrupt i
   const { source, base, open } = temporary();
   const id = source.id;
   expect(id).toMatch(/^[a-f0-9-]{36}$/);
-  const file = path.join(base, ".agent-team", "cache", "library-id");
+  const file = path.join(base, ".yoke", "cache", "library-id");
   expectPrivate(file);
   source.close();
   const next = open();
@@ -217,7 +217,7 @@ it("blocks path traversal, invalid images, hard links and oversized files withou
 it("limits shared Markdown reads to the project's notes, including on a changed or linked path", async () => {
   const { source, base } = temporary();
   const note = { type: "library_note", projectId: "project-1", path: "notes/a/b.md" };
-  const dir = path.join(base, ".agent-team", "projects", note.projectId, "notes");
+  const dir = path.join(base, ".yoke", "projects", note.projectId, "notes");
   fs.mkdirSync(path.join(dir, "a"), { recursive: true });
   const file = path.join(dir, "a", "b.md");
   fs.writeFileSync(file, "note " + apiKey);

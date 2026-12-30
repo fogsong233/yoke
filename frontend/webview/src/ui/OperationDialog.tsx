@@ -1,3 +1,4 @@
+import { t as uiText, useLocale } from "../i18n";
 import { useId, type RefObject, type ReactNode } from "react";
 import { useTransient } from "../core/navigation";
 import { useDialogKeys, useOverlayDismiss } from "../workspace/dialogs";
@@ -18,6 +19,7 @@ export function OperationDialog({
   className?: string;
   children: ReactNode;
 }) {
+  useLocale();
   const label = useId();
   const overlay = useOverlayDismiss(onClose);
   useDialogKeys(focus, onClose);
@@ -35,7 +37,7 @@ export function OperationDialog({
           <button
             type="button"
             className="yoke-mini-button"
-            aria-label={`Close ${title}`}
+            aria-label={uiText("closeParameter", { arg1: title })}
             onClick={onClose}
           >
             <Icon name="close" size={13} />

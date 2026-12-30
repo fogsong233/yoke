@@ -47,7 +47,7 @@ internal class KeepAliveController(
         if (running != active) {
             active = running
             if (running) {
-                wake = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "arteam:codex").apply {
+                wake = power.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "yoke:codex").apply {
                     setReferenceCounted(false)
                     acquire(30 * 60_000L)
                 }

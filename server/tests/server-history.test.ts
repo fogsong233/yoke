@@ -111,7 +111,7 @@ const msg = (
 // Workspaces as the server saves them: <id>.json, and the history in
 // history.db.
 function seed(workspaces: Array<{ state: WorkspaceState; messages: Message[] }>) {
-  const base = fs.mkdtempSync(path.join(os.tmpdir(), "agent-team-server-history-"));
+  const base = fs.mkdtempSync(path.join(os.tmpdir(), "yoke-server-history-"));
   bases.push(base);
   const root = path.join(base, "repo");
   const web = path.join(base, "web");
@@ -121,7 +121,7 @@ function seed(workspaces: Array<{ state: WorkspaceState; messages: Message[] }>)
   fs.writeFileSync(path.join(web, "index.html"), "<html></html>");
   fs.writeFileSync(path.join(base, "config.toml"), "");
   process.env.HOME = path.join(base, "home");
-  const dir = path.join(base, ".agent-team", "cache", "workspaces");
+  const dir = path.join(base, ".yoke", "cache", "workspaces");
   fs.mkdirSync(dir, { recursive: true });
   const db = new HistoryDb(historyFile(base));
   for (const { state: s, messages } of workspaces) {
@@ -130,7 +130,7 @@ function seed(workspaces: Array<{ state: WorkspaceState; messages: Message[] }>)
   }
   db.close();
   fs.writeFileSync(
-    path.join(base, ".agent-team", "cache", "index.json"),
+    path.join(base, ".yoke", "cache", "index.json"),
     JSON.stringify({ workspaceIds: workspaces.map((w) => w.state.id) }),
   );
   return { base, web, dir };

@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { RateLimitSnapshot } from "agent-team-wire/protocol/session";
+import type { RateLimitSnapshot } from "yoke-wire/protocol/session";
 import { parseConfig } from "../../../server/local/config/config";
 import { scopedSettings } from "../../../server/local/config/settings";
 import { ExecutionNode } from "../../src/execution";

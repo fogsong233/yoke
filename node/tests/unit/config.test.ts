@@ -3,7 +3,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { loadConfig, parseConfig, pickFailoverAccount } from "../../../server/local/config/config";
-import { effectiveAccount } from "agent-team-wire/config";
+import { effectiveAccount } from "yoke-wire/config";
 import { selectProxy } from "avionics";
 import { loadSettings, saveSettings } from "../../../server/local/workspace/state";
 

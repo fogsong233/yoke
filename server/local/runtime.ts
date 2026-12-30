@@ -1,31 +1,31 @@
-import { bindStorage } from "agent-team-wire/runtime-storage";
+import { bindStorage } from "yoke-wire/runtime-storage";
 import { pathOptions, resolveStorage } from "./config/storage";
 import { acquireInstance } from "./platform/instance";
-import type { IceOptions } from "agent-team-wire/transport/ice";
+import type { IceOptions } from "yoke-wire/transport/ice";
 import * as path from "path";
 import { isSetupPending, loadConfig, type AppConfig } from "./config/config";
 
-export let port = parseInt(process.env.AGENT_TEAM_PORT ?? "9800", 10);
+export let port = resolveServerPort({ server: {} });
 export const {
   dataDir: baseDir,
   configDir,
   configPath,
 } = resolveStorage(pathOptions(process.argv.slice(2)));
-export let webDir = process.env.AGENT_TEAM_WEB_DIR ?? path.join(__dirname, "webview");
+export let webDir = resolveServerWebDir({ server: {} });
 
 export function resolveServerPort(
   config: Pick<AppConfig, "server">,
   env: NodeJS.ProcessEnv = process.env,
 ): number {
   if (config.server.port !== undefined) return config.server.port;
-  return parseInt(env.AGENT_TEAM_PORT ?? "9800", 10);
+  return parseInt(env.YOKE_PORT ?? env.AGENT_TEAM_PORT ?? "9800", 10);
 }
 
 export function resolveServerHost(
   config: Pick<AppConfig, "server">,
   env: NodeJS.ProcessEnv = process.env,
 ): string {
-  return config.server.host ?? (env.AGENT_TEAM_HOST || "0.0.0.0");
+  return config.server.host ?? ((env.YOKE_HOST ?? env.AGENT_TEAM_HOST) || "0.0.0.0");
 }
 
 export function resolveServerWebDir(
@@ -39,7 +39,7 @@ export function resolveServerWebDir(
       ? config.server.web_dir
       : path.resolve(configBaseDir, config.server.web_dir);
   }
-  return env.AGENT_TEAM_WEB_DIR ?? fallback;
+  return env.YOKE_WEB_DIR ?? env.AGENT_TEAM_WEB_DIR ?? fallback;
 }
 
 export function resolveIceOptions(
@@ -47,7 +47,7 @@ export function resolveIceOptions(
   env: NodeJS.ProcessEnv = process.env,
 ): IceOptions {
   return {
-    AGENT_TEAM_STUN: config.rtc?.stun ?? env.AGENT_TEAM_STUN,
+    YOKE_STUN: config.rtc?.stun ?? env.YOKE_STUN ?? env.AGENT_TEAM_STUN,
     TURN_KEY_ID: config.rtc?.turn_key_id ?? env.TURN_KEY_ID,
     TURN_KEY_API_TOKEN: config.rtc?.turn_key_api_token ?? env.TURN_KEY_API_TOKEN,
     TURN_URLS: config.rtc?.turn_urls ?? env.TURN_URLS,
@@ -63,7 +63,7 @@ export function run(
   ) => Runtime | undefined | Promise<Runtime | undefined>,
 ) {
   const iceEnv = {
-    AGENT_TEAM_STUN: process.env.AGENT_TEAM_STUN,
+    YOKE_STUN: process.env.YOKE_STUN ?? process.env.AGENT_TEAM_STUN,
     TURN_KEY_ID: process.env.TURN_KEY_ID,
     TURN_KEY_API_TOKEN: process.env.TURN_KEY_API_TOKEN,
     TURN_URLS: process.env.TURN_URLS,

@@ -117,9 +117,10 @@ function packCodex(temp) {
   return join(temp, `openai-codex-${version}.tgz`);
 }
 
-const temp = await mkdtemp(join(tmpdir(), "arteam-codex-android-"));
+const temp = await mkdtemp(join(tmpdir(), "yoke-codex-android-"));
 try {
-  const archive = process.env.ARTEAM_CODEX_ARCHIVE || packCodex(temp);
+  const archive =
+    process.env.YOKE_CODEX_ARCHIVE || process.env.ARTEAM_CODEX_ARCHIVE || packCodex(temp);
   await verifyArchive(archive);
   await mkdir(dirname(destination), { recursive: true });
   const stage = await mkdtemp(join(dirname(destination), ".codex-"));

@@ -7,12 +7,12 @@ import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { nodeRtc } from "../../src/transport/rtc";
-import { connectClient } from "agent-team-wire/transport/client";
-import { MultiplexPeer } from "agent-team-wire/transport/multiplex";
-import { peerClientHeader, parsePeerReply } from "agent-team-wire/transport/peer-reply";
-import type { Negotiated } from "agent-team-wire/transport/signal";
-import type { Route } from "agent-team-wire/transport/route";
-import { TRANSFER_CHUNK, transferReply } from "agent-team-wire/protocol/transfer";
+import { connectClient } from "yoke-wire/transport/client";
+import { MultiplexPeer } from "yoke-wire/transport/multiplex";
+import { peerClientHeader, parsePeerReply } from "yoke-wire/transport/peer-reply";
+import type { Negotiated } from "yoke-wire/transport/signal";
+import type { Route } from "yoke-wire/transport/route";
+import { TRANSFER_CHUNK, transferReply } from "yoke-wire/protocol/transfer";
 
 export function pooledPost(
   origin: string,

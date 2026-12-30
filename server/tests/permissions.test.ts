@@ -1,7 +1,7 @@
 import { expect, it, vi } from "vitest";
 import type { PermissionPolicy } from "../core/permissions/policy";
 import { Permissions, type PermissionSubject } from "../core/permissions/service";
-import type { PermissionRequest, PermissionsState } from "agent-team-wire/protocol/permissions";
+import type { PermissionRequest, PermissionsState } from "yoke-wire/protocol/permissions";
 import { setupProjects } from "./projectHarness";
 
 function fixture() {

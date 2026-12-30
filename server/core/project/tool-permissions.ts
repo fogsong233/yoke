@@ -1,6 +1,6 @@
-import type { PanelTool } from "agent-team-wire/protocol/panel-tools";
-import type { PermissionAction } from "agent-team-wire/protocol/permissions";
-import { isPluginTool } from "agent-team-wire/protocol/plugin";
+import type { PanelTool } from "yoke-wire/protocol/panel-tools";
+import type { PermissionAction } from "yoke-wire/protocol/permissions";
+import { isPluginTool } from "yoke-wire/protocol/plugin";
 import { checkToolAccess, withToolAccess } from "../permissions/tool-access";
 import type { PermissionSubject } from "../permissions/service";
 import type { AgentEntry, Workspace } from "../workspace/workspace";

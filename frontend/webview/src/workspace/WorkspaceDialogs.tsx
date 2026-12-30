@@ -1,3 +1,4 @@
+import { t as uiText, useLocale } from "../i18n";
 import { reconcile } from "../state/reconcile";
 import { useEffect, useRef, useState } from "react";
 import type { StudioProps } from "../studio/types";
@@ -15,45 +16,49 @@ export type WorkspaceOperation = {
 };
 
 function StartActions({ controllers: { tree }, server }: StudioProps) {
+  useLocale();
   return (
     <div className="yoke-start-actions">
       <button type="button" disabled={!server.connected} onClick={tree.startConversation}>
         <Icon name="chat" />
-        <span>New chat</span>
+        <span>{uiText("newChat")}</span>
       </button>
       <button type="button" disabled={!server.connected} onClick={tree.startProject}>
         <Icon name="board" />
-        <span>New project</span>
+        <span>{uiText("newProject")}</span>
       </button>
     </div>
   );
 }
 
 export function StartStage({ onDevices, ...props }: StudioProps & { onDevices: () => void }) {
+  useLocale();
   const {
     server,
     controllers: { inspector },
   } = props;
   return (
-    <section className="yoke-start-stage" aria-label="Start a workspace">
+    <section className="yoke-start-stage" aria-label={uiText("startAWorkspace")}>
       <div className="yoke-start-content">
         {!server.initialized ? (
-          <p role="status">{server.connected ? "Loading workspaces…" : "Connecting to center…"}</p>
+          <p role="status">
+            {server.connected ? uiText("loadingWorkspaces") : uiText("connectingToCenter")}
+          </p>
         ) : (
           <>
-            <h1>Start a workspace</h1>
+            <h1>{uiText("startAWorkspace")}</h1>
             <StartActions {...props} />
             <div className="yoke-start-actions">
               <button type="button" onClick={onDevices}>
                 <Icon name="screen" />
-                <span>Live screens</span>
+                <span>{uiText("liveScreens")}</span>
               </button>
               <button type="button" onClick={() => inspector.setDevices(true)}>
                 <Icon name="hosts" />
-                <span>Browse device files</span>
+                <span>{uiText("browseDeviceFiles")}</span>
               </button>
             </div>
-            {!server.connected && <p role="status">Disconnected</p>}
+            {!server.connected && <p role="status">{uiText("disconnected")}</p>}
           </>
         )}
       </div>
@@ -76,18 +81,19 @@ function ConfirmAction({
   onClose: () => void;
   onConfirm: () => void;
 }) {
+  useLocale();
   const focus = useRef<HTMLButtonElement>(null);
   return (
     <OperationDialog transient title={title} onClose={onClose} focus={focus}>
       <p className="dialog-body">{description}</p>
       {!connected && (
         <p className="dialog-body" role="status">
-          Disconnected
+          {uiText("disconnected")}
         </p>
       )}
       <div className="dialog-actions">
         <button ref={focus} type="button" className="btn-secondary" onClick={onClose}>
-          Cancel
+          {uiText("cancel")}
         </button>
         <button
           type="button"
@@ -116,12 +122,13 @@ function RenameProject({
   onRename: (name: string) => void;
   onClose: () => void;
 }) {
+  useLocale();
   const [name, setName] = useState(project.name);
   const focus = useRef<HTMLInputElement>(null);
   const value = name.trim();
   const valid = connected && value.length > 0 && value !== project.name;
   return (
-    <OperationDialog transient title="Rename project" focus={focus} onClose={onClose}>
+    <OperationDialog transient title={uiText("renameProject")} focus={focus} onClose={onClose}>
       <form
         onSubmit={(e) => {
           e.preventDefault();
@@ -132,20 +139,20 @@ function RenameProject({
         }}
       >
         <label className="dialog-field">
-          <span>Project name</span>
+          <span>{uiText("projectName")}</span>
           <input ref={focus} value={name} onChange={(e) => setName(e.target.value)} />
         </label>
         {!connected && (
           <p className="dialog-body" role="status">
-            Disconnected
+            {uiText("disconnected")}
           </p>
         )}
         <div className="dialog-actions">
           <button type="button" className="btn-secondary" onClick={onClose}>
-            Cancel
+            {uiText("cancel")}
           </button>
           <button type="submit" className="btn-primary" disabled={!valid}>
-            Rename
+            {uiText("rename")}
           </button>
         </div>
       </form>
@@ -176,6 +183,7 @@ function ProjectFolders({
   onStart: (hostId: string, path: string) => void;
   onClose: () => void;
 }) {
+  useLocale();
   const primary = { hostId: project.hostId ?? "local", path: project.root };
   const [hostId, selectHost] = useState(primary.hostId);
   const lead = workspaces.find((w) => w.id === project.leadWorkspaceId);
@@ -293,10 +301,7 @@ function ProjectFolders({
       >
         {adding ? (
           <>
-            <p className="dialog-body">
-              Pick a folder to start a conversation. Removing a folder keeps its files and existing
-              conversations.
-            </p>
+            <p className="dialog-body">{uiText("pickAFolderToStartAConversation")}</p>
             <div className="project-folders">
               {[primary, ...(project.folders ?? [])].map((folder, i) => {
                 const device = devices.find((h) => h.id === folder.hostId);
@@ -316,7 +321,7 @@ function ProjectFolders({
                       <span>
                         <strong>
                           {device ? deviceLabel(device, hosts) : folder.hostId}
-                          {i === 0 ? " · Primary" : ""}
+                          {i === 0 ? uiText("primary") : ""}
                         </strong>
                         <span>{folder.path}</span>
                       </span>
@@ -326,7 +331,10 @@ function ProjectFolders({
                         type="button"
                         className="icon-button"
                         disabled={!connected}
-                        aria-label={`Remove folder ${folder.path} on ${folder.hostId}`}
+                        aria-label={uiText("removeFolderParameterOnParameter", {
+                          arg1: folder.path,
+                          arg2: folder.hostId,
+                        })}
                         onClick={() => onEdit(folder.hostId, folder.path, false)}
                       >
                         <Icon name="close" size={14} />
@@ -337,7 +345,7 @@ function ProjectFolders({
               })}
             </div>
             <label className="dialog-field">
-              <span>Device</span>
+              <span>{uiText("device")}</span>
               <select
                 value={hostId}
                 onChange={(event) => {
@@ -350,7 +358,7 @@ function ProjectFolders({
                 {devices.map((h) => (
                   <option key={h.id} value={h.id}>
                     {deviceLabel(h, hosts)}
-                    {h.connected ? "" : " · Offline"}
+                    {h.connected ? "" : uiText("offline2")}
                   </option>
                 ))}
               </select>
@@ -358,13 +366,13 @@ function ProjectFolders({
           </>
         ) : (
           <p className="dialog-body">
-            The leader and workers on {hostLabel} start fresh sessions with folder access, Git and
-            plugins. Your chat history, board and notes stay available. Project tools can expose
-            earlier messages to workers.
+            {uiText("theLeaderAndWorkersOn") + " "}
+            {hostLabel}
+            {" " + uiText("startFreshSessionsWithFolderAccessGit")}
           </p>
         )}
         <label className="dialog-field path-field">
-          <span>Folder path</span>
+          <span>{uiText("folderPath")}</span>
           <input
             ref={focus}
             value={dirPath}
@@ -401,35 +409,36 @@ function ProjectFolders({
         </label>
         {!adding && sameHostWorkers.length > 0 && (
           <p className="dialog-body">
-            Workers gaining folder access on {hostLabel}:{" "}
-            {sameHostWorkers.map((w) => w.name).join(", ")}.
+            {uiText("workersGainingFolderAccessOn") + " "}
+            {hostLabel}: {sameHostWorkers.map((w) => w.name).join(", ")}.
           </p>
         )}
         {!adding && remoteTasks.length > 0 && (
           <p className="dialog-body">
-            {remoteTasks.map(formatRemote).join(", ")} stay in this project without folder access.
+            {remoteTasks.map(formatRemote).join(", ")}
+            {" " + uiText("stayInThisProjectWithoutFolderAccess")}
           </p>
         )}
         {needsReview && (
           <p className="dialog-body" role="status">
-            Project members changed while this dialog was open.{" "}
+            {uiText("projectMembersChangedWhileThisDialogWas")}{" "}
             <button type="button" className="btn-secondary" onClick={() => review(access)}>
-              Confirm updated access
+              {uiText("confirmUpdatedAccess")}
             </button>
           </p>
         )}
         {online && <FolderActivity workspaces={workspaces} hostId={hostId} cwd={trimmed} />}
         {!online && (
           <p className="dialog-body" role="status">
-            {connected ? "Device offline" : "Disconnected"}
+            {connected ? uiText("deviceOffline") : uiText("disconnected")}
           </p>
         )}
         <div className="dialog-actions">
           <button type="button" className="btn-secondary" onClick={onClose}>
-            Cancel
+            {uiText("cancel")}
           </button>
           <button type="submit" className="btn-primary" disabled={!valid}>
-            {adding ? "Add folder" : "Bind folder"}
+            {adding ? uiText("addFolder") : uiText("bindFolder")}
           </button>
         </div>
       </form>
@@ -445,6 +454,7 @@ export function WorkspaceDialogs({
   operation: WorkspaceOperation | null;
   onCloseOperation: () => void;
 }) {
+  useLocale();
   const {
     controllers: { tree, session },
     drafts: { workspaceIds },
@@ -513,7 +523,7 @@ export function WorkspaceDialogs({
     return (
       <ConfirmAction
         key={tree.deletingProject.id}
-        title={`Delete project ${tree.deletingProject.name}`}
+        title={uiText("deleteProjectParameter", { arg1: tree.deletingProject.name })}
         description={tree.deleteProjectBody ?? ""}
         confirmLabel="Delete project"
         connected={connected}
@@ -525,7 +535,7 @@ export function WorkspaceDialogs({
   if (tree.purgeBody)
     return (
       <ConfirmAction
-        title="Delete archived sessions"
+        title={uiText("deleteArchivedSessions")}
         description={tree.purgeBody}
         confirmLabel="Delete all"
         connected={connected}
@@ -563,8 +573,8 @@ export function WorkspaceDialogs({
     return (
       <ConfirmAction
         key={targetWorkspace.id}
-        title={`Delete ${targetWorkspace.name}`}
-        description="Permanently delete this workspace, its message history and logs."
+        title={uiText("deleteParameter", { arg1: targetWorkspace.name })}
+        description={uiText("permanentlyDeleteThisWorkspaceItsMessageHistory")}
         confirmLabel="Delete workspace"
         connected={connected}
         onClose={onCloseOperation}
@@ -574,17 +584,19 @@ export function WorkspaceDialogs({
 
   if (start === "choose") {
     return (
-      <OperationDialog title="New workspace" focus={cancel} onClose={closeStart}>
+      <OperationDialog title={uiText("newWorkspace")} focus={cancel} onClose={closeStart}>
         <div className="dialog-body">
           {initialized ? (
             <StartActions {...props} />
           ) : (
-            <span role="status">{connected ? "Loading workspaces…" : "Connecting to center…"}</span>
+            <span role="status">
+              {connected ? uiText("loadingWorkspaces") : uiText("connectingToCenter")}
+            </span>
           )}
         </div>
         <div className="dialog-actions">
           <button ref={cancel} type="button" className="btn-secondary" onClick={closeStart}>
-            Cancel
+            {uiText("cancel")}
           </button>
         </div>
       </OperationDialog>
@@ -639,7 +651,7 @@ export function WorkspaceDialogs({
       <section
         role="dialog"
         aria-modal="true"
-        aria-label={projectOnly ? "New project" : "New workspace"}
+        aria-label={projectOnly ? uiText("newProject") : uiText("newWorkspace")}
       >
         <CreateWorkspaceDialog
           key={projectOnly ? "project" : `workspace:${targetProject?.id ?? ""}`}

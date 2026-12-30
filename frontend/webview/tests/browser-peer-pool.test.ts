@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { decodePeerPacket } from "agent-team-wire/transport/peer-packet";
-import { LinkLost } from "agent-team-wire/transport/route";
+import { decodePeerPacket } from "yoke-wire/transport/peer-packet";
+import { LinkLost } from "yoke-wire/transport/route";
 import { createSurfaceTransport, type SurfaceCenter } from "../src/surface/transport";
 import {
   closePeerConnections,
@@ -18,7 +18,7 @@ const model = vi.hoisted(() => ({
   openChannel: vi.fn<() => Promise<void>>(() => Promise.resolve()),
 }));
 
-vi.mock("agent-team-wire/transport/multiplex", () => ({
+vi.mock("yoke-wire/transport/multiplex", () => ({
   MultiplexPeer: class {
     available = true;
     connection: { iceConnectionState: string };

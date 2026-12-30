@@ -1,4 +1,4 @@
-import { DevicePool } from "agent-team-wire/transport/device-pool";
+import { DevicePool } from "yoke-wire/transport/device-pool";
 import { nodeRtc } from "./rtc";
 
 // Files and live surfaces share a connection pool for one device session.

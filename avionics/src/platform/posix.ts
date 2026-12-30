@@ -23,7 +23,7 @@ export function processGroups(agyPid: number): Array<{ pid: number; argv: string
       const pid = Number(entry);
       if (Number(fields[1]) !== agyPid || Number(fields[2]) !== pid) continue;
       const argv = fs.readFileSync(`/proc/${entry}/cmdline`, "utf8").split("\0");
-      if (argv.some((a) => a.includes("agent-team-mcp-"))) continue;
+      if (argv.some((a) => a.includes("yoke-mcp-"))) continue;
       found.push({ pid, start: Number(fields[19]), argv });
     } catch {
       // gone meanwhile

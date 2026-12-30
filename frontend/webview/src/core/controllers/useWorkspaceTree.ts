@@ -1,3 +1,4 @@
+import { t as uiText } from "../../i18n/runtime";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { Project, Workspace } from "../../state/useServer";
 import { workerDevices } from "../conversation";
@@ -233,8 +234,7 @@ export function useWorkspaceTree(
 }
 
 function projectDeletionBody(workspaces: Workspace[], project: Project) {
-  if (project.taskProject)
-    return "Deletes the project board and notes. The leader and workers stay as separate conversations.";
+  if (project.taskProject) return uiText("deletesTheProjectBoardAndNotesThe");
   const sessions = workspaces.filter(
     (w) => w.projectLink?.projectId === project.id && w.projectLink.role === "worker",
   ).length;
@@ -242,9 +242,9 @@ function projectDeletionBody(workspaces: Workspace[], project: Project) {
     sessions === 0
       ? ""
       : sessions === 1
-        ? " The session it started stays as a plain workspace."
-        : ` The ${sessions} sessions it started stay as plain workspaces.`;
-  return `Deletes its lead session, objectives and notes.${kept}`;
+        ? uiText("keptWorkspace")
+        : uiText("keptWorkspaces", { count: sessions });
+  return uiText("deleteProjectBody", { kept });
 }
 
 function archivedDeletionBody(

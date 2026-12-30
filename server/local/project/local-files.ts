@@ -1,3 +1,4 @@
+import { storageLayout } from "../config/storage";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
@@ -41,7 +42,7 @@ export function projectNote(base: string, projectId: string, ref: string) {
   const parts = ref.replace(/\/$/, "").split("/");
   const name = parts.pop()!;
   if (!name || /^[.]+$|[/\\:\p{Cc}]|[. ]$/u.test(name)) throw Error("Invalid note");
-  const parent = directory(base, [".agent-team", "projects", projectId, ...parts]);
+  const parent = directory(base, [storageLayout(base).name, "projects", projectId, ...parts]);
   const target = path.join(parent, name);
   const stat = fs.lstatSync(target, { throwIfNoEntry: false });
   if (!stat) return null;

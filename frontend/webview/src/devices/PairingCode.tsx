@@ -1,7 +1,9 @@
+import { t as uiText, useLocale } from "../i18n";
 import { useMemo, useState } from "react";
 import qrcode from "qrcode-generator";
 
 export function PairingCode({ url, id, token }: { url: string; id: string; token: string }) {
+  useLocale();
   const [visible, setVisible] = useState(false);
   const code = useMemo(() => {
     if (!visible) return;
@@ -23,16 +25,14 @@ export function PairingCode({ url, id, token }: { url: string; id: string; token
         aria-expanded={visible}
         onClick={() => setVisible(!visible)}
       >
-        {visible ? "Hide pairing code" : "Show pairing code"}
+        {visible ? uiText("hidePairingCode") : uiText("showPairingCode")}
       </button>
       {code && (
         <>
-          <p className="device-registry-warning">
-            Scan only with your own Yoke Desktop. Anyone with this code can connect as this device.
-          </p>
+          <p className="device-registry-warning">{uiText("scanOnlyWithYourOwnYokeDesktop")}</p>
           <svg
             role="img"
-            aria-label="Yoke Desktop pairing code"
+            aria-label={uiText("yokeDesktopPairingCode")}
             width={228}
             height={228}
             shapeRendering="crispEdges"

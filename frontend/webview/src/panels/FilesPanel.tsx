@@ -1,3 +1,4 @@
+import { t as uiText, useLocale } from "../i18n";
 import { useReadingScroll } from "./reading";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { toJsxRuntime } from "hast-util-to-jsx-runtime";
@@ -7,12 +8,12 @@ import { copyText } from "../chat/clipboard";
 import { MdBlock } from "../chat/markdown";
 import { FileOpenContext, fileTarget, type FileRef } from "../chat/fileRef";
 import { DRIVE, folderPath } from "../core/file-path";
-import type { ShareTarget } from "agent-team-wire/protocol/shares";
+import type { ShareTarget } from "yoke-wire/protocol/shares";
 import { fileQuery, resolveFileTarget, type FileRoot } from "../core/file-target";
 import { formatSize, utf8Length } from "../format";
 import { FileIcon, Icon } from "./Icon";
 import { fileUrl, gitUrl, joinPath, useResource } from "./fileResources";
-import { RAW_LIMIT } from "agent-team-wire/protocol/files";
+import { RAW_LIMIT } from "yoke-wire/protocol/files";
 import { DownloadAction, FileTransfer } from "../transfer/FileTransfer";
 import { saveBlob } from "../transfer/file-transfer";
 import { HtmlPreview, isHtmlPath } from "./htmlPreview";
@@ -140,12 +141,13 @@ function resolveFrom(dir: string, ref: string): string {
 }
 
 export function ImagePreview({ src, path }: { src: string; path: string }) {
+  useLocale();
   const [failed, setFailed] = useState(false);
   const [actual, setActual] = useState(false);
   const [dims, setDims] = useState<{ width: number; height: number }>();
   return failed ? (
     <div className="file-note file-error" role="alert">
-      Image unavailable. Try downloading the file.
+      {uiText("imageUnavailableTryDownloadingTheFile")}
     </div>
   ) : (
     <div className="file-image-view">
@@ -159,17 +161,17 @@ export function ImagePreview({ src, path }: { src: string; path: string }) {
           type="button"
           className="fp-btn"
           aria-pressed={actual}
-          title={actual ? "Fit image to pane" : "View at 1:1 actual size"}
+          title={actual ? uiText("fitImageToPane") : uiText("viewAt11ActualSize")}
           onClick={() => setActual((v) => !v)}
         >
-          {actual ? "Fit" : "1:1"}
+          {actual ? uiText("fit") : "1:1"}
         </button>
       </div>
       <div className="file-image" data-zoom={actual ? "actual" : "fit"}>
         <img
           src={src}
           alt={path}
-          title={actual ? "Click to fit to pane" : "Click to view at 1:1 actual size"}
+          title={actual ? uiText("clickToFitToPane") : uiText("clickToViewAt11Actual")}
           onLoad={(e) => {
             const img = e.currentTarget;
             if (img.naturalWidth > 0 && img.naturalHeight > 0) {
@@ -265,6 +267,7 @@ function DirView({
   view: Extract<FileView, { kind: "dir" }>;
   open: (p: string) => void;
 }) {
+  useLocale();
   return (
     <div className="dir-view">
       {view.entries.map((e) => (
@@ -281,8 +284,8 @@ function DirView({
           {!e.dir && <span className="dir-entry-size">{formatSize(e.size)}</span>}
         </button>
       ))}
-      {view.entries.length === 0 && <div className="file-note">Empty folder</div>}
-      {view.truncated && <div className="file-note">Only the first entries are listed.</div>}
+      {view.entries.length === 0 && <div className="file-note">{uiText("emptyFolder")}</div>}
+      {view.truncated && <div className="file-note">{uiText("onlyTheFirstEntriesAreListed")}</div>}
     </div>
   );
 }
@@ -334,6 +337,7 @@ function FileBrowser({
   changesOnly,
   openFile,
 }: Omit<WorkspaceFiles, "wsId"> & { wsId: string | ShareTarget }) {
+  useLocale();
   const shared = typeof wsId !== "string";
   const pinned = shared && !!wsId.revision;
   const location = fileQuery(wsId);
@@ -360,9 +364,7 @@ function FileBrowser({
       <button
         className="fp-btn fp-ask"
         title={
-          shared
-            ? "Add only the selected text to your draft without sending"
-            : "Ask about these lines in the chat"
+          shared ? uiText("addOnlyTheSelectedTextToYour") : uiText("askAboutTheseLinesInTheChat")
         }
         // Keeps the selection: the click reads it.
         onMouseDown={(e) => e.preventDefault()}
@@ -371,8 +373,10 @@ function FileBrowser({
           document.getSelection()?.removeAllRanges();
         }}
       >
-        {shared ? "Add to draft" : "Ask"} · L{picked.from}
-        {picked.to > picked.from && `–${picked.to}`}
+        {shared ? uiText("addToDraft") : uiText("ask")}
+        {" " + uiText("l")}
+        {picked.from}
+        {picked.to > picked.from && uiText("parameter2", { arg1: picked.to })}
       </button>
     );
 
@@ -444,14 +448,16 @@ function FileBrowser({
           {(changed || !changesOnly) && (
             <button
               className="fp-btn fp-up"
-              title={changed ? "All changes" : "Files"}
+              title={changed ? uiText("allChanges") : uiText("files2")}
               onClick={() => (changed ? setChanged(null) : setChangesOn(false))}
             >
               <Icon name="up" />
             </button>
           )}
           <span className="fp-path" title={shown}>
-            <bdi>{changed ? changed.path : changesOnly ? (root?.label ?? top) : "Changes"}</bdi>
+            <bdi>
+              {changed ? changed.path : changesOnly ? (root?.label ?? top) : uiText("changes")}
+            </bdi>
           </span>
           {changed ? (
             <ChangeCount added={changed.added} removed={changed.removed} />
@@ -461,7 +467,7 @@ function FileBrowser({
           {changed && changed.status !== "deleted" && (
             <button
               className="fp-btn"
-              title="Open the file"
+              title={uiText("openTheFile")}
               onClick={() => {
                 if (changesOnly) return openFile?.(shown);
                 setChangesOn(false);
@@ -469,13 +475,13 @@ function FileBrowser({
                 open(shown);
               }}
             >
-              Open
+              {uiText("open")}
             </button>
           )}
           {!changesOnly && (
             <button
               className="fp-btn fp-toggle on"
-              title="Back to the files"
+              title={uiText("backToTheFiles")}
               aria-pressed="true"
               onClick={() => {
                 setChangesOn(false);
@@ -487,14 +493,14 @@ function FileBrowser({
           )}
         </div>
         <div className="fp-body">
-          {!changed && !changes && <div className="file-note">Loading…</div>}
+          {!changed && !changes && <div className="file-note">{uiText("loading")}</div>}
           {changes && "error" in changes && (
             <div className="file-note file-error">{changes.error}</div>
           )}
           {!changed && data && (
             <ChangesList changes={data} open={setChanged} closed={folded} toggle={fold} />
           )}
-          {changed && data && !diff && <div className="file-note">Loading…</div>}
+          {changed && data && !diff && <div className="file-note">{uiText("loading")}</div>}
           {changed && diff && "error" in diff && (
             <div className="file-note file-error">{diff.error}</div>
           )}
@@ -512,7 +518,7 @@ function FileBrowser({
       <div className="fp-bar">
         <button
           className="fp-btn fp-up"
-          title="Parent folder"
+          title={uiText("parentFolder")}
           disabled={pinned || (shared && path === ".")}
           onClick={() => open(parent)}
         >
@@ -521,14 +527,14 @@ function FileBrowser({
         {roots.length > 1 && (
           <select
             className="fp-roots"
-            aria-label="Folder"
+            aria-label={uiText("folder")}
             value={root?.wsId ?? root?.path ?? ""}
             onChange={(e) => {
               const selected = roots.find((r) => (r.wsId ?? r.path) === e.target.value);
               if (selected) go({ path: selected.path }, selected.wsId);
             }}
           >
-            {!root && <option value="">Elsewhere</option>}
+            {!root && <option value="">{uiText("elsewhere")}</option>}
             {roots.map((r) => (
               <option key={r.wsId ?? r.path} value={r.wsId ?? r.path}>
                 {r.label}
@@ -541,12 +547,12 @@ function FileBrowser({
         </span>
         {previewable && (
           <button className="fp-btn" onClick={() => setSource((v) => !v)}>
-            {source ? "Preview" : "Source"}
+            {source ? uiText("preview") : uiText("source")}
           </button>
         )}
         <button
           className="fp-btn"
-          title="Copy path"
+          title={uiText("copyPath")}
           onClick={() => {
             void copyText(path).then((ok) => {
               if (!ok) return;
@@ -555,7 +561,7 @@ function FileBrowser({
             });
           }}
         >
-          {copied ? "Copied" : "Copy"}
+          {copied ? uiText("copied") : uiText("copy")}
         </button>
         {view && view.kind === "text" && view.path === view.ref && !view.truncated ? (
           <DownloadAction onClick={() => saveBlob([view.content], name)} />
@@ -572,7 +578,7 @@ function FileBrowser({
         {!shared && (
           <button
             className="fp-btn fp-toggle"
-            title="Changes against the base branch"
+            title={uiText("changesAgainstTheBaseBranch")}
             aria-pressed="false"
             onClick={() => setChangesOn(true)}
           >
@@ -581,7 +587,7 @@ function FileBrowser({
         )}
       </div>
       <div className="fp-body">
-        {!load && <div className="file-note">Loading…</div>}
+        {!load && <div className="file-note">{uiText("loading")}</div>}
         {load && "error" in load && <div className="file-note file-error">{load.error}</div>}
         {view?.kind === "dir" && <DirView view={view} open={open} />}
         {view?.kind === "text" &&
@@ -615,14 +621,21 @@ function FileBrowser({
           view.truncated &&
           (!isHtml || source) && (
             <div className="file-note">
-              Showing the first {formatSize(utf8Length(view.content))} of {formatSize(view.size)}.
+              {uiText("showingTheFirst") + " "}
+              {formatSize(utf8Length(view.content))}
+              {" " + uiText("of") + " "}
+              {formatSize(view.size)}.
             </div>
           )}
         {view?.kind === "image" &&
           (view.size < RAW_LIMIT ? (
             <ImagePreview key={raw} src={raw} path={path} />
           ) : (
-            <div className="file-note">Image · {formatSize(view.size)} · Download to view</div>
+            <div className="file-note">
+              {uiText("image") + " "}
+              {formatSize(view.size)}
+              {" " + uiText("downloadToView")}
+            </div>
           ))}
         {view &&
           /\.pdf$/i.test(path) &&
@@ -633,10 +646,17 @@ function FileBrowser({
               <iframe className="file-pdf-frame" src={raw} title={name} />
             </div>
           ) : (
-            <div className="file-note">PDF · {formatSize(view.size)} · Download to view</div>
+            <div className="file-note">
+              {uiText("pdf") + " "}
+              {formatSize(view.size)}
+              {" " + uiText("downloadToView")}
+            </div>
           ))}
         {view?.kind === "binary" && !/\.pdf$/i.test(path) && (
-          <div className="file-note">Binary file · {formatSize(view.size)}</div>
+          <div className="file-note">
+            {uiText("binaryFile") + " "}
+            {formatSize(view.size)}
+          </div>
         )}
       </div>
       {view?.kind === "text" && askButton(path, languageFor(path))}

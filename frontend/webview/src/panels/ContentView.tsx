@@ -1,3 +1,4 @@
+import { t as uiText, useLocale } from "../i18n";
 import { useTreeRevision } from "./fileResources";
 import { useRef, useState } from "react";
 import { copyText } from "../chat/clipboard";
@@ -17,7 +18,7 @@ import type { StudioProps } from "../studio/types";
 export function tabTitle(tab: Tab, { server }: StudioProps) {
   switch (tab.kind) {
     case "chat":
-      return server.workspaces.find((w) => w.id === tab.owner)?.name ?? "Conversation";
+      return server.workspaces.find((w) => w.id === tab.owner)?.name ?? uiText("conversation");
     case "file":
       return tab.ref.path.split(/[/\\]/).filter(Boolean).at(-1) ?? tab.ref.path;
     case "diff":
@@ -25,17 +26,19 @@ export function tabTitle(tab: Tab, { server }: StudioProps) {
     case "plugin":
       return tab.title;
     case "screen":
-      return `${tab.title} · Live Screen`;
+      return uiText("liveScreenTitle", { title: tab.title });
     case "board":
-      return `${server.projects.find((project) => project.id === tab.projectId)?.name ?? ""} Board`.trim();
+      return uiText("projectBoardTitle", {
+        name: server.projects.find((project) => project.id === tab.projectId)?.name ?? "",
+      }).trim();
     case "trace":
-      return `Trace · ${tab.trace.title}`;
+      return uiText("traceTitle", { title: tab.trace.title });
     case "tasks":
-      return "Tasks";
+      return uiText("tasks");
     case "devices":
-      return "Device files";
+      return uiText("deviceFiles");
     case "search":
-      return "Search results";
+      return uiText("searchResults");
   }
 }
 
@@ -55,6 +58,7 @@ export function ContentView({
   onClose: () => void;
   onOperation: (value: WorkspaceOperation) => void;
 }) {
+  useLocale();
   const {
     server,
     controllers: { inspector, session, composer, tree, notify },
@@ -76,7 +80,7 @@ export function ContentView({
   };
   switch (tab.kind) {
     case "file": {
-      if (!fileOwner) return <p className="file-note">File workspace unavailable.</p>;
+      if (!fileOwner) return <p className="file-note">{uiText("fileWorkspaceUnavailable")}</p>;
       return (
         <FileExplorer
           revision={revision}
@@ -104,7 +108,7 @@ export function ContentView({
           onAsk={ask}
         />
       ) : (
-        <p className="file-note">Changes workspace unavailable.</p>
+        <p className="file-note">{uiText("changesWorkspaceUnavailable")}</p>
       );
     case "plugin":
       return ws?.id === tab.owner && ws.view?.viewId === tab.viewId ? (
@@ -120,10 +124,12 @@ export function ContentView({
           type="button"
           onClick={() => session.openWorkspace(tab.owner)}
         >
-          Open {tab.title} in its own conversation
+          {uiText("open") + " "}
+          {tab.title}
+          {" " + uiText("inItsOwnConversation")}
         </button>
       ) : (
-        <p className="file-note">View unavailable.</p>
+        <p className="file-note">{uiText("viewUnavailable2")}</p>
       );
     case "screen":
       return (
@@ -131,7 +137,7 @@ export function ContentView({
           hostId={tab.hostId}
           surfaceId={tab.surfaceId}
           workspaceId={ws?.hostId === tab.hostId && ws.archivedAt == null ? ws.id : undefined}
-          empty={<p className="file-note">Live screen unavailable.</p>}
+          empty={<p className="file-note">{uiText("liveScreenUnavailable")}</p>}
         />
       );
     case "board":
@@ -185,7 +191,7 @@ export function ContentView({
           />
         </div>
       ) : (
-        <p className="file-note">Search ended.</p>
+        <p className="file-note">{uiText("searchEnded")}</p>
       );
     }
     case "trace":
@@ -194,6 +200,7 @@ export function ContentView({
 }
 
 export function TraceView({ trace, notify }: { trace: Trace; notify: (message: string) => void }) {
+  useLocale();
   const [wrap, setWrap] = useState(false);
   const scroll = useRef<HTMLDivElement>(null);
   useScrollEdges(scroll, wrap);
@@ -204,7 +211,9 @@ export function TraceView({ trace, notify }: { trace: Trace; notify: (message: s
         <strong className="clip">{trace.title}</strong>
         {(trace.exitCode !== undefined || trace.error) && (
           <span className="trace-exit" data-error={trace.error}>
-            {trace.exitCode === undefined ? "Failed" : `exit ${trace.exitCode}`}
+            {trace.exitCode === undefined
+              ? uiText("failed")
+              : uiText("exitParameter", { arg1: trace.exitCode })}
           </span>
         )}
         {trace.durationMs !== undefined && (
@@ -216,7 +225,7 @@ export function TraceView({ trace, notify }: { trace: Trace; notify: (message: s
           aria-pressed={wrap}
           onClick={() => setWrap(!wrap)}
         >
-          Wrap
+          {uiText("wrap")}
         </button>
         <button
           className="text-button"
@@ -227,14 +236,14 @@ export function TraceView({ trace, notify }: { trace: Trace; notify: (message: s
             ).then((ok) => notify(ok ? "Trace copied" : "Could not copy trace"))
           }
         >
-          Copy
+          {uiText("copy")}
         </button>
       </header>
       <div className="code-overflow">
         <div
           className="trace-scroll"
           tabIndex={0}
-          aria-label="Trace output"
+          aria-label={uiText("traceOutput")}
           role="region"
           ref={scroll}
           data-wrap={wrap}

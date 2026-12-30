@@ -1,6 +1,7 @@
+import { isStateName } from "yoke-wire/state-names";
 import * as path from "node:path";
-import type { GitInfo } from "agent-team-wire/protocol/git";
-import type { StreamEvent } from "agent-team-wire/protocol/session";
+import type { GitInfo } from "yoke-wire/protocol/git";
+import type { StreamEvent } from "yoke-wire/protocol/session";
 import type { Workspace } from "./workspace";
 
 export interface WorktreeEntry {
@@ -23,7 +24,6 @@ const IGNORED_SEGMENTS = [
   "/temp/",
   "/tmp/",
   "/var/tmp/",
-  "/.agent-team/",
   "/.git/",
   "/node_modules/",
 ];
@@ -72,7 +72,7 @@ export function isInsideFsPath(root: string, target: string): boolean {
 export function isIgnoredHintPath(p: string): boolean {
   const lower = `/${comparablePath(p).toLowerCase()}/`;
   if (lower.startsWith("//tmp/") || lower.startsWith("//var/tmp/")) return true;
-  return IGNORED_SEGMENTS.some((seg) => lower.includes(seg));
+  return lower.split("/").some(isStateName) || IGNORED_SEGMENTS.some((seg) => lower.includes(seg));
 }
 
 export function matchLongestRoot(roots: readonly string[], target: string): string | undefined {

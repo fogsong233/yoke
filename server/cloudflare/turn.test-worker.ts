@@ -1,4 +1,4 @@
-import { iceProvider } from "agent-team-wire/transport/ice";
+import { iceProvider } from "yoke-wire/transport/ice";
 export { Center } from "./worker";
 
 export default {

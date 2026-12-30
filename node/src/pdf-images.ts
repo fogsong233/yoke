@@ -1,11 +1,11 @@
 import { execFile } from "node:child_process";
 import * as fs from "node:fs";
 import path from "node:path";
-import { IMAGE_BYTES, pdfResult } from "agent-team-wire/protocol/task-pdf";
+import { IMAGE_BYTES, pdfResult } from "yoke-wire/protocol/task-pdf";
 import type { PrivateFiles } from "./platform/files";
 
 export function pdfProgram(configured?: string) {
-  const file = configured ?? process.env.AGENT_TEAM_PDFIMAGES;
+  const file = configured ?? process.env.YOKE_PDFIMAGES ?? process.env.AGENT_TEAM_PDFIMAGES;
   if (!file || !path.isAbsolute(file) || !/^pdfimages(?:\.exe)?$/i.test(path.basename(file)))
     return;
   try {

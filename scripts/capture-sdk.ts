@@ -482,7 +482,7 @@ async function cursorDriver(
 ): Promise<Driver> {
   const { Agent, Cursor } = await import("@cursor/sdk");
   const { AGENT_DEFAULTS } = await import("../node/src/session/cursor.ts");
-  const { cursorModel } = await import("agent-team-wire/presets");
+  const { cursorModel } = await import("yoke-wire/presets");
   type SDKAgent = import("@cursor/sdk").SDKAgent;
   type Run = import("@cursor/sdk").Run;
   type SDKCustomTool = import("@cursor/sdk").SDKCustomTool;

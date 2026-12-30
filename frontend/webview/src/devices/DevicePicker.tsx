@@ -1,3 +1,4 @@
+import { t as uiText, useLocale } from "../i18n";
 import { deviceLabel } from "../core/device-label";
 import { useRef } from "react";
 import { useDialogKeys, useOverlayDismiss } from "../workspace/dialogs";
@@ -31,6 +32,7 @@ export function DevicePicker({
   onClose: () => void;
   onSelect: (hostId: string, shareId: string, version: string) => void;
 }) {
+  useLocale();
   const titleRef = useRef<HTMLDivElement>(null);
   const phones = useAndroidDevices();
   useDialogKeys(titleRef, onClose);
@@ -39,22 +41,22 @@ export function DevicePicker({
     <div className="dialog-overlay" {...overlay}>
       <div
         role="dialog"
-        aria-label="Devices"
+        aria-label={uiText("devices")}
         aria-modal="true"
         className="dialog dialog-device-picker"
         onClick={(e) => e.stopPropagation()}
       >
         <div className="dialog-title" ref={titleRef} tabIndex={-1}>
-          Devices
+          {uiText("devices")}
         </div>
         {actions?.search && (
           <button type="button" className="device-search btn-secondary" onClick={actions.search}>
-            Search across devices
+            {uiText("searchAcrossDevices")}
           </button>
         )}
         <DeviceSurfaces
           outsideHosts={hosts}
-          empty={hosts.length === 0 && <p className="dialog-body">No devices found.</p>}
+          empty={hosts.length === 0 && <p className="dialog-body">{uiText("noDevicesFound")}</p>}
         />
         {hosts.map((host) => {
           const name = deviceLabel(host, hosts);
@@ -65,9 +67,9 @@ export function DevicePicker({
               <div className="device-heading">
                 <span className="device-name">{name}</span>
                 {actions?.current === host.id && (
-                  <span className="device-current">Current chat</span>
+                  <span className="device-current">{uiText("currentChat")}</span>
                 )}
-                {host.connected && <span className="device-online">Online</span>}
+                {host.connected && <span className="device-online">{uiText("online2")}</span>}
               </div>
               <DeviceSurfaces
                 hostId={host.id}
@@ -78,26 +80,30 @@ export function DevicePicker({
                   <button
                     type="button"
                     className="btn-secondary"
-                    aria-label={`New chat on ${name}`}
+                    aria-label={uiText("newChatOnParameter", { arg1: name })}
                     onClick={() => actions.start(host.id, false)}
                   >
-                    New chat
+                    {uiText("newChat")}
                   </button>
                   {worker?.devices.some((h) => h.id === host.id) && (
                     <button
                       type="button"
                       className="btn-secondary"
-                      aria-label={`New worker on ${name}`}
+                      aria-label={uiText("newWorkerOnParameter", { arg1: name })}
                       onClick={() => actions.start(host.id, true)}
                     >
-                      New worker · {worker.project}
+                      {uiText("newWorker2") + " "}
+                      {worker.project}
                     </button>
                   )}
                 </div>
               )}
               {actions && !!chats?.length && (
                 <details className="device-chats">
-                  <summary>Other chats ({chats.length})</summary>
+                  <summary>
+                    {uiText("otherChats")}
+                    {chats.length})
+                  </summary>
                   {chats.map((chat) => (
                     <button
                       key={chat.id}
@@ -112,16 +118,17 @@ export function DevicePicker({
                 </details>
               )}
               {!host.connected ? (
-                <p className="device-note">This device is offline.</p>
+                <p className="device-note">{uiText("thisDeviceIsOffline")}</p>
               ) : phones.has(host.id) && !host.shares?.length ? null : !host.shares ? (
-                <p className="device-note">Update this device to share folders.</p>
+                <p className="device-note">{uiText("updateThisDeviceToShareFolders")}</p>
               ) : host.shares.length === 0 ? (
                 <>
-                  <p className="device-note">No folders shared on this device yet.</p>
+                  <p className="device-note">{uiText("noFoldersSharedOnThisDeviceYet")}</p>
                   {actions && (
                     <p className="device-note">
-                      Add a read-only folder under <code>node.shares</code> in this device’s{" "}
-                      <code>config.toml</code>.
+                      {uiText("addAReadOnlyFolderUnder") + " "}
+                      <code>node.shares</code>
+                      {" " + uiText("inThisDeviceS")} <code>config.toml</code>.
                     </p>
                   )}
                 </>
@@ -137,7 +144,7 @@ export function DevicePicker({
                       <span className="device-share-name">
                         {deviceLabel(share, host.shares ?? [])}
                       </span>
-                      <span className="device-share-note">read-only</span>
+                      <span className="device-share-note">{uiText("readOnly")}</span>
                     </button>
                   ))}
                 </div>
@@ -147,7 +154,7 @@ export function DevicePicker({
         })}
         <div className="dialog-actions">
           <button type="button" className="btn-secondary" onClick={onClose}>
-            Close
+            {uiText("close")}
           </button>
         </div>
       </div>

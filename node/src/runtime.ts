@@ -1,8 +1,8 @@
-import type { DeviceConfig } from "agent-team-wire/config";
-import type { Host } from "agent-team-wire/protocol/host";
-import type { RateLimitSnapshot } from "agent-team-wire/protocol/session";
-import type { SearchBinding, SearchFilter } from "agent-team-wire/protocol/task-search";
-import type { ModelOption } from "agent-team-wire/presets";
+import type { DeviceConfig } from "yoke-wire/config";
+import type { Host } from "yoke-wire/protocol/host";
+import type { RateLimitSnapshot } from "yoke-wire/protocol/session";
+import type { SearchBinding, SearchFilter } from "yoke-wire/protocol/task-search";
+import type { ModelOption } from "yoke-wire/presets";
 import type { PrivateFiles } from "./platform/files";
 import type { DeviceRepository } from "./repo/device-file";
 import type { LocalEndpoint } from "./transfer/endpoint";

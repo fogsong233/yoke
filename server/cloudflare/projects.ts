@@ -1,11 +1,11 @@
 import type { ProjectPlugins } from "../core/project/plugins";
 import { initializeTask } from "../core/workspace/tasks";
-import { type TaskModel } from "agent-team-wire/protocol/task";
-import type { WorkspaceView } from "agent-team-wire/protocol/plugin";
+import { type TaskModel } from "yoke-wire/protocol/task";
+import type { WorkspaceView } from "yoke-wire/protocol/plugin";
 import { randomUUID } from "node:crypto";
 import type { Store } from "./store";
 import { z } from "zod";
-import { MODEL_OPTIONS, backendForModel, effortLevelsForModel } from "agent-team-wire/presets";
+import { MODEL_OPTIONS, backendForModel, effortLevelsForModel } from "yoke-wire/presets";
 import { ProjectManager, type ProjectHost, type TaskFolderTarget } from "../core/project/manager";
 import { RemoteHost } from "../core/remote";
 import { remoteEndpoint } from "../core/transfer/copy";

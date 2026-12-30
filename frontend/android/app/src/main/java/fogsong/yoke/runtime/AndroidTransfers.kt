@@ -69,6 +69,7 @@ internal class AndroidTransfers(
 
     private data class TargetState(
         val dir: String,
+        val receiptDir: String,
         val name: String,
         val folder: File,
         val stagingDir: File,
@@ -406,7 +407,7 @@ internal class AndroidTransfers(
                 val offset = requireNotNull(command.integer("offset")) { "Invalid transfer offset" }
                 val dest = active[targetId]
                 if (dest == null || dest.principal != principal || !dest.writing ||
-                    t.writing || !INBOX_REGEX.matches(dest.target?.dir.orEmpty())
+                    t.writing || inboxId(dest.target?.dir.orEmpty()) == null
                 ) {
                     throw IllegalStateException("Invalid local delivery")
                 }
@@ -512,7 +513,7 @@ internal class AndroidTransfers(
         sender: Boolean,
     ): CompletableFuture<JSONObject> {
         if (browser && sender) throw IllegalStateException("Invalid peer delivery")
-        if (!browser && (if (sender) t.writing else !INBOX_REGEX.matches(t.target?.dir.orEmpty()))) {
+        if (!browser && (if (sender) t.writing else inboxId(t.target?.dir.orEmpty()) == null)) {
             throw IllegalStateException("Invalid peer delivery")
         }
         val binding = PoolBinding(link, channelId)
@@ -676,10 +677,10 @@ internal class AndroidTransfers(
         try {
             val (cwdKey, scope, root, relPath) = resolveForOpen(rawCwd, rawPath)
             val segments = relPath.split('/')
-            FailureCode.INVALID_NAME.require(segments.isNotEmpty() && segments.all(::isValidName))
             val name = segments.last()
+            FailureCode.INVALID_NAME.require(isValidName(name))
             val dir = if (segments.size > 1) segments.dropLast(1).joinToString("/") else "."
-            val (folder, _) = resolveDirectory(root, dir, create = false)
+            val (folder, _) = resolveDirectory(root, inboxTarget(root, dir, false), create = false)
             val dest = File(folder, name).toPath()
             FailureCode.NOT_REGULAR.require(!Files.isSymbolicLink(dest))
             val attrs = runCatching {
@@ -735,7 +736,9 @@ internal class AndroidTransfers(
         try {
             val (scope, root) = workspaces.transferRoot(rawCwd)
             scope.checkAccess()
-            val (folder, createdInbox) = resolveDirectory(root, dir, create = true)
+            val destination = inboxTarget(root, dir, true)
+            val receiptDir = if (inboxId(dir) != null && dir.substringBefore('/') == K.STATE_LEGACY) dir else destination
+            val (folder, createdInbox) = resolveDirectory(root, destination, create = true)
             val dest = File(folder, name).toPath()
             if (Files.exists(dest, NOFOLLOW_LINKS)) {
                 removeEmptyDir(createdInbox)
@@ -771,7 +774,7 @@ internal class AndroidTransfers(
                 channel = channel,
                 hash = MessageDigest.getInstance("SHA-256"),
                 rtc = rtcAvailable(),
-                target = TargetState(dir, name, folder, stagingDir, tmpFile, createdInbox),
+                target = TargetState(destination, receiptDir, name, folder, stagingDir, tmpFile, createdInbox),
             )
             active[id] = handle
             handle.scheduleExpiry()
@@ -874,7 +877,7 @@ internal class AndroidTransfers(
             runCatching { Files.deleteIfExists(tmpPath) }
             runCatching { Files.deleteIfExists(target.stagingDir.toPath()) }
             target.createdInboxDir = null
-            val relPath = if (target.dir == ".") target.name else "${target.dir}/${target.name}"
+            val relPath = if (target.receiptDir == ".") target.name else "${target.receiptDir}/${target.name}"
             json("op" to "commit", "path" to relPath, "size" to t.flow.size, "sha256" to sha256)
         }
     }
@@ -993,9 +996,22 @@ internal class AndroidTransfers(
         }
     }
 
+    private fun inboxTarget(root: File, dir: String, create: Boolean): String {
+        val id = inboxId(dir) ?: return dir
+        fun exists(name: String): Boolean = Files.exists(File(root, name).toPath(), NOFOLLOW_LINKS)
+        if (!create && exists(dir.substringBefore('/'))) return dir
+        val layout = K.stateLayout(
+            if (exists(K.STATE_CURRENT)) 1 else 0,
+            if (exists(K.STATE_LEGACY)) 1 else 0,
+        )
+        FailureCode.INVALID_DIRECTORY.require(layout != K.STATE_CONFLICT)
+        val state = if (layout == K.STATE_COMPATIBLE) K.STATE_LEGACY else K.STATE_CURRENT
+        return listOf(state, K.STATE_INBOX, id).joinToString("/")
+    }
+
     private fun resolveDirectory(root: File, dir: String, create: Boolean): Pair<File, File?> {
         if (dir == ".") return root to null
-        val delivery = INBOX_REGEX.matches(dir)
+        val delivery = inboxId(dir) != null
         var folder = root
         var createdLeaf: File? = null
         val parts = dir.split('/')
@@ -1069,20 +1085,27 @@ internal class AndroidTransfers(
         const val MAX_TRANSFERS = K.FILE_MAX_ACTIVE
         const val CHANNEL_LEASE_MS = 20_000L
 
-        private val INBOX_REGEX =
-            Regex("^\\.agent-team/inbox/[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$")
         private val UUID_REGEX =
             Regex("^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$")
         private val HEX64_REGEX = Regex("^[a-f0-9]{64}$")
         private val PRIVATE_NAME =
-            Regex("^\\.(?:git|ssh|gnupg|aws|npmrc|netrc|env(?:\\..+)?|agent-team)$", RegexOption.IGNORE_CASE)
+            Regex("^\\.(?:git|ssh|gnupg|aws|npmrc|netrc|env(?:\\..+)?)$", RegexOption.IGNORE_CASE)
         private val CANDIDATE_REGEX = Regex("^a=candidate:", RegexOption.MULTILINE)
         private val SRFLX_REGEX = Regex("^a=candidate:.* typ srflx\\b", RegexOption.MULTILINE)
         private val RELAY_REGEX = Regex("^a=candidate:.* typ relay\\b", RegexOption.MULTILINE)
 
+        private fun inboxId(dir: String): String? {
+            val parts = dir.split('/')
+            return parts.getOrNull(2)?.takeIf {
+                parts.size == 3 && parts[0] in listOf(K.STATE_CURRENT, K.STATE_LEGACY) &&
+                    parts[1] == K.STATE_INBOX && UUID_REGEX.matches(it)
+            }
+        }
+
         internal fun isValidName(name: String): Boolean =
             name.isNotEmpty() && name.length <= 255 && name != "." && name != ".." &&
-                !PRIVATE_NAME.matches(name) && name.none { it in "/\\:" || it.isISOControl() }
+                !PRIVATE_NAME.matches(name) && !name.equals(K.STATE_CURRENT, true) &&
+                !name.equals(K.STATE_LEGACY, true) && name.none { it in "/\\:" || it.isISOControl() }
 
         private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
 

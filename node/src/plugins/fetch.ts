@@ -9,7 +9,7 @@ import {
   type PluginFetchResult,
   type PluginManifest,
   type WebAppFetchInit,
-} from "agent-team-wire/protocol/plugin";
+} from "yoke-wire/protocol/plugin";
 import { containsSecrets } from "./snapshot";
 import {
   mergeNoProxy,

@@ -1,4 +1,4 @@
-import { TransferFailure } from "agent-team-wire/protocol/failure";
+import { TransferFailure } from "yoke-wire/protocol/failure";
 import path from "node:path";
 import { z } from "zod";
 import type {
@@ -9,11 +9,11 @@ import type {
 import { handleTransfer, transferBodyLimit, shareRequest } from "../core/transfer/http";
 import type { BrowserPeers } from "../core/transport/browser-peers";
 import { browserAccess, type BrowserSession } from "../core/transport/browser-access";
-import { peerClientHeader } from "agent-team-wire/transport/pool-signal";
-import { DeviceUnavailable } from "agent-team-wire/protocol/channel";
+import { peerClientHeader } from "yoke-wire/transport/pool-signal";
+import { DeviceUnavailable } from "yoke-wire/protocol/channel";
 import type { RemoteHost } from "../core/remote";
 import { requestFile } from "../core/transfer/files";
-import type { FileQuery } from "agent-team-wire/protocol/files";
+import type { FileQuery } from "yoke-wire/protocol/files";
 import { isValidNodeId } from "./auth";
 
 declare const Response: typeof ResponseClass;

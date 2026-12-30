@@ -83,8 +83,8 @@ import org.robolectric.annotation.GraphicsMode
 @GraphicsMode(GraphicsMode.Mode.NATIVE)
 class FileLinkTouchTest {
     private val agent = AgentInfo("a", "Lead", "model", "", "", isDefault = true)
-    private val fullPath = "D:/agent-team/server/local/library/library.ts"
-    private val rangePath = "D:/agent-team/server/core/workspace/cwd-tracker.ts#L10-L20"
+    private val fullPath = "D:/yoke/server/local/library/library.ts"
+    private val rangePath = "D:/yoke/server/core/workspace/cwd-tracker.ts#L10-L20"
     private val sampleMd =
         "Open [`library.ts`](file:///$fullPath) and [**`cwd-tracker.ts`**](file:///$rangePath) now."
 
@@ -240,7 +240,7 @@ class FileLinkTouchTest {
     @Test
     fun handoffBubbleUsesSourceWorkspaceIdWhenKnownAndFallsBackOtherwise() {
         val opened = mutableListOf<Pair<String, String?>>()
-        val srcWs = WorkspaceInfo("ws-src", "Source", "proj", "pc", cwd = "D:/agent-team")
+        val srcWs = WorkspaceInfo("ws-src", "Source", "proj", "pc", cwd = "D:/yoke")
         val curWs = WorkspaceInfo(
             id = "ws-cur",
             name = "Current",

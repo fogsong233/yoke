@@ -64,21 +64,21 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 
 internal val PAIRING_HINT get() = UiText.generate_pairing_details_under_settings_devices_on
-private val ArteamSuccess = Color(0xFF88DEB6)
-private val ArteamSuccessContainer = Color(0xFF163B34)
-private val ArteamInfo = Color(0xFFA6CBFF)
-private val ArteamInfoContainer = Color(0xFF1B385F)
+private val YokeSuccess = Color(0xFF88DEB6)
+private val YokeSuccessContainer = Color(0xFF163B34)
+private val YokeInfo = Color(0xFFA6CBFF)
+private val YokeInfoContainer = Color(0xFF1B385F)
 
-internal val ArteamDarkColors = darkColorScheme(
-    primary = ArteamInfo,
+internal val YokeDarkColors = darkColorScheme(
+    primary = YokeInfo,
     onPrimary = Color(0xFF062E59),
-    primaryContainer = ArteamInfoContainer,
+    primaryContainer = YokeInfoContainer,
     onPrimaryContainer = Color(0xFFD6E6FF),
     secondary = Color(0xFFBAC8DF),
     onSecondary = Color(0xFF16273C),
     secondaryContainer = Color(0xFF2D4057),
     onSecondaryContainer = Color(0xFFD8E6FF),
-    tertiary = ArteamSuccess,
+    tertiary = YokeSuccess,
     onTertiary = Color(0xFF05200D),
     background = Color(0xFF0D1117),
     onBackground = Color(0xFFE8EDF6),
@@ -99,7 +99,7 @@ internal val ArteamDarkColors = darkColorScheme(
     onErrorContainer = Color(0xFFFFD8D5),
 )
 
-private val ArteamShapes = Shapes(
+private val YokeShapes = Shapes(
     extraSmall = RoundedCornerShape(10.dp),
     small = RoundedCornerShape(12.dp),
     medium = RoundedCornerShape(16.dp),
@@ -108,8 +108,8 @@ private val ArteamShapes = Shapes(
 )
 
 @Composable
-internal fun ArteamTheme(content: @Composable () -> Unit) {
-    MaterialTheme(colorScheme = ArteamDarkColors, shapes = ArteamShapes, content = content)
+internal fun YokeTheme(content: @Composable () -> Unit) {
+    MaterialTheme(colorScheme = YokeDarkColors, shapes = YokeShapes, content = content)
 }
 
 @Suppress("DEPRECATION")
@@ -163,8 +163,8 @@ internal fun StatusBadge(
     modifier: Modifier = Modifier,
 ) {
     val (bg, fg) = when (tone) {
-        StatusTone.SUCCESS -> ArteamSuccessContainer to ArteamSuccess
-        StatusTone.INFO -> ArteamInfoContainer to ArteamInfo
+        StatusTone.SUCCESS -> YokeSuccessContainer to YokeSuccess
+        StatusTone.INFO -> YokeInfoContainer to YokeInfo
         StatusTone.ERROR -> MaterialTheme.colorScheme.errorContainer to MaterialTheme.colorScheme.error
         StatusTone.NEUTRAL -> MaterialTheme.colorScheme.surfaceContainerHighest to MaterialTheme.colorScheme.onSurfaceVariant
     }

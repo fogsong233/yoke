@@ -34,14 +34,14 @@ class CodexRuntimeTest {
         assertTrue(command.contains("mcp_servers.panel.required=true"))
         assertFalse(command.any { "secret" in it })
         val env = runtimeEnvironment(paths, "loopback", phone, panel)
-        assertEquals(panel.token, env["ARTEAM_PANEL_TOKEN"])
-        assertEquals(phone.token, env["ARTEAM_MCP_TOKEN"])
+        assertEquals(panel.token, env["YOKE_PANEL_TOKEN"])
+        assertEquals(phone.token, env["YOKE_MCP_TOKEN"])
         val task = remoteCommand(paths, phone, panel, true)
         assertTrue(task.contains("cli_auth_credentials_store=\"ephemeral\""))
         assertTrue(task.any { it.contains("mcp_servers.android") })
         val config = json("cli_auth_credentials_store" to "ephemeral")
         verifyPrivateConfig(config, null)
-        val mcp = json("url" to panel.url, "bearer_token_env_var" to "ARTEAM_PANEL_TOKEN", "required" to true)
+        val mcp = json("url" to panel.url, "bearer_token_env_var" to "YOKE_PANEL_TOKEN", "required" to true)
         val servers = json("panel" to mcp)
         config.put("mcp_servers", servers)
         verifyPrivateConfig(config, panel)
@@ -49,7 +49,7 @@ class CodexRuntimeTest {
         assertThrows(IllegalStateException::class.java) { verifyPrivateConfig(config, phone) }
         servers.put("android", mcp)
         assertThrows(IllegalStateException::class.java) { verifyPrivateConfig(config, panel, phone) }
-        servers.put("android", json("url" to phone.url, "bearer_token_env_var" to "ARTEAM_MCP_TOKEN", "required" to true))
+        servers.put("android", json("url" to phone.url, "bearer_token_env_var" to "YOKE_MCP_TOKEN", "required" to true))
         verifyPrivateConfig(config, panel, phone)
         assertThrows(IllegalStateException::class.java) { verifyPrivateConfig(config, panel) }
     }
@@ -97,7 +97,7 @@ class CodexRuntimeTest {
         assertTrue(pythonEnv.getValue("PATH").startsWith("$python/bin:"))
         assertTrue(pythonEnv.getValue("PYTHONPATH").contains("lib-dynload"))
         assertEquals(paths.caBundle.absolutePath, pythonEnv["SSL_CERT_FILE"])
-        assertFalse(pythonEnv.containsKey("ARTEAM_MCP_TOKEN"))
+        assertFalse(pythonEnv.containsKey("YOKE_MCP_TOKEN"))
         val endpoint = McpEndpoint("http://127.0.0.1:1234/mcp", "private-bearer")
         val proxy = "http://codex:secret@127.0.0.1:3456"
         val env = runtimeEnvironment(paths, proxy, endpoint)
@@ -108,7 +108,7 @@ class CodexRuntimeTest {
         assertEquals(proxy, env["HTTPS_PROXY"])
         assertEquals("127.0.0.1,localhost", env["NO_PROXY"])
         assertEquals(paths.caBundle.absolutePath, env["CODEX_CA_CERTIFICATE"])
-        assertEquals("private-bearer", env["ARTEAM_MCP_TOKEN"])
+        assertEquals("private-bearer", env["YOKE_MCP_TOKEN"])
         val command = runtimeCommand(paths, endpoint)
         assertEquals(listOf(paths.binary.absolutePath, "app-server", "--listen", "stdio://"), command.take(4))
         assertTrue(command.any { it.contains("android_shell") })
@@ -121,7 +121,7 @@ class CodexRuntimeTest {
         assertTrue(command.contains("approval_policy=\"never\""))
         assertTrue(command.contains("features.code_mode=false"))
         assertTrue(command.contains("mcp_servers.android.url=\"${endpoint.url}\""))
-        assertTrue(command.contains("mcp_servers.android.bearer_token_env_var=\"ARTEAM_MCP_TOKEN\""))
+        assertTrue(command.contains("mcp_servers.android.bearer_token_env_var=\"YOKE_MCP_TOKEN\""))
         assertFalse(command.any { "private-bearer" in it || "secret" in it })
     }
 

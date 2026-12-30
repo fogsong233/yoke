@@ -1,3 +1,4 @@
+import { t as uiText, useLocale } from "../i18n";
 import { modelsForDevice } from "../core/conversation";
 import { deviceLabel } from "../core/device-label";
 import { BACKEND_GROUPS } from "./ModelPicker";
@@ -54,6 +55,7 @@ export function TaskDialog({
   onCreate?: (name: string, hostId: string, model: string, effort?: string) => void | boolean;
   onClose: () => void;
 }) {
+  useLocale();
   const modelSelectId = useId();
   const nameRef = useRef<HTMLInputElement>(null);
   useDialogKeys(nameRef, onClose);
@@ -92,7 +94,7 @@ export function TaskDialog({
   const effort = levels.includes(choice.effort) ? choice.effort : "";
   const canSubmit = !!onCreate && connected && chosenReady && !!selected;
 
-  const fallbackName = worker ? "Worker" : "Temporary conversation";
+  const fallbackName = worker ? uiText("worker2") : uiText("temporaryConversation");
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!canSubmit) return;
@@ -118,20 +120,19 @@ export function TaskDialog({
         className={worker ? "dialog" : "dialog start-form"}
         role="dialog"
         aria-modal="true"
-        aria-label="New conversation"
+        aria-label={uiText("newConversation")}
         onClick={(e) => e.stopPropagation()}
         onSubmit={handleSubmit}
       >
-        <div className="dialog-title">{worker ? "New worker" : "New conversation"}</div>
+        <div className="dialog-title">
+          {worker ? uiText("newWorker") : uiText("newConversation")}
+        </div>
         <p className="dialog-body">
-          {worker
-            ? "This worker can read the shared board and notes. Reporting to the leader starts off."
-            : "No folder required."}{" "}
-          Agents may run commands and access files on the selected device. Cross-device search
-          requires permission.
+          {worker ? uiText("thisWorkerCanReadTheSharedBoard") : uiText("noFolderRequired")}{" "}
+          {uiText("agentsMayRunCommandsAndAccessFiles")}
         </p>
         <label className="dialog-field">
-          <span>Title</span>
+          <span>{uiText("title")}</span>
           <input
             ref={nameRef}
             readOnly={!onCreate}
@@ -141,18 +142,19 @@ export function TaskDialog({
           />
         </label>
         <label className="dialog-field">
-          <span>Device</span>
+          <span>{uiText("device")}</span>
           <select
             value={hostId}
             disabled={!connected || !onCreate}
             onChange={(e) => chooseDevice(e.target.value)}
           >
             <option value="" disabled>
-              Select a device
+              {uiText("selectADevice")}
             </option>
             {hostId && !chosenReady && (
               <option value={hostId} disabled>
-                {chosen ? deviceLabel(chosen, hosts) : hostId} · unavailable
+                {chosen ? deviceLabel(chosen, hosts) : hostId}
+                {" " + uiText("unavailable2")}
               </option>
             )}
             {pickable.map((h) => (
@@ -165,7 +167,7 @@ export function TaskDialog({
         <div className="dialog-field">
           <div className="model-field-head">
             <label htmlFor={modelSelectId}>
-              Model
+              {uiText("model")}
               {selected && (
                 <span aria-hidden="true">
                   {" "}
@@ -177,17 +179,17 @@ export function TaskDialog({
               <button
                 type="button"
                 className="model-refresh-btn"
-                aria-label="Refresh models"
+                aria-label={uiText("refreshModels")}
                 disabled={!connected || !onCreate || !chosenReady || refreshing}
                 onClick={() => hostId && onRefreshModels(hostId)}
               >
-                {refreshing ? "Refreshing…" : "Refresh models"}
+                {refreshing ? uiText("refreshing") : uiText("refreshModels")}
               </button>
             )}
           </div>
           <select
             id={modelSelectId}
-            aria-label="Model"
+            aria-label={uiText("model")}
             value={selected?.id ?? ""}
             disabled={!connected || !onCreate || !chosenReady}
             onChange={(e) => {
@@ -196,7 +198,7 @@ export function TaskDialog({
             }}
           >
             <option value="" disabled>
-              Select a model
+              {uiText("selectAModel")}
             </option>
             {BACKEND_GROUPS.map(({ backend, label }) => {
               const options = compatible.filter((m) => m.backend === backend);
@@ -214,13 +216,13 @@ export function TaskDialog({
         </div>
         {levels.length > 0 && (
           <label className="dialog-field">
-            <span>Reasoning effort</span>
+            <span>{uiText("reasoningEffort")}</span>
             <select
               value={effort}
               disabled={!connected || !onCreate || !chosenReady}
               onChange={(e) => editChoice({ ...choice, effort: e.target.value })}
             >
-              <option value="">Model default</option>
+              <option value="">{uiText("modelDefault")}</option>
               {levels.map((level) => (
                 <option key={level}>{level}</option>
               ))}
@@ -228,20 +230,20 @@ export function TaskDialog({
           </label>
         )}
         {!connected ? (
-          <p role="status">Disconnected</p>
+          <p role="status">{uiText("disconnected")}</p>
         ) : !onCreate ? (
-          <p role="status">Temporary conversations are unavailable on this server.</p>
+          <p role="status">{uiText("temporaryConversationsAreUnavailableOnThisServer")}</p>
         ) : !pickable.length ? (
-          <p role="status">No online device supports temporary conversations.</p>
+          <p role="status">{uiText("noOnlineDeviceSupportsTemporaryConversations")}</p>
         ) : (
-          !compatible.length && <p role="status">No compatible model available.</p>
+          !compatible.length && <p role="status">{uiText("noCompatibleModelAvailable")}</p>
         )}
         <div className="dialog-actions">
           <button type="button" className="btn-secondary" onClick={onClose}>
-            Cancel
+            {uiText("cancel")}
           </button>
           <button type="submit" className="btn-primary" disabled={!canSubmit}>
-            Start
+            {uiText("start")}
           </button>
         </div>
       </form>

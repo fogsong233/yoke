@@ -1,4 +1,4 @@
-import { LinkLost, PeerFailure } from "agent-team-wire/transport/route";
+import { LinkLost, PeerFailure } from "yoke-wire/transport/route";
 import { createHash } from "node:crypto";
 import { act, fireEvent, render, waitFor } from "@testing-library/react";
 import { it, expect, vi, afterEach } from "vitest";
@@ -7,13 +7,13 @@ import * as webRtc from "../src/transport/peer-transfer";
 import { resetTransferPeerCooldowns } from "../src/transfer/file-transfer";
 import * as pool from "../src/transport/browser-peer-pool";
 import { FilesPanel, type FileView } from "../src/panels/FilesPanel";
-import type { TransferRequest } from "agent-team-wire/protocol/transfer";
+import type { TransferRequest } from "yoke-wire/protocol/transfer";
 
 const id = "cd32e532-b5d6-4a80-88d0-0edcb235e2d6";
 const dir: FileView = { kind: "dir", path: "C:\\work\\docs", entries: [], truncated: false };
 const image: FileView = {
   kind: "image",
-  path: "C:\\work\\.agent-team\\inbox\\" + id + "\\image.png",
+  path: "C:\\work\\.yoke\\inbox\\" + id + "\\image.png",
   size: 3,
 };
 const sha = (data: Uint8Array) => createHash("sha256").update(data).digest("hex");
@@ -360,7 +360,7 @@ it("streams and verifies inbox files over a ready peer while keeping image previ
   fireEvent.click(action);
   await waitFor(() => expect(output.close).toHaveBeenCalledOnce());
   expect(ui.requests).toEqual([
-    { op: "open", path: ".agent-team/inbox/" + id + "/image.png" },
+    { op: "open", path: ".yoke/inbox/" + id + "/image.png" },
     { op: "cancel", id },
   ]);
   expect(read).toHaveBeenCalledWith(0, 3);

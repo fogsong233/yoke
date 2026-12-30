@@ -1,7 +1,7 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { VIDEO_STALL_MS } from "agent-team-wire/kernel/bindings";
-import { PeerPool } from "agent-team-wire/transport/pool";
-import { LinkLost, type Route } from "agent-team-wire/transport/route";
+import { VIDEO_STALL_MS } from "yoke-wire/kernel/bindings";
+import { PeerPool } from "yoke-wire/transport/pool";
+import { LinkLost, type Route } from "yoke-wire/transport/route";
 import {
   connectPooledSurface,
   createSurfaceTransport,

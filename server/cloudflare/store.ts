@@ -1,5 +1,5 @@
 import type { PermissionPolicy } from "../core/permissions/policy";
-import type { Widget } from "agent-team-wire/protocol/plugin";
+import type { Widget } from "yoke-wire/protocol/plugin";
 import type { DurableObjectState } from "@cloudflare/workers-types";
 import {
   Workspace,

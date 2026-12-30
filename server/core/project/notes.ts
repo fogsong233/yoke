@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { PanelTool } from "agent-team-wire/protocol/panel-tools";
+import type { PanelTool } from "yoke-wire/protocol/panel-tools";
 
 export function notesTool(
   canWrite: boolean,

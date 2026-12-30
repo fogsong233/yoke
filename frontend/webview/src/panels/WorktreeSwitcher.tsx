@@ -1,3 +1,4 @@
+import { t as uiText, useLocale } from "../i18n";
 import { useEffect, useState } from "react";
 import type { Workspace, WorktreeEntry } from "../state/useServer";
 import { Icon } from "../ui/icons";
@@ -22,6 +23,7 @@ export function WorktreeSwitcher({
   onListDirs: (prefix: string) => void;
   onSelectCwd: (path: string) => void;
 }) {
+  useLocale();
   const [open, setOpen] = useState(false);
   const [customPath, setCustomPath] = useState("");
   const currentName = folderName(workspace.cwd);
@@ -59,7 +61,7 @@ export function WorktreeSwitcher({
         type="button"
         className="cwd-bar"
         aria-expanded={open}
-        aria-label="Switch working directory"
+        aria-label={uiText("switchWorkingDirectory")}
         title={workspace.cwd || workspace.name}
         disabled={!connected}
         onClick={toggle}
@@ -75,7 +77,7 @@ export function WorktreeSwitcher({
         <Icon name={open ? "chevronDown" : "chevron"} size={12} />
       </button>
       {open && (
-        <div className="cwd-menu" role="region" aria-label="Working directories">
+        <div className="cwd-menu" role="region" aria-label={uiText("workingDirectories")}>
           <div className="cwd-full" title={workspace.cwd}>
             {workspace.cwd}
           </div>
@@ -97,7 +99,10 @@ export function WorktreeSwitcher({
                     <span className="cwd-item-name">{folderName(wt.path)}</span>
                     {wt.branch && <span className="cwd-item-branch">{wt.branch}</span>}
                     {wt.dirty > 0 && (
-                      <span className="cwd-item-dirty" title={`${wt.dirty} changed`}>
+                      <span
+                        className="cwd-item-dirty"
+                        title={uiText("parameterChanged", { arg1: wt.dirty })}
+                      >
                         •{wt.dirty}
                       </span>
                     )}
@@ -112,8 +117,8 @@ export function WorktreeSwitcher({
               type="text"
               className="cwd-input"
               value={customPath}
-              placeholder="Switch to path…"
-              aria-label="Working directory path"
+              placeholder={uiText("switchToPath")}
+              aria-label={uiText("workingDirectoryPath")}
               onChange={(e) => {
                 const next = e.target.value;
                 setCustomPath(next);
@@ -121,7 +126,7 @@ export function WorktreeSwitcher({
               }}
             />
             <button type="submit" className="text-button" disabled={!customPath.trim()}>
-              Switch
+              {uiText("switch")}
             </button>
           </form>
           {dirs.length > 0 && (

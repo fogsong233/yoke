@@ -1,15 +1,15 @@
-import type { QuotaEntry } from "agent-team-wire/protocol/device";
+import type { QuotaEntry } from "yoke-wire/protocol/device";
 import { spawn } from "child_process";
 import * as fs from "fs";
 import * as http from "http";
 import * as https from "https";
 import * as os from "os";
 import * as path from "path";
-import type { AccountConfig } from "agent-team-wire/config";
+import type { AccountConfig } from "yoke-wire/config";
 import { readQoderUsage } from "./session/qoder";
 import { readCodexRateLimits } from "./session/codex";
 import { agyBinary } from "./platform/executables";
-import type { RateLimitSnapshot } from "agent-team-wire/protocol/session";
+import type { RateLimitSnapshot } from "yoke-wire/protocol/session";
 
 // The quota probe is a real (1-token) API request per account; only made
 // while someone is looking, and at most this often.
@@ -126,7 +126,7 @@ export function readAgyQuota(): Promise<QuotaEntry[] | null> {
   let bin: string;
   try {
     bin = agyBinary();
-    dir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-team-agy-quota-"));
+    dir = fs.mkdtempSync(path.join(os.tmpdir(), "yoke-agy-quota-"));
   } catch {
     return Promise.resolve(null);
   }

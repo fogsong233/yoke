@@ -2,7 +2,7 @@ import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
-import type { IceServer, Route } from "agent-team-wire/transport/route";
+import type { IceServer, Route } from "yoke-wire/transport/route";
 
 export interface VideoOffer {
   sdp: string;

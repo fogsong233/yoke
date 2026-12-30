@@ -1,4 +1,4 @@
-import type { GitInfo, PrState, CheckState, PrInfo } from "agent-team-wire/protocol/git";
+import type { GitInfo, PrState, CheckState, PrInfo } from "yoke-wire/protocol/git";
 import { execFile, execFileSync } from "child_process";
 import * as path from "path";
 import { fromMsysPath } from "../platform/paths";

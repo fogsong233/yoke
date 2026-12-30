@@ -1,16 +1,13 @@
 import { expect, it, vi } from "vitest";
 import { z } from "zod";
-import { serializeTools } from "agent-team-wire/protocol/device";
-import type {
-  SurfaceAgentMessage,
-  SurfaceNodeNotification,
-} from "agent-team-wire/protocol/surface";
+import { serializeTools } from "yoke-wire/protocol/device";
+import type { SurfaceAgentMessage, SurfaceNodeNotification } from "yoke-wire/protocol/surface";
 import { SurfaceRouter } from "../core/surface/router";
 import { bindSurfaceAgent } from "../core/surface/delegate";
 import { setupProjects } from "./projectHarness";
 import { RemoteHost } from "../core/remote";
 import { Permissions } from "../core/permissions/service";
-import type { PermissionsState } from "agent-team-wire/protocol/permissions";
+import type { PermissionsState } from "yoke-wire/protocol/permissions";
 
 it("checks the grant id when the same remote session receives another device", async () => {
   const node = new RemoteHost("node", "Node", undefined, () => {});

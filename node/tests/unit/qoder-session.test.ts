@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import type { SDKMessage } from "@qodercn-ai/qodercn-agent-sdk";
 import { afterEach, expect, it } from "vitest";
 import { QoderSession } from "../../src/session/qoder";
-import type { StreamEvent } from "agent-team-wire/protocol/session";
+import type { StreamEvent } from "yoke-wire/protocol/session";
 import { LocalHost } from "../../src/session/host";
 
 afterEach(() => {

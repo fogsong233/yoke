@@ -407,7 +407,7 @@ async function main() {
     .max(48 * 3600)
     .parse(values.duration);
   const interval = z.coerce.number().int().min(1).max(3600).parse(values.interval);
-  const root = await mkdtemp(join(tmpdir(), "agent-team-soak-"));
+  const root = await mkdtemp(join(tmpdir(), "yoke-soak-"));
   try {
     if (values.node !== undefined) await peer(root, values.node);
     else

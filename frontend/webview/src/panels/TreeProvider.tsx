@@ -1,3 +1,4 @@
+import { t as uiText } from "../i18n";
 import {
   createContext,
   useContext,
@@ -64,7 +65,7 @@ class TreeState {
         ? result
         : result.value.kind === "dir"
           ? { value: result.value }
-          : { error: "Folder unavailable.", status: 404 },
+          : { error: uiText("folderUnavailable"), status: 404 },
       mergeDirectory,
     );
     if (previous === next) return;

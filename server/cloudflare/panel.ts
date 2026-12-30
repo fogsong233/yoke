@@ -1,5 +1,5 @@
 import { PanelClients } from "../core/panel-clients";
-import type { GitInfo } from "agent-team-wire/protocol/git";
+import type { GitInfo } from "yoke-wire/protocol/git";
 import { PluginStore, ProjectPlugins } from "../core/project/plugins";
 import { TaskSearches } from "../core/search/tasks";
 import { History } from "./history";

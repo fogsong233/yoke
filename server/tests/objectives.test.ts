@@ -378,15 +378,7 @@ describe("the lead's objective tools", () => {
   it("read an archived objective, refuse to write it, and delete it", async () => {
     const { create, call, objectives, base } = setup();
     const { project, lead } = create("clice");
-    const dir = path.join(
-      base,
-      ".agent-team",
-      "projects",
-      project.id,
-      "objectives",
-      "_archive",
-      "a",
-    );
+    const dir = path.join(base, ".yoke", "projects", project.id, "objectives", "_archive", "a");
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, "old.toml"), 'title = "old"\ngoal = "g"\nstatus = "done"\n');
     expect(objectives()[0]).toMatchObject({ id: "a/old", archived: true });
@@ -439,7 +431,7 @@ describe("the lead's objective tools", () => {
   it("does not bring back a project deleted while a write waited for git", async () => {
     const { create, call, manager, base } = setup();
     const { project, lead } = create("clice");
-    const dir = path.join(base, ".agent-team", "projects", project.id);
+    const dir = path.join(base, ".yoke", "projects", project.id);
     const write = call(lead, "write_objective", { id: "a/x", title: "x", goal: "g", context: "c" });
     manager.delete(project.id);
     await expect(write).rejects.toThrow(`No project ${project.id}`);
@@ -467,7 +459,7 @@ describe("the lead's objective tools", () => {
     const { create, frames, manager, base } = setup();
     const { project } = create("clice");
     manager.list();
-    const dir = path.join(base, ".agent-team", "projects", project.id, "objectives", "core");
+    const dir = path.join(base, ".yoke", "projects", project.id, "objectives", "core");
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, "hand.toml"), 'title = "by hand"\ngoal = "g"\n');
     const seen = () =>

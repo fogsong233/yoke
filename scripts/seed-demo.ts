@@ -1,4 +1,4 @@
-// Fills a dev instance's base dir (its AGENT_TEAM_BASE_DIR) with a demo to
+// Fills a dev instance's base dir (its YOKE_DATA_DIR) with a demo to
 // try the UI on: a clone of this repository with worktrees, a project with
 // its lead and worker sessions (history with tools, cards, delivered messages
 // and file references), an objectives board with dependencies, and an
@@ -7,7 +7,7 @@
 // agents are idle until someone writes to them, and then they work in the
 // clone, which has no remote.
 //
-//   npm run demo -- .agent-team/dev-9801
+//   npm run demo -- .yoke/dev-9801
 import { execFileSync } from "child_process";
 import * as fs from "fs";
 import * as path from "path";
@@ -17,37 +17,38 @@ import { ObjectiveStore } from "../server/local/project/objective-store";
 import { type Objective } from "../server/core/project/objectives";
 import { closeHistory, saveIndex, saveWorkspace } from "../server/local/workspace/state";
 import { LEAD_MODEL } from "../server/core/project/manager";
-import { MODEL_OPTIONS } from "agent-team-wire/presets";
+import { MODEL_OPTIONS } from "yoke-wire/presets";
+import { currentState, isStateName } from "yoke-wire/state-names";
+import { storageLayout } from "../server/local/config/storage";
 import type {
   AgentState,
   Message,
   MessageOrigin,
   WorkspaceState,
 } from "../server/core/workspace/workspace";
-import type { StreamEvent } from "agent-team-wire/protocol/session";
+import type { StreamEvent } from "yoke-wire/protocol/session";
 
 const ROOT = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 if (!process.argv[2]) throw new Error("usage: npm run demo -- <base dir of a dev instance>");
 // npm runs scripts from the package root; a relative path is the caller's.
 const base = path.resolve(process.env.INIT_CWD ?? process.cwd(), process.argv[2]);
 const inRepo = path.relative(ROOT, base);
-if (path.basename(base) === ".agent-team") {
-  throw new Error(`${base} is a data dir; pass the dir that holds it (AGENT_TEAM_BASE_DIR)`);
+if (isStateName(path.basename(base))) {
+  throw new Error(`${base} is a data dir; pass the dir that holds it (YOKE_DATA_DIR)`);
 }
 // The production data lives in the repository root; a clone elsewhere in
 // the working tree would show up as untracked files.
-if (!inRepo.startsWith("..") && !path.isAbsolute(inRepo) && !inRepo.startsWith(".agent-team/")) {
-  throw new Error(`${base} is in the repository; use a dir under .agent-team/ or outside it`);
+const [top, ...subdirs] = inRepo.split(path.sep);
+if (top !== ".." && !path.isAbsolute(inRepo) && !(top === currentState && subdirs.length)) {
+  throw new Error(`${base} is in the repository; use a dir under .yoke/ or outside it`);
 }
-for (const taken of [".agent-team", "demo"]) {
-  if (fs.existsSync(path.join(base, taken))) {
-    throw new Error(`${base} already has ${taken}/; seed an empty dir`);
-  }
-}
+const state = storageLayout(base);
+if (state.kind !== "new" || fs.existsSync(path.join(base, "demo")))
+  throw new Error(`${base} already has data. Seed an empty directory.`);
 
 const demo = path.join(base, "demo");
-const repo = path.join(demo, "agent-team");
-const tree = (name: string) => path.join(demo, "agent-team-wt", name);
+const repo = path.join(demo, "yoke");
+const tree = (name: string) => path.join(demo, "yoke-wt", name);
 const git = (...args: string[]) => execFileSync("git", args, { stdio: "pipe" });
 const commit = (dir: string, file: string, text: string, message: string) => {
   fs.writeFileSync(path.join(dir, file), text);
@@ -70,7 +71,7 @@ try {
 } catch (e) {
   // Both were checked to be new: a failed run leaves nothing behind.
   fs.rmSync(demo, { recursive: true, force: true });
-  fs.rmSync(path.join(base, ".agent-team"), { recursive: true, force: true });
+  fs.rmSync(state.root, { recursive: true, force: true });
   throw e;
 }
 if (!fs.existsSync(path.join(base, "config.toml"))) {
@@ -270,7 +271,7 @@ function seed(): void {
 
   // The project and its sessions.
   const store = new ProjectStore(base);
-  const project = store.create("agent-team", repo);
+  const project = store.create("yoke", repo);
   const origin = (ws: WorkspaceState, role: MessageOrigin["role"]): MessageOrigin => ({
     workspaceId: ws.id,
     name: ws.name,
@@ -299,7 +300,7 @@ function seed(): void {
   });
 
   const leadAgent = agent("Lead", "avatars/Kisara.jpg", "#D8A0D8", repo);
-  const lead = session("agent-team · lead", repo, leadAgent, "lead", 300);
+  const lead = session("yoke · lead", repo, leadAgent, "lead", 300);
   const mobileAgent = agent("Isla", "avatars/Isla.jpg", "#C0C0C0", tree("mobile-panels"));
   const mobile = session("mobile panels", tree("mobile-panels"), mobileAgent, "worker", 90);
   const wakeAgent = agent("Alice", "avatars/Alice.jpg", "#F0D264", tree("wake-time"));

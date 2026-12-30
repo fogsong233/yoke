@@ -1,4 +1,4 @@
-import type { Host } from "agent-team-wire/protocol/host";
+import type { Host } from "yoke-wire/protocol/host";
 import { ExecutionNode as Device } from "../node/src/execution";
 import type { ModelDiscoveryOptions } from "../node/src/models";
 import { createFileEndpoint } from "../node/src/transfer/endpoint";

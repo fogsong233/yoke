@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { peerId } from "agent-team-wire/transport/pooled-client";
+import { peerId } from "yoke-wire/transport/pooled-client";
 import { connectSurfacePeer } from "../transport/browser-peer-pool";
 import { SurfaceContext } from "./surface-context";
 import { detectLocalNode } from "./local-node";
@@ -46,7 +46,7 @@ export function SurfaceProvider({
 }: {
   center?: SurfaceCenter;
   workspace?: import("../state/useServer").Workspace;
-  permissions?: import("agent-team-wire/protocol/permissions").PermissionsState;
+  permissions?: import("yoke-wire/protocol/permissions").PermissionsState;
   children: ReactNode;
 }) {
   const [remote, setRemote] = useState<SurfaceInfo[]>([]);

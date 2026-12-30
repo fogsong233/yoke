@@ -1,3 +1,4 @@
+import { t as uiText, useLocale } from "../i18n";
 import { useState, useContext } from "react";
 import { SurfaceContext } from "../surface/surface-context";
 import { Icon } from "../ui/icons";
@@ -90,6 +91,7 @@ function Root({
 }
 
 export function Resources(props: ResourcesProps) {
+  useLocale();
   const {
     app: {
       server,
@@ -142,7 +144,9 @@ export function Resources(props: ResourcesProps) {
               <Icon name={collapsed ? "chevron" : "chevronDown"} size={13} />
               <Icon name={screens.some((s) => s.kind === "android") ? "screen" : "device"} />
               <strong className="clip">{name}</strong>
-              {(!server.connected || host?.connected === false) && <small>Offline</small>}
+              {(!server.connected || host?.connected === false) && (
+                <small>{uiText("offline4")}</small>
+              )}
             </button>
             <div hidden={collapsed}>
               {directories.map((owner) => (
@@ -191,17 +195,17 @@ export function Resources(props: ResourcesProps) {
       {!roots.length && (
         <div className="panel-note">
           {project?.taskProject
-            ? "No project folder bound."
+            ? uiText("noProjectFolderBound")
             : session.activeWs?.task
-              ? "This chat has no working directory."
-              : "No workspace folder selected."}
+              ? uiText("thisChatHasNoWorkingDirectory")
+              : uiText("noWorkspaceFolderSelected")}
           {bind && (
             <button className="text-button" disabled={!server.connected} onClick={bind}>
-              Bind folder
+              {uiText("bindFolder")}
             </button>
           )}
           <button className="text-button" onClick={showDevices}>
-            Browse device files
+            {uiText("browseDeviceFiles")}
           </button>
         </div>
       )}

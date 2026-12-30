@@ -1,3 +1,4 @@
+import { t as uiText, useLocale } from "../i18n";
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { useFlag } from "../core/navigation";
 import type { FileRef } from "../chat/fileRef";
@@ -34,6 +35,7 @@ import "./quick-open.css";
 import "./studio.css";
 
 export function Studio(app: StudioProps) {
+  useLocale();
   const {
     nav,
     server,
@@ -200,45 +202,53 @@ export function Studio(app: StudioProps) {
       >
         <header className="studio-header" inert={drawer}>
           <div className="brand">
-            <Tool label="Settings" onClick={() => settings()}>
+            <Tool label={uiText("settings")} onClick={() => settings()}>
               <YokeLogo />
             </Tool>
             <button
               type="button"
               className="project-switch"
-              aria-label="Switch project"
-              title={projects.active?.name ?? "Projects"}
+              aria-label={uiText("switchProject")}
+              title={projects.active?.name ?? uiText("projects")}
               aria-expanded={visible && dock.index}
               onClick={showProjects}
             >
-              <strong className="clip">{projects.active?.name ?? "Projects"}</strong>
+              <strong className="clip">{projects.active?.name ?? uiText("projects")}</strong>
               <Icon name="sort" size={14} />
             </button>
             <span className="spacer" />
             <Tool
               icon="sidebar"
-              label={visible ? "Hide sidebar" : "Open navigation"}
+              label={visible ? uiText("hideSidebar") : uiText("openNavigation")}
               aria-pressed={visible}
               onClick={() => navigation(!visible)}
             />
           </div>
           <Perspective view={view} selection={canvas.selection} />
           <span className="spacer" />
-          <nav className="studio-tools" aria-label="Primary navigation">
+          <nav className="studio-tools" aria-label={uiText("primaryNavigation")}>
             <Tool
               icon="search"
-              label="Quick open"
+              label={uiText("quickOpen")}
               aria-keyshortcuts="Control+k Meta+k"
               onClick={() => setPalette("quick")}
             />
             {!dock.narrow && (
               <>
-                <Tool icon="device" label="Devices" onClick={() => open({ kind: "devices" })} />
-                <Tool icon="tasks" label="Tasks" onClick={() => open({ kind: "tasks" })} />
+                <Tool
+                  icon="device"
+                  label={uiText("devices")}
+                  onClick={() => open({ kind: "devices" })}
+                />
+                <Tool
+                  icon="tasks"
+                  label={uiText("tasks")}
+                  onClick={() => open({ kind: "tasks" })}
+                />
                 {project && (
                   <Tool
                     icon="board"
-                    label="Board"
+                    label={uiText("board")}
                     onClick={() => open({ kind: "board", projectId: project.id })}
                   />
                 )}
@@ -247,7 +257,7 @@ export function Studio(app: StudioProps) {
             <PermissionsButton server={server} open={permissions} onClick={showPermissions} />
             <Tool
               icon={mode === "dark" ? "sun" : "moon"}
-              label={mode === "dark" ? "Light theme" : "Dark theme"}
+              label={mode === "dark" ? uiText("lightTheme") : uiText("darkTheme")}
               onClick={() => setColorMode(mode === "dark" ? "light" : "dark")}
             />
           </nav>

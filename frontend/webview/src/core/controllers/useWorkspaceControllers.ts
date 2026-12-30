@@ -1,3 +1,4 @@
+import { t as uiText } from "../../i18n/runtime";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { uploadSnapshot } from "../../dev/debugSnapshot";
 import type { HostInfo, Project, Workspace, useServer } from "../../state/useServer";
@@ -43,8 +44,7 @@ export function useWorkspaceControllers(
   const portableOffline = conversation?.record.kind === "node" && !device?.connected;
   const [notice, notify] = useState<string | null>(null);
   useEffect(() => {
-    if (drafts.failed)
-      notify("Browser storage unavailable. Your latest draft may not survive a reload.");
+    if (drafts.failed) notify(uiText("browserStorageUnavailableYourLatestDraftMay"));
   }, [drafts.failed]);
   useEffect(() => {
     if (!notice) return;
@@ -59,8 +59,13 @@ export function useWorkspaceControllers(
   }, [lastError, clearError]);
   const takeSnapshot = useCallback(() => {
     uploadSnapshot().then(
-      (path) => notify(`Snapshot saved: ${path}`),
-      (error) => notify(`Snapshot failed: ${error instanceof Error ? error.message : error}`),
+      (path) => notify(uiText("snapshotSaved", { path })),
+      (error) =>
+        notify(
+          uiText("snapshotFailed", {
+            reason: error instanceof Error ? error.message : String(error),
+          }),
+        ),
     );
   }, []);
   const context: WorkspaceContext = {

@@ -1,8 +1,8 @@
-import { TransferFailure } from "agent-team-wire/protocol/failure";
-import { RAW_LIMIT, type FileQuery } from "agent-team-wire/protocol/files";
+import { TransferFailure } from "yoke-wire/protocol/failure";
+import { RAW_LIMIT, type FileQuery } from "yoke-wire/protocol/files";
 import type { RemoteHost } from "../remote";
-import type { TransferEndpoint } from "agent-team-wire/protocol/transfer";
-import type { ShareTarget, ShareInfo, SharedRead, ShareRef } from "agent-team-wire/protocol/shares";
+import type { TransferEndpoint } from "yoke-wire/protocol/transfer";
+import type { ShareTarget, ShareInfo, SharedRead, ShareRef } from "yoke-wire/protocol/shares";
 import { remoteEndpoint } from "./copy";
 
 export type ShareDevice = {

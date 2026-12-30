@@ -343,7 +343,7 @@ internal interface PeerScheduler {
 
 internal class ExecutorPeerScheduler(
     private val executor: ScheduledExecutorService = Executors.newSingleThreadScheduledExecutor { r ->
-        Thread(r, "arteam-peer-timer").apply { isDaemon = true }
+        Thread(r, "yoke-peer-timer").apply { isDaemon = true }
     },
 ) : PeerScheduler, AutoCloseable {
     override fun schedule(delayMs: Long, action: () -> Unit): PeerCancellable {

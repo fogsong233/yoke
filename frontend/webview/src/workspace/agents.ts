@@ -1,3 +1,4 @@
+import { t as uiText } from "../i18n/runtime";
 import type { AgentInfo, RunState, Workspace } from "../state/useServer";
 
 // Effective run state of an agent. Servers that predate `state` only send
@@ -35,7 +36,7 @@ export function pillLabel(a: AgentInfo, connected: boolean): string {
 export function stateLabel(a: AgentInfo, connected: boolean): string {
   const s = agentState(a);
   if (s === "working") return a.activity ?? "working";
-  if (s === "waiting") return a.activity ?? "waiting on background work";
+  if (s === "waiting") return a.activity ?? uiText("waitingOnBackgroundWork");
   if (s === "sleeping") return a.activity ?? "sleeping";
   return connected ? "online" : "offline";
 }

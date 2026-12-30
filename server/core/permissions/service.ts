@@ -5,7 +5,7 @@ import {
   type PermissionAction,
   type PermissionEntry,
   type PermissionsState,
-} from "agent-team-wire/protocol/permissions";
+} from "yoke-wire/protocol/permissions";
 import { permissionMode, policySchema, updatePolicy, type PermissionPolicy } from "./policy";
 
 export interface PermissionSubject {

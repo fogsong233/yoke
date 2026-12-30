@@ -1,10 +1,10 @@
 import { readFileSync } from "node:fs";
 import { expect, it, vi } from "vitest";
-import { TransferFailure, PeerFailure, readFailure } from "agent-team-wire/protocol/failure";
-import { RAW_TOO_LARGE } from "agent-team-wire/protocol/files";
-import { readPeerFailure } from "agent-team-wire/transport/route";
-import { recoverRoute } from "agent-team-wire/transfer/routing";
-import { STOP, CENTER } from "agent-team-wire/kernel/bindings";
+import { TransferFailure, PeerFailure, readFailure } from "yoke-wire/protocol/failure";
+import { RAW_TOO_LARGE } from "yoke-wire/protocol/files";
+import { readPeerFailure } from "yoke-wire/transport/route";
+import { recoverRoute } from "yoke-wire/transfer/routing";
+import { STOP, CENTER } from "yoke-wire/kernel/bindings";
 import { transferError, handleTransfer } from "../core/transfer/http";
 import { BrowserPeers } from "../core/transport/browser-peers";
 

@@ -1,3 +1,4 @@
+import { t as uiText, useLocale } from "../i18n";
 import { useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react";
 import { MdBlock, ProsePathContext } from "../chat/markdown";
 import { FileOpenContext, parseFileRef, type FileRef } from "../chat/fileRef";
@@ -113,6 +114,7 @@ function NotesTree({
   selected: string | null;
   onSelect: (path: string) => void;
 }) {
+  useLocale();
   const [listings, setListings] = useState<Map<string, Listing>>(new Map());
   const [open, setOpen] = useState<Set<string>>(new Set(["notes"]));
   const requests = useRef(new Map<string, symbol>());
@@ -132,7 +134,7 @@ function NotesTree({
           const listing: Listing =
             res.ok && body.kind === "dir"
               ? { entries: body.entries }
-              : { error: body.error ?? "Not a folder", missing: res.status === 404 };
+              : { error: body.error ?? uiText("notAFolder"), missing: res.status === 404 };
           if (requests.current.get(dir) !== token) return;
           setListings((m) => new Map(m).set(dir, listing));
           // A folder's subfolders open with it, the archive aside.
@@ -176,16 +178,16 @@ function NotesTree({
 
   const branch = (dir: string, depth: number): ReactNode => {
     const listing = listings.get(dir);
-    if (!listing) return depth === 0 ? <div className="bn-note">Loading…</div> : null;
+    if (!listing) return depth === 0 ? <div className="bn-note">{uiText("loading")}</div> : null;
     if ("error" in listing) {
       return (
         <div className="bn-note">
-          {depth === 0 && listing.missing ? "No notes yet." : listing.error}
+          {depth === 0 && listing.missing ? uiText("noNotesYet") : listing.error}
         </div>
       );
     }
     if (depth === 0 && listing.entries.length === 0) {
-      return <div className="bn-note">No notes yet.</div>;
+      return <div className="bn-note">{uiText("noNotesYet")}</div>;
     }
     return listing.entries.map((e) => {
       const path = `${dir}/${e.name}`;
@@ -218,7 +220,7 @@ function NotesTree({
   };
 
   return (
-    <div className="bn-tree" role="tree" aria-label="Notes">
+    <div className="bn-tree" role="tree" aria-label={uiText("notes")}>
       {branch("notes", 0)}
     </div>
   );
@@ -245,6 +247,7 @@ export function FilePreview({
   // Offered inside VS Code: the file in the editor.
   editor: boolean;
 }) {
+  useLocale();
   const result = useJson<FileView & { ref?: string }>(fileUrl(project, file.path));
   const view = result && "value" in result ? result.value : null;
   const found = view?.ref;
@@ -273,7 +276,7 @@ export function FilePreview({
   return (
     <section className="bn-preview" aria-label={name}>
       <div className="bn-bar">
-        <button className="bp-back bn-back" aria-label="Back" onClick={onClose}>
+        <button className="bp-back bn-back" aria-label={uiText("back")} onClick={onClose}>
           ‹
         </button>
         <span className="bn-path" title={view?.path ?? file.path}>
@@ -285,29 +288,35 @@ export function FilePreview({
             onClick={() =>
               void openInEditor(project, file).then((why) =>
                 setFailed(
-                  why === null ? null : `VS Code could not open it: ${why || "not a file"}.`,
+                  why === null
+                    ? null
+                    : uiText("vscodeOpenError", { reason: why || uiText("notAFile") }),
                 ),
               )
             }
-            title="Open it in VS Code"
+            title={uiText("openItInVsCode")}
           >
             VS Code
           </button>
         )}
-        <button className="side-panel-btn bn-close" aria-label="Close the file" onClick={onClose}>
+        <button
+          className="side-panel-btn bn-close"
+          aria-label={uiText("closeTheFile")}
+          onClick={onClose}
+        >
           <Icon name="close" />
         </button>
       </div>
       {notice && <div className="bn-notice">{notice}</div>}
       <div className="bn-body">
         {!result ? (
-          <div className="file-note">Loading…</div>
+          <div className="file-note">{uiText("loading")}</div>
         ) : "error" in result ? (
           <>
             <div className="file-note file-error">{result.error}</div>
             {result.candidates && (
-              <div className="dir-view" aria-label="Did you mean">
-                <div className="file-note">Did you mean</div>
+              <div className="dir-view" aria-label={uiText("didYouMean")}>
+                <div className="file-note">{uiText("didYouMean")}</div>
                 {result.candidates.map((c) => (
                   <button key={c} className="dir-entry" onClick={() => onRef(c)}>
                     <FileIcon name={c.split("/").pop() ?? c} dir={false} />
@@ -347,15 +356,18 @@ export function FilePreview({
             <img src={fileUrl(project, file.path, true)} alt={name} />
           </div>
         ) : (
-          <div className="file-note">A binary file: nothing to show.</div>
+          <div className="file-note">{uiText("aBinaryFileNothingToShow")}</div>
         )}
         {view?.kind === "text" && view.truncated && (
           <div className="file-note">
-            Showing the first {formatSize(utf8Length(view.content))} of {formatSize(view.size)}.
+            {uiText("showingTheFirst") + " "}
+            {formatSize(utf8Length(view.content))}
+            {" " + uiText("of") + " "}
+            {formatSize(view.size)}.
           </div>
         )}
         {view?.kind === "dir" && view.truncated && (
-          <div className="file-note">Only the first entries are listed.</div>
+          <div className="file-note">{uiText("onlyTheFirstEntriesAreListed")}</div>
         )}
       </div>
     </section>
@@ -379,9 +391,10 @@ export function NotesView({
   onResolve: (path: string) => void;
   onClose: () => void;
 }) {
+  useLocale();
   return (
     <div className={`bp-body bn-page${file ? " has-file" : ""}`}>
-      <nav className="bp-nav bn-nav" aria-label="Notes">
+      <nav className="bp-nav bn-nav" aria-label={uiText("notes")}>
         <NotesTree
           key={project}
           project={project}
@@ -401,9 +414,7 @@ export function NotesView({
             editor={editor}
           />
         ) : (
-          <div className="bp-empty">
-            The lead&apos;s notes: rules, ideas, what each objective found out. Pick one to read it.
-          </div>
+          <div className="bp-empty">{uiText("theLeadSNotesRulesIdeasWhat")}</div>
         )}
       </main>
     </div>

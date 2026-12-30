@@ -218,7 +218,7 @@ void test("Cloudflare cross-device projects retain report boundaries and shared 
     await call(lead, "send_file", { session_id: w.id, path: "payload.bin" }),
   ) as { path: string; size: number; sha256: string; to: string };
   assert.equal(receipt.to, w.id);
-  assert.match(receipt.path, /^\.agent-team\/inbox\/[0-9a-f-]{36}\/payload\.bin$/);
+  assert.match(receipt.path, /^\.yoke\/inbox\/[0-9a-f-]{36}\/payload\.bin$/);
   assert.equal(receipt.size, bytes.length);
   assert.equal(receipt.sha256, createHash("sha256").update(bytes).digest("hex"));
   assert.deepEqual(await readFile(join(root, receipt.path)), bytes);

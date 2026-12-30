@@ -132,7 +132,7 @@ await build({
 });
 cpSync(join(desktop, "ui"), join(output, "setup"), {
   recursive: true,
-  filter: (path) => !path.endsWith(".mjs"),
+  filter: (path) => !/\.(mjs|ts|json)$/.test(path),
 });
 cpSync(join(root, "frontend/webview/public/yoke-icon.svg"), join(output, "setup/yoke-icon.svg"));
 await build({

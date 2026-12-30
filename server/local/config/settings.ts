@@ -1,15 +1,15 @@
-import { configurationFile } from "agent-team-wire/runtime-storage";
+import { configurationFile } from "yoke-wire/runtime-storage";
 import { createHmac, randomBytes } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 import TOML from "@iarna/toml";
 import { parseTOML, type AST } from "toml-eslint-parser";
 import { z } from "zod";
-import { nodeProxy } from "agent-team-wire/config";
-import { shareId } from "agent-team-wire/protocol/shares";
+import { nodeProxy } from "yoke-wire/config";
+import { shareId } from "yoke-wire/protocol/shares";
 import { writePrivateFile } from "../platform/private-files";
 import { parseConfig } from "./config";
-import { MODEL_OPTIONS, effortLevelsForModel, type ModelOption } from "agent-team-wire/presets";
+import { MODEL_OPTIONS, effortLevelsForModel, type ModelOption } from "yoke-wire/presets";
 export const LOGIN_BODY_LIMIT = 8192;
 
 const versionKey = randomBytes(32);
@@ -236,7 +236,8 @@ function edit(
     (t) =>
       t.type === "TOMLTable" &&
       t.kind === "standard" &&
-      JSON.stringify(t.resolvedKey) === JSON.stringify(keys),
+      t.resolvedKey.length === keys.length &&
+      t.resolvedKey.every((segment, index) => segment === keys[index]),
   );
   const newline = raw.includes("\r\n") ? "\r\n" : "\n";
   const header = keys

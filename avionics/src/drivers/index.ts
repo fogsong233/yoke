@@ -117,7 +117,9 @@ function driver(
 export function createClaudeDriver(): Driver {
   return driver("claude", () => {
     require.resolve("@anthropic-ai/claude-agent-sdk");
-    const executable = process.env.AGENT_TEAM_CLAUDE_EXECUTABLE?.trim();
+    const executable = (
+      process.env.YOKE_CLAUDE_EXECUTABLE ?? process.env.AGENT_TEAM_CLAUDE_EXECUTABLE
+    )?.trim();
     if (executable) accessSync(executable);
   });
 }

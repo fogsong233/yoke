@@ -1,3 +1,4 @@
+import { t as uiText, useLocale } from "../i18n";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef } from "react";
 import { subscribeColorMode } from "../ui/colorMode";
 import type { StudioProps } from "../studio/types";
@@ -14,6 +15,7 @@ function sizeInput(input: HTMLTextAreaElement) {
 }
 
 export function Composer({ controllers, nav }: StudioProps) {
+  useLocale();
   const { composer, session } = controllers;
   const { attachTextarea, textareaRef, text, targetAgent, pendingImages, quotedMsg } = composer;
   const ws = session.activeWs;
@@ -74,7 +76,7 @@ export function Composer({ controllers, nav }: StudioProps) {
       ? Math.min(100, Math.round((context.tokens / context.window) * 100))
       : null;
   const submit = () => void composer.send();
-  const sendLabel = composer.targetBusy ? "Steer" : "Send";
+  const sendLabel = composer.targetBusy ? uiText("steer") : uiText("send");
 
   return (
     <div className="yoke-composer-dock" hidden={session.showingSent}>
@@ -99,7 +101,7 @@ export function Composer({ controllers, nav }: StudioProps) {
             id={listId}
             ref={popup}
             role="listbox"
-            aria-label={showCommands ? "Commands" : "Agents"}
+            aria-label={showCommands ? uiText("commands") : uiText("agents")}
           >
             {showCommands
               ? commands.map((cmd, i) => (
@@ -140,16 +142,17 @@ export function Composer({ controllers, nav }: StudioProps) {
           <div className="yoke-composer-quote">
             {quoteAgent && <AgentGlyph agent={quoteAgent} size={14} />}
             <span className="yoke-stream-clip">
-              Replying to{" "}
+              {uiText("replyingTo")}{" "}
               <strong>
-                {quoteAgent?.name ?? (quotedMsg.from ? originLabel(quotedMsg.from) : "User")}
+                {quoteAgent?.name ??
+                  (quotedMsg.from ? originLabel(quotedMsg.from) : uiText("user"))}
               </strong>{" "}
               · {quotedMsg.content}
             </span>
             <button
               type="button"
               className="yoke-mini-action"
-              aria-label="Remove quote"
+              aria-label={uiText("removeQuote")}
               onClick={composer.removeQuote}
             >
               <Icon name="close" size={14} />
@@ -164,7 +167,7 @@ export function Composer({ controllers, nav }: StudioProps) {
                 <button
                   type="button"
                   className="yoke-mini-action"
-                  aria-label={`Remove ${file.name}`}
+                  aria-label={uiText("removeParameter", { arg1: file.name })}
                   onClick={() => composer.removePendingImage(i)}
                 >
                   <Icon name="close" size={12} />
@@ -177,11 +180,13 @@ export function Composer({ controllers, nav }: StudioProps) {
           <button
             type="button"
             className="yoke-recipient"
-            aria-label={`Remove recipient ${composer.recipient?.name ?? composer.recipientId}`}
+            aria-label={uiText("removeRecipientParameter", {
+              arg1: composer.recipient?.name ?? composer.recipientId,
+            })}
             onClick={composer.removeRecipient}
           >
             {composer.recipient && <AgentGlyph agent={composer.recipient} size={15} />}
-            <span>@{composer.recipient?.name ?? "Unavailable agent"}</span>
+            <span>@{composer.recipient?.name ?? uiText("unavailableAgent")}</span>
             <Icon name="close" size={13} />
           </button>
         )}
@@ -189,7 +194,7 @@ export function Composer({ controllers, nav }: StudioProps) {
           ref={attach}
           rows={1}
           name="chat-message"
-          aria-label="Message"
+          aria-label={uiText("message")}
           aria-autocomplete="list"
           aria-controls={showList ? listId : undefined}
           aria-activedescendant={showList ? `${listId}-${activeOption}` : undefined}
@@ -200,8 +205,8 @@ export function Composer({ controllers, nav }: StudioProps) {
           spellCheck={false}
           placeholder={
             targetAgent
-              ? `Ask ${targetAgent.name}…  (/ commands, @ mention)`
-              : "Add an agent to start writing"
+              ? uiText("askParameterCommandsMention", { arg1: targetAgent.name })
+              : uiText("addAnAgentToStartWriting")
           }
           onChange={(event) =>
             composer.changeText(event.currentTarget.value, event.currentTarget.selectionStart)
@@ -235,8 +240,8 @@ export function Composer({ controllers, nav }: StudioProps) {
             <button
               type="button"
               className="yoke-mini-action"
-              aria-label="Attach image"
-              title="Attach image"
+              aria-label={uiText("attachImage")}
+              title={uiText("attachImage")}
               disabled={!composer.canAttach}
               onClick={() => fileInput.current?.click()}
             >
@@ -247,17 +252,17 @@ export function Composer({ controllers, nav }: StudioProps) {
                 type="button"
                 className="yoke-composer-target"
                 data-yoke-agents-trigger=""
-                aria-label="Switch agent, model or reasoning effort"
+                aria-label={uiText("switchAgentModelOrReasoningEffort")}
                 aria-haspopup="dialog"
                 aria-expanded={session.agentsOpen && session.selectedAgentId === targetAgent.id}
-                title="Switch agent, model or reasoning effort"
+                title={uiText("switchAgentModelOrReasoningEffort")}
                 onClick={() => toggleAgentPopover(nav, targetAgent.id)}
               >
                 <AgentGlyph agent={targetAgent} size={14} />
                 <span className="yoke-stream-clip">{targetAgent.name}</span>
                 <span className="yoke-composer-model yoke-stream-clip">
                   {modelLabel(targetAgent.model)}
-                  {targetAgent.effort && ` · ${targetAgent.effort}`}
+                  {targetAgent.effort && uiText("parameter", { arg1: targetAgent.effort })}
                 </span>
                 <Icon name="chevronDown" size={13} />
               </button>
@@ -277,15 +282,18 @@ export function Composer({ controllers, nav }: StudioProps) {
               <span
                 className="yoke-send-status yoke-stream-clip"
                 role="status"
-                title="Restoring attachments…"
+                title={uiText("restoringAttachments")}
               >
-                Restoring attachments…
+                {uiText("restoringAttachments")}
               </span>
             )}
             {context && contextPct != null && (
               <span
                 className="yoke-composer-context"
-                title={`Context: ${context.tokens.toLocaleString()} / ${context.window.toLocaleString()} tokens`}
+                title={uiText("contextParameterParameterTokens", {
+                  arg1: context.tokens.toLocaleString(),
+                  arg2: context.window.toLocaleString(),
+                })}
               >
                 {contextPct}%
               </span>
@@ -295,13 +303,15 @@ export function Composer({ controllers, nav }: StudioProps) {
               <button
                 type="button"
                 className="yoke-head-action yoke-queue-action"
-                aria-label="Queue"
-                title={`Queue for ${targetAgent?.name ?? "agent"} after current turn`}
+                aria-label={uiText("queue")}
+                title={uiText("queueForParameterAfterCurrentTurn", {
+                  arg1: targetAgent?.name ?? "agent",
+                })}
                 disabled={!composer.canSend}
                 onClick={() => void composer.send("queue")}
               >
                 <Icon name="tasks" size={13} />
-                <span>Queue</span>
+                <span>{uiText("queue")}</span>
               </button>
             )}
             {(!composer.targetBusy || composer.canSend || composer.sendingLabel) && (
@@ -312,8 +322,8 @@ export function Composer({ controllers, nav }: StudioProps) {
                 aria-busy={!!composer.sendingLabel}
                 title={
                   composer.targetBusy
-                    ? `Steer ${targetAgent?.name ?? "agent"} now (Enter)`
-                    : "Send (Enter)"
+                    ? uiText("steerParameterNowEnter", { arg1: targetAgent?.name ?? "agent" })
+                    : uiText("sendEnter")
                 }
                 disabled={!composer.canSend}
               >
@@ -328,25 +338,26 @@ export function Composer({ controllers, nav }: StudioProps) {
 }
 
 export function ComposerStops({ composer }: { composer: ComposerController }) {
+  useLocale();
   return (
     <>
       {composer.othersRunning && (
         <button
           type="button"
           className="yoke-head-action"
-          aria-label="Stop all"
-          title="Interrupt all running turns"
+          aria-label={uiText("stopAll")}
+          title={uiText("interruptAllRunningTurns")}
           onClick={composer.stopAll}
         >
-          Stop all
+          {uiText("stopAll")}
         </button>
       )}
       {composer.targetBusy && composer.targetAgent && (
         <button
           type="button"
           className="yoke-send-circle yoke-stop-circle"
-          aria-label={`Stop ${composer.targetAgent.name}`}
-          title={`Interrupt ${composer.targetAgent.name}'s turn`}
+          aria-label={uiText("stopParameter", { arg1: composer.targetAgent.name })}
+          title={uiText("interruptParameterSTurn", { arg1: composer.targetAgent.name })}
           onClick={composer.stopTarget}
         >
           <Icon name="stop" size={15} />

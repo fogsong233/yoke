@@ -1,3 +1,4 @@
+import { t as uiText, useLocale } from "../i18n";
 import {
   useImperativeHandle,
   useMemo,
@@ -61,6 +62,7 @@ export function ChangesPanel({
   online: boolean;
   onOpen: (changes: Changes, file: ChangedFile) => void;
 }) {
+  useLocale();
   const tree = useTreeState(query, dir);
   const result = useResource<Changes>(gitUrl(query, dir), revision, {
     online,
@@ -70,7 +72,7 @@ export function ChangesPanel({
   if (!result || "error" in result)
     return (
       <p className="tree-note" role="status">
-        {result?.error ?? (online ? "Loading changes…" : "Device offline")}
+        {result?.error ?? (online ? uiText("loadingChanges") : uiText("deviceOffline"))}
       </p>
     );
   return (
@@ -96,6 +98,7 @@ export function ChangesTree({
   onOpen: (file: ChangedFile) => void;
   state: ReturnType<typeof useTreeState>;
 }) {
+  useLocale();
   const { tree: branch, visible } = useChangeTree(changes.files, tree.folded);
   const totals = useMemo(() => changeTotals(changes.files), [changes.files]);
   const search = filter?.trim().toLowerCase();
@@ -181,18 +184,23 @@ export function ChangesTree({
     <div
       className="resource-tree"
       role="group"
-      aria-label={mode === "tree" ? "Changes tree" : "Changes list"}
+      aria-label={mode === "tree" ? uiText("changesTree") : uiText("changesList")}
     >
       <div className="tree-summary">
         <Icon name="branch" size={14} />
-        <span className="tree-label" title={changes.base ? `Against ${changes.base}` : undefined}>
-          {changes.branch ?? "Detached HEAD"}
+        <span
+          className="tree-label"
+          title={changes.base ? uiText("againstParameter", { arg1: changes.base }) : undefined}
+        >
+          {changes.branch ?? uiText("detachedHead")}
         </span>
         <ChangeCount {...totals} />
       </div>
       {rows}
-      {!rows.length && <p className="tree-note">{search ? "No matching files" : "No changes"}</p>}
-      {changes.truncated && <p className="tree-note">Only the first files are listed.</p>}
+      {!rows.length && (
+        <p className="tree-note">{search ? uiText("noMatchingFiles") : uiText("noChanges")}</p>
+      )}
+      {changes.truncated && <p className="tree-note">{uiText("onlyTheFirstFilesAreListed")}</p>}
     </div>
   );
 }

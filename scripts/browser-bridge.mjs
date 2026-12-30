@@ -1,11 +1,11 @@
 #!/usr/bin/env node
 // Standalone zero-dependency CDP bridge for forwarding a local Chrome instance
 // (Chrome 144+ chrome://inspect/#remote-debugging) over SSH reverse forwarding
-// to a remote Linux machine running agent-team.
+// to a remote Linux machine running yoke.
 //
 // Copy this single file to macOS (requires Node.js >= 18, no npm install):
 //   Unix socket (recommended on multi-user Linux):
-//     node browser-bridge.mjs --ssh <linux-host> --remote-socket ~/.cache/agent-team/cdp.sock
+//     node browser-bridge.mjs --ssh <linux-host> --remote-socket ~/.cache/yoke/cdp.sock
 //   Loopback TCP + Bearer token (fallback when sshd disables streamlocal forwarding):
 //     node browser-bridge.mjs --ssh <linux-host> --remote-port 19222 --token "<secret>"
 //   Bridge only (bring your own ssh -R / autossh):
@@ -136,7 +136,7 @@ export function createBridgeServer(options = {}) {
       }
       const host = safeHost(req.headers.host, boundPort);
       const body = JSON.stringify({
-        Browser: "Chrome (agent-team bridge)",
+        Browser: "Chrome (yoke bridge)",
         "Protocol-Version": "1.3",
         webSocketDebuggerUrl: `ws://${host}/cdp`,
       });
@@ -274,7 +274,7 @@ export function parseArgs(argv) {
     port: undefined,
     channel: "stable",
     userDataDir: undefined,
-    token: process.env.AGENT_TEAM_BROWSER_TOKEN || "",
+    token: process.env.YOKE_BROWSER_TOKEN ?? process.env.AGENT_TEAM_BROWSER_TOKEN ?? "",
     explicitToken: false,
     sshHost: undefined,
     remoteSocket: undefined,
@@ -328,23 +328,23 @@ export function parseArgs(argv) {
 function printHelp() {
   console.log(`Usage: node browser-bridge.mjs [options]
 
-Expose local Chrome (chrome://inspect/#remote-debugging) to a remote agent-team host.
+Expose local Chrome (chrome://inspect/#remote-debugging) to a remote yoke host.
 
 Options:
   --ssh <host>             Maintain an auto-reconnecting ssh -R tunnel to <host>
   --remote-socket <path>   Remote Unix socket path for ssh -R (recommended on multi-user Linux)
   --remote-port <port>     Remote loopback TCP port for ssh -R (requires/generates Bearer token)
   --port <port>            Local bridge port on 127.0.0.1 (default: 0 with --ssh, 19222 standalone)
-  --token <secret>         Bearer token (or set AGENT_TEAM_BROWSER_TOKEN)
+  --token <secret>         Bearer token (or set YOKE_BROWSER_TOKEN)
   --channel <name>         Chrome channel: stable | beta | dev | canary (default: stable)
   --user-data-dir <dir>    Override Chrome User Data directory
   --ssh-arg <arg>          Extra argument passed to ssh (repeatable, e.g. --ssh-arg -p --ssh-arg 2222)
   -h, --help               Show this help
 
 Examples:
-  node browser-bridge.mjs --ssh devbox --remote-socket ~/.cache/agent-team/cdp.sock
-  node browser-bridge.mjs --ssh devbox --remote-port 19222 --token "$AGENT_TEAM_BROWSER_TOKEN"
-  node browser-bridge.mjs --port 19222 --token "$AGENT_TEAM_BROWSER_TOKEN"
+  node browser-bridge.mjs --ssh devbox --remote-socket ~/.cache/yoke/cdp.sock
+  node browser-bridge.mjs --ssh devbox --remote-port 19222 --token "$YOKE_BROWSER_TOKEN"
+  node browser-bridge.mjs --port 19222 --token "$YOKE_BROWSER_TOKEN"
 `);
 }
 
@@ -365,7 +365,7 @@ async function runCli() {
   }
   if (opts.remoteSocket && opts.explicitToken) {
     throw new Error(
-      "--token cannot be combined with --remote-socket (Unix socket mode uses the 0600 socket and agent-team's per-boot loopback proxy token)",
+      "--token cannot be combined with --remote-socket (Unix socket mode uses the 0600 socket and yoke's per-boot loopback proxy token)",
     );
   }
 
@@ -373,7 +373,7 @@ async function runCli() {
   if (!token && !opts.remoteSocket) {
     token = randomBytes(24).toString("hex");
     console.log(
-      `[browser-bridge] Generated one-time Bearer token (set --token or AGENT_TEAM_BROWSER_TOKEN to reuse).`,
+      `[browser-bridge] Generated one-time Bearer token (set --token or YOKE_BROWSER_TOKEN to reuse).`,
     );
   }
 

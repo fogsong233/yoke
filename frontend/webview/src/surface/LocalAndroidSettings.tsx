@@ -1,8 +1,10 @@
+import { t as uiText, useLocale } from "../i18n";
 import { useRef, useState } from "react";
 import { Surface } from "../ui/Surface";
 import { detectLocalNode } from "./local-node";
 
 export function LocalAndroidSettings() {
+  useLocale();
   const node = detectLocalNode();
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
@@ -16,7 +18,7 @@ export function LocalAndroidSettings() {
     try {
       if ((await node?.openSettings?.()) === false) throw Error();
     } catch {
-      if (request.current === id) setError("Could not open local settings.");
+      if (request.current === id) setError(uiText("couldNotOpenLocalSettings"));
     }
   }
 
@@ -44,15 +46,15 @@ export function LocalAndroidSettings() {
         "projection" in permissions &&
         typeof permissions.projection === "boolean"
           ? permissions.projection
-            ? "Sharing"
-            : "On-demand sharing"
+            ? uiText("sharing")
+            : uiText("onDemandSharing")
           : "";
       setStatus(
-        [label, projection, busy && "Task running"].filter(Boolean).join(" · ") ||
-          "Local node available",
+        [label, projection, busy && uiText("taskRunning")].filter(Boolean).join(" · ") ||
+          uiText("localNodeAvailable"),
       );
     } catch {
-      if (request.current === id) setError("Could not read local status.");
+      if (request.current === id) setError(uiText("couldNotReadLocalStatus"));
     }
   }
 
@@ -63,13 +65,15 @@ export function LocalAndroidSettings() {
     try {
       if ((await node?.startLogin?.(mode)) === false) throw Error();
       if (request.current !== id) return;
-      setStatus(mode === "chatgpt" ? "Opened ChatGPT sign-in." : "Started device code sign-in.");
+      setStatus(
+        mode === "chatgpt" ? uiText("openedChatgptSignIn") : uiText("startedDeviceCodeSignIn"),
+      );
     } catch {
       if (request.current === id)
         setError(
           mode === "chatgpt"
-            ? "Could not start ChatGPT sign-in."
-            : "Could not start device code sign-in.",
+            ? uiText("couldNotStartChatgptSignIn")
+            : uiText("couldNotStartDeviceCodeSignIn"),
         );
     }
   }
@@ -78,31 +82,31 @@ export function LocalAndroidSettings() {
     <Surface
       className="settings-group settings-local-node"
       role="region"
-      aria-label="Local Android node"
+      aria-label={uiText("localAndroidNode")}
     >
       <div className="settings-local-node-header">
         <div>
-          <strong>Local Android node</strong>
+          <strong>{uiText("localAndroidNode")}</strong>
           <bdi title={node.hostId}>{node.hostId}</bdi>
         </div>
         {node.openSettings && (
           <button type="button" className="btn-secondary" onClick={() => void open()}>
-            Open native settings
+            {uiText("openNativeSettings")}
           </button>
         )}
       </div>
       {node.getStatus && (
         <button type="button" onClick={() => void refresh()}>
-          Check status
+          {uiText("checkStatus")}
         </button>
       )}
       {node.startLogin && (
         <>
           <button type="button" onClick={() => void login("chatgpt")}>
-            Sign in with ChatGPT
+            {uiText("signInWithChatgpt")}
           </button>
           <button type="button" onClick={() => void login("device")}>
-            Sign in with a device code
+            {uiText("signInWithADeviceCode")}
           </button>
         </>
       )}

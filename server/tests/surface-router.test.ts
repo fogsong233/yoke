@@ -8,7 +8,7 @@ import {
   type SurfaceNodeNotification,
   type SurfaceRegistration,
   type SurfaceSnapshotReply,
-} from "agent-team-wire/protocol/surface";
+} from "yoke-wire/protocol/surface";
 import {
   SurfaceRouter,
   type SurfaceClientAccess,
@@ -640,7 +640,7 @@ it("bundles the center Surface router for a Worker with no Node or native import
   const { metafile } = buildSync({
     absWorkingDir: path.resolve(__dirname, "../.."),
     entryPoints: ["server/core/surface/router.ts"],
-    alias: { "agent-team-wire": "./wire/src" },
+    alias: { "yoke-wire": "./wire/src" },
     platform: "browser",
     bundle: true,
     write: false,

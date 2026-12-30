@@ -5,15 +5,11 @@ import {
   selectedPdf,
   type PdfResult,
   type SearchReceipt,
-} from "agent-team-wire/protocol/task-pdf";
-import {
-  rtcResponse,
-  transferReply,
-  type TransferEndpoint,
-} from "agent-team-wire/protocol/transfer";
+} from "yoke-wire/protocol/task-pdf";
+import { rtcResponse, transferReply, type TransferEndpoint } from "yoke-wire/protocol/transfer";
 import { copyFile } from "../transfer/copy";
 import type { RemoteHost } from "../remote";
-import { iceProvider } from "agent-team-wire/transport/ice";
+import { iceProvider } from "yoke-wire/transport/ice";
 
 function endpoint(host: RemoteHost, id: string): TransferEndpoint {
   const call: TransferEndpoint = async (request) =>

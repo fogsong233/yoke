@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { RAW_LIMIT } from "agent-team-wire/protocol/files";
+import { RAW_LIMIT } from "yoke-wire/protocol/files";
 import {
   HTML_PREVIEW_CSP,
   HtmlPreview,

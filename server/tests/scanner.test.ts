@@ -1,7 +1,7 @@
 // GitScanner with git/gh stubbed: when the PR lookup (a network call) runs,
 // what survives a failed lookup, and which targets are told about changes.
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import type { GitInfo, PrInfo } from "agent-team-wire/protocol/git";
+import type { GitInfo, PrInfo } from "yoke-wire/protocol/git";
 
 const git = vi.hoisted(() => ({
   status: new Map<string, GitInfo | null>(),

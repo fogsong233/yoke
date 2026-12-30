@@ -1,4 +1,4 @@
-import type { IceOptions } from "agent-team-wire/transport/ice";
+import type { IceOptions } from "yoke-wire/transport/ice";
 import { localEndpoint, nativeFiles } from "./device-runtime";
 import { DeviceShares } from "../node/src/shares";
 import { LocalHost } from "../node/src/session/host";

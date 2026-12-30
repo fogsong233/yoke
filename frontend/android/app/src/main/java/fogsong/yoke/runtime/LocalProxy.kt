@@ -62,7 +62,7 @@ internal class LocalProxy(
         }
         if (!matchesSecret(request.headers["proxy-authorization"], credentials)) {
             audit("proxy ${request.method} unauthenticated")
-            output.http("407 Proxy Authentication Required", headers = "Proxy-Authenticate: Basic realm=\"Arteam\"\r\n")
+            output.http("407 Proxy Authentication Required", headers = "Proxy-Authenticate: Basic realm=\"Yoke\"\r\n")
             return
         }
         val target = try {

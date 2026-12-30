@@ -1,7 +1,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { Worker } from "node:worker_threads";
-import { workerResult, type ReadonlyProgram } from "agent-team-wire/protocol/plugin";
+import { workerResult, type ReadonlyProgram } from "yoke-wire/protocol/plugin";
 import { containsSecrets, readApprovedScript, type Package } from "./snapshot";
 
 export function runReadonly(

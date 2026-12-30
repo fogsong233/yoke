@@ -13,7 +13,7 @@ import { Workspace } from "../core/workspace/workspace";
 import { historyOf, saveIndex, saveWorkspace, loadAll } from "../local/workspace/state";
 import { summarizeMessages } from "../core/workspace/summary";
 import { FakeHost, FakeSession } from "./fakes";
-import { HostRegistry } from "agent-team-wire/protocol/host";
+import { HostRegistry } from "yoke-wire/protocol/host";
 import { setupProjects as setup, tick, tmpDir as tmp, withTask } from "./projectHarness";
 
 describe("ProjectStore", () => {
@@ -733,7 +733,7 @@ describe("ProjectManager", () => {
     const long = "x".repeat(1500);
     const file = path.join(
       base,
-      ".agent-team",
+      ".yoke",
       "projects",
       project.id,
       "objectives",
@@ -1308,7 +1308,7 @@ describe("project edge cases", () => {
         .find((t) => t.name === "write_objective")!
         .handler({ id: "core/late", title: "late", goal: "g" }),
     ).rejects.toThrow(`No project ${project.id}`);
-    expect(fs.existsSync(path.join(base, ".agent-team", "projects", project.id))).toBe(false);
+    expect(fs.existsSync(path.join(base, ".yoke", "projects", project.id))).toBe(false);
   });
 
   it("save renamed and unlinked workspaces right away", async () => {

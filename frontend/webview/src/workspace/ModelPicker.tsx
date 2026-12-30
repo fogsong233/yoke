@@ -1,3 +1,4 @@
+import { t as uiText, useLocale } from "../i18n";
 import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties } from "react";
 import type { ModelOption } from "../state/useServer";
 
@@ -113,6 +114,7 @@ export function ModelPicker({
   onRefresh?: () => void;
   refreshing?: boolean;
 }) {
+  useLocale();
   const [folded, setFolded] = useState<Record<ModelOption["backend"], boolean>>(initialFolded);
   const [menuStyle, setMenuStyle] = useState<CSSProperties | undefined>(undefined);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -220,7 +222,7 @@ export function ModelPicker({
           ref={triggerRef}
           type="button"
           className={`model-picker-trigger${open ? " open" : ""}`}
-          aria-label="Model"
+          aria-label={uiText("model")}
           aria-haspopup="listbox"
           aria-expanded={open}
           onClick={() => onOpenChange(!open)}
@@ -250,8 +252,8 @@ export function ModelPicker({
           <button
             type="button"
             className="model-picker-refresh"
-            aria-label="Refresh models"
-            title={refreshing ? "Refreshing models…" : "Refresh models"}
+            aria-label={uiText("refreshModels")}
+            title={refreshing ? uiText("refreshingModels") : uiText("refreshModels")}
             disabled={refreshing}
             onClick={onRefresh}
           >
@@ -264,7 +266,7 @@ export function ModelPicker({
           ref={menuRef}
           className="model-picker-menu"
           role="listbox"
-          aria-label="Models"
+          aria-label={uiText("models")}
           style={menuStyle}
           onFocus={() => {
             menuFocusedRef.current = true;

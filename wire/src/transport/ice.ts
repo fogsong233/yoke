@@ -3,6 +3,7 @@ import { z } from "zod";
 import type { IceProvider } from "./signal";
 
 export interface IceOptions {
+  YOKE_STUN?: string;
   AGENT_TEAM_STUN?: string;
   TURN_KEY_ID?: string;
   TURN_KEY_API_TOKEN?: string;
@@ -18,6 +19,7 @@ const list = (raw: string) =>
     .filter(Boolean);
 
 export function iceProvider({
+  YOKE_STUN,
   AGENT_TEAM_STUN,
   TURN_KEY_ID,
   TURN_KEY_API_TOKEN,
@@ -26,7 +28,7 @@ export function iceProvider({
 }: IceOptions): IceProvider {
   return async (route) => {
     if (route === "direct") {
-      const urls = list(AGENT_TEAM_STUN ?? "stun:stun.cloudflare.com:3478");
+      const urls = list(YOKE_STUN ?? AGENT_TEAM_STUN ?? "stun:stun.cloudflare.com:3478");
       if (!urls.every((u) => u.startsWith("stun:"))) throw Error("Invalid STUN configuration");
       return urls.length ? [{ urls }] : [];
     }

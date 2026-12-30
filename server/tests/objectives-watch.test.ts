@@ -16,7 +16,7 @@ it("an editor lock file appearing does not throw from the watcher", async () => 
   process.removeAllListeners("uncaughtException");
   process.on("uncaughtException", (e) => errors.push(e));
   try {
-    const dir = path.join(base, ".agent-team", "projects", project.id, "objectives", "a");
+    const dir = path.join(base, ".yoke", "projects", project.id, "objectives", "a");
     fs.symlinkSync("ykiko@host.123:456", path.join(dir, ".#x.toml"));
     for (let i = 0; i < 100 && errors.length === 0; i++) await tick();
   } finally {

@@ -1,15 +1,16 @@
-import { TransferFailure } from "agent-team-wire/protocol/failure";
+import { statePath } from "./config/storage";
+import { TransferFailure } from "yoke-wire/protocol/failure";
 import { projectNote } from "./project/local-files";
 import { handleTransfer, transferBodyLimit, shareRequest } from "../core/transfer/http";
 import type { BrowserPeers } from "../core/transport/browser-peers";
 import { browserAccess } from "../core/transport/browser-access";
-import { peerClientHeader } from "agent-team-wire/transport/pool-signal";
-import { DeviceUnavailable } from "agent-team-wire/protocol/channel";
-import { webAppFrameHeaders, webAppFramePath } from "agent-team-wire/protocol/web-app-frame";
+import { peerClientHeader } from "yoke-wire/transport/pool-signal";
+import { DeviceUnavailable } from "yoke-wire/protocol/channel";
+import { webAppFrameHeaders, webAppFramePath } from "yoke-wire/protocol/web-app-frame";
 import type { Libraries } from "../core/libraries";
 import { requestFile } from "../core/transfer/files";
 import { installFiles } from "../core/login-brand";
-import { RAW_LIMIT, RAW_TOO_LARGE, type FileQuery } from "agent-team-wire/protocol/files";
+import { RAW_LIMIT, RAW_TOO_LARGE, type FileQuery } from "yoke-wire/protocol/files";
 import type { RemoteHost } from "../core/remote";
 import * as crypto from "crypto";
 import * as fs from "fs";
@@ -745,9 +746,9 @@ export class HttpHandler {
   }
 
   // Layout debug snapshots from the webview (see debugSnapshot.ts) land in
-  // .agent-team/debug/ so they can be inspected with the repo tools.
+  // .yoke/debug/ so they can be inspected with the repo tools.
   private async handleSnapshot(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
-    const dir = path.join(this.baseDir, ".agent-team", "debug");
+    const dir = statePath(this.baseDir, "debug");
     await fs.promises.mkdir(dir, { recursive: true });
     const stamp = new Date().toISOString().replace(/[:.]/g, "-");
     const file = path.join(dir, `snapshot-${stamp}-${crypto.randomUUID()}.json`);

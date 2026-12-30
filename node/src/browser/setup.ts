@@ -7,7 +7,7 @@ import * as http from "http";
 import * as net from "net";
 import * as os from "os";
 import * as path from "path";
-import type { BrowserConfig } from "agent-team-wire/config";
+import type { BrowserConfig } from "yoke-wire/config";
 
 function expandHome(p: string, homeDir: string): string {
   if (p === "~") return homeDir;

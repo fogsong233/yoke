@@ -1,3 +1,4 @@
+import { t as uiText, useLocale, type MessageKey } from "../i18n";
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { FileIcon } from "../panels/Icon";
@@ -30,13 +31,13 @@ const symbols = {
   devices: "hosts",
   search: "search",
 };
-const closeActions: [CloseAction, string][] = [
-  ["tab", "Close"],
-  ["others", "Close Others"],
-  ["left", "Close to the Left"],
-  ["right", "Close to the Right"],
-  ["all", "Close All"],
-];
+const closeActions = [
+  ["tab", "close"],
+  ["others", "closeOthers"],
+  ["left", "closeToTheLeft"],
+  ["right", "closeToTheRight"],
+  ["all", "closeAll"],
+] as const satisfies readonly [CloseAction, MessageKey][];
 type Props = CanvasProps & {
   pane: Group;
   compact: boolean;
@@ -96,6 +97,7 @@ export function TabBar({
   keyboardFocus,
   panelId,
 }: Props) {
+  useLocale();
   const bar = useRef<HTMLDivElement>(null);
   const { strip, buttons } = useTabStrip(
     pane.active,
@@ -134,29 +136,39 @@ export function TabBar({
   }
 
   const items = () => [
-    ...(onOpen && !menu?.tab ? [{ label: "Open resource", run: onOpen }] : []),
-    ...(right ? [{ label: "Split right", run: () => commit(right) }] : []),
-    ...(bottom ? [{ label: "Split down", run: () => commit(bottom) }] : []),
+    ...(onOpen && !menu?.tab ? [{ label: uiText("openResource"), run: onOpen }] : []),
+    ...(right ? [{ label: uiText("splitRight"), run: () => commit(right) }] : []),
+    ...(bottom ? [{ label: uiText("splitDown"), run: () => commit(bottom) }] : []),
     ...(layout.root.kind === "split"
       ? [
           ...(!compact
-            ? [{ label: layout.maximized ? "Restore groups" : "Maximize group", run: toggle }]
+            ? [
+                {
+                  label: layout.maximized ? uiText("restoreGroups") : uiText("maximizeGroup"),
+                  run: toggle,
+                },
+              ]
             : []),
-          { label: "Merge with adjacent group", run: () => commit(merge(layout, activePane)) },
+          { label: uiText("mergeWithAdjacentGroup"), run: () => commit(merge(layout, activePane)) },
           ...(canvas.panes.length > 2
-            ? [{ label: "Merge all groups", run: () => commit(merge(layout, activePane, true)) }]
+            ? [
+                {
+                  label: uiText("mergeAllGroups"),
+                  run: () => commit(merge(layout, activePane, true)),
+                },
+              ]
             : []),
         ]
       : []),
     ...(target
       ? [
           {
-            label: target.pinned ? "Unpin" : "Pin",
+            label: target.pinned ? uiText("unpin") : uiText("pin"),
             separator: true,
             run: () => canvas.pin(target.id),
           },
           ...closeActions.map(([action, title]) => ({
-            label: title,
+            label: uiText(title),
             run: () => dismiss(target, action),
             disabled: !close(layout, action, target.id).removed.length,
           })),
@@ -186,7 +198,7 @@ export function TabBar({
       }}
     >
       <div className="canvas-strip">
-        <div className="canvas-tabs" role="tablist" aria-label="Group tabs" ref={strip}>
+        <div className="canvas-tabs" role="tablist" aria-label={uiText("groupTabs")} ref={strip}>
           {tabs.map((tab, index) => {
             const active = tab.id === pane.active;
             const title = label(tab);
@@ -261,8 +273,12 @@ export function TabBar({
                 <button
                   type="button"
                   className="canvas-tool"
-                  aria-label={tab.pinned ? `Unpin ${title}` : `Close tab ${title}`}
-                  title={tab.pinned ? "Unpin" : "Close tab"}
+                  aria-label={
+                    tab.pinned
+                      ? uiText("unpinParameter", { arg1: title })
+                      : uiText("closeTabParameter", { arg1: title })
+                  }
+                  title={tab.pinned ? uiText("unpin") : uiText("closeTab")}
                   tabIndex={active ? 0 : -1}
                   data-pinned={tab.pinned}
                   onClick={() => (tab.pinned ? canvas.pin(tab.id) : dismiss(tab))}
@@ -279,8 +295,8 @@ export function TabBar({
         <button
           type="button"
           className="canvas-tool"
-          title="Restore groups"
-          aria-label="Restore groups"
+          title={uiText("restoreGroups")}
+          aria-label={uiText("restoreGroups")}
           onClick={toggle}
         >
           <Icon name="restore" size={15} />
@@ -290,8 +306,8 @@ export function TabBar({
         <button
           type="button"
           className="canvas-tool"
-          title="Split right"
-          aria-label="Split right"
+          title={uiText("splitRight")}
+          aria-label={uiText("splitRight")}
           onClick={() => commit(right)}
         >
           <Icon name="split" />
@@ -301,8 +317,8 @@ export function TabBar({
         <button
           type="button"
           className="canvas-tool"
-          title="Group actions"
-          aria-label="Group actions"
+          title={uiText("groupActions")}
+          aria-label={uiText("groupActions")}
           aria-haspopup="menu"
           aria-expanded={!!menu}
           onClick={(e) => setMenu(menu ? undefined : { anchor: e.currentTarget })}
@@ -316,7 +332,7 @@ export function TabBar({
           <ContextMenu
             anchor={menu.anchor}
             below={bar.current}
-            label="Group actions"
+            label={uiText("groupActions")}
             items={items()}
             onClose={() => setMenu(undefined)}
           />,

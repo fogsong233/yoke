@@ -44,7 +44,7 @@ import org.robolectric.util.ReflectionHelpers
 @Config(sdk = [34], manifest = Config.NONE)
 class AndroidCenterProbeTest {
     @Test fun centerRunsProjectsAndTemporaryConversations() {
-        val root = System.getenv("ARTEAM_ANDROID_CENTER_PROBE")
+        val root = System.getenv("YOKE_ANDROID_CENTER_PROBE")
         assumeNotNull(root)
         val process = ProcessBuilder("node", "--import", "tsx", "server/cloudflare/android-probe.ts")
             .directory(File(requireNotNull(root))).redirectError(ProcessBuilder.Redirect.INHERIT).start()
@@ -184,8 +184,8 @@ class AndroidCenterProbeTest {
                         chat.send()
                     }
                 }
-                val notice = manager.activeNotifications.firstOrNull { it.notification.channelId == "arteam-projection" }
-                val control = manager.activeNotifications.firstOrNull { it.notification.channelId == "arteam-control" }
+                val notice = manager.activeNotifications.firstOrNull { it.notification.channelId == "yoke-projection" }
+                val control = manager.activeNotifications.firstOrNull { it.notification.channelId == "yoke-control" }
                 if (!aiApproved && control != null) {
                     assertEquals(0, aiTools.get())
                     assertEquals("Find launchable apps on the phone", control.notification.extras.getCharSequence("android.text"))
@@ -217,7 +217,7 @@ class AndroidCenterProbeTest {
             assertEquals(1, aiTools.get())
             assertEquals(1, phoneMessages.get())
             assertEquals(1, shots)
-            assertFalse(manager.activeNotifications.any { it.notification.channelId == "arteam-projection" })
+            assertFalse(manager.activeNotifications.any { it.notification.channelId == "yoke-projection" })
         } finally {
             controller?.destroy()
             accessibility.destroy()

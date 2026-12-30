@@ -5,7 +5,7 @@ import { setHideAgentCommands } from "../src/ui/commandPreference";
 import type { HostInfo, Message, Project, Workspace } from "../src/state/useServer";
 import { FakeSocket } from "./fakeSocket";
 import { mockOutbox } from "./ack-store";
-import { permissionRequest, type PermissionsState } from "agent-team-wire/protocol/permissions";
+import { permissionRequest, type PermissionsState } from "yoke-wire/protocol/permissions";
 
 // Full-app journeys query accessibility across multiple mounted panes in jsdom.
 vi.setConfig({ testTimeout: 15_000 });

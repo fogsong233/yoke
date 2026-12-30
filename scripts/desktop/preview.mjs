@@ -8,21 +8,22 @@ import { headless } from "../../frontend/webview/tests/headless-drivers.mjs";
 
 const root = resolve(import.meta.dirname, "../..");
 const setup = join(root, "frontend/desktop/dist/setup");
-const screenshots = join(root, ".agent-team/desktop/screenshots");
+const screenshots = join(root, ".yoke/desktop/screenshots");
 
 test("desktop onboarding and status with a simulated local command bridge", async (t) => {
   const browser = await headless(process.env.YOKE_DESKTOP_BROWSER ?? "Edge", t);
   await mkdir(screenshots, { recursive: true });
   await browser.viewport(740, 690);
-  const fixture = join(root, ".agent-team/desktop/preview");
+  const fixture = join(root, ".yoke/desktop/preview");
   await mkdir(fixture, { recursive: true });
   for (const file of ["index.html", "setup.css", "yoke-icon.svg"])
     await copyFile(join(setup, file), join(fixture, file));
   const page = (fn) => browser.value(`(${fn})()`);
   function mock() {
+    localStorage.setItem("yoke.language", "zh-CN");
     const state = {
       phase: "setup",
-      version: "0.1.0 · 模拟数据",
+      version: "2.0.0 · 模拟数据",
       configured: false,
       bound: false,
       config_path: "Yoke Desktop / config.toml",
@@ -36,8 +37,7 @@ test("desktop onboarding and status with a simulated local command bridge", asyn
           if (command === "browse") return "D:\\Yoke Data";
           if (command === "bind") {
             window.binding = options;
-            if (options.existing)
-              return Promise.reject("该目录没有 config.toml，请选择已有配置文件或创建新目录。");
+            if (options.existing) return Promise.reject("missingConfig");
             Object.assign(state, { bound: true, folder: options.folder });
           }
           if (command === "start") {

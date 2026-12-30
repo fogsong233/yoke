@@ -872,7 +872,7 @@ export const pluginTools = {
   },
   plugin_stage_write: {
     description:
-      "Atomically stage text files under the project's .agent-team directory. Use null to delete.",
+      "Atomically stage text files under the project's .yoke directory. Use null to delete.",
     shape: { files: list(z.strictObject({ path: asset, content: text.nullable() })).min(1) },
   },
   plugin_validate: {

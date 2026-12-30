@@ -6,7 +6,7 @@ import {
   type SurfaceLease,
   type SurfaceRegistration,
   type SurfaceRouteTier,
-} from "agent-team-wire/protocol/surface";
+} from "yoke-wire/protocol/surface";
 import {
   SurfaceManager,
   type CapturedSurfaceFrame,

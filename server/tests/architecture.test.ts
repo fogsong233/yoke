@@ -9,7 +9,7 @@ function graph(entry: string, platform: "node" | "browser" = "node") {
   const { inputs } = buildSync({
     absWorkingDir: root,
     entryPoints: [entry],
-    alias: { "agent-team-wire": "./wire/src" },
+    alias: { "yoke-wire": "./wire/src" },
     bundle: true,
     platform,
     packages: "external",
@@ -50,8 +50,8 @@ it("enforces the module boundaries for value and type imports", () => {
         if (dir === "wire/src" && id === "#device-kernel") continue;
         const target = id.startsWith(".")
           ? path.relative(root, path.resolve(path.dirname(file), id)).replaceAll(path.sep, "/")
-          : id.startsWith("agent-team-wire/")
-            ? "wire/src/" + id.slice("agent-team-wire/".length)
+          : id.startsWith("yoke-wire/")
+            ? "wire/src/" + id.slice("yoke-wire/".length)
             : undefined;
         if (
           id === "avionics" ||
@@ -82,7 +82,10 @@ it("keeps search coordination out of device files and metadata lookup out of bro
   expect(coordinator.files.filter((f) => !f.startsWith("server/core/"))).toEqual([]);
   expect(coordinator.external).toEqual([]);
   const local = graph("node/src/metadata-search.ts");
-  expect(local.files.filter((f) => !f.startsWith("node/src/"))).toEqual([]);
+  expect(local.files.filter((f) => !f.startsWith("node/src/")).sort()).toEqual([
+    "wire/src/kernel/storage-names.ts",
+    "wire/src/state-names.ts",
+  ]);
   expect(local.files).not.toContain("node/src/shares.ts");
   expect(local.files.filter((f) => f.startsWith("node/src/transfer/"))).toEqual([]);
   expect(

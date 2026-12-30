@@ -1,3 +1,4 @@
+import { t as uiText, useLocale } from "../i18n";
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
@@ -129,6 +130,7 @@ function DiagramSvg({
   markerId: string;
   svgRef?: React.RefObject<SVGSVGElement | null>;
 }) {
+  useLocale();
   const arrowEndId = `${markerId}-end`;
   const arrowStartId = `${markerId}-start`;
   return (
@@ -139,7 +141,7 @@ function DiagramSvg({
       width={layout.width}
       height={layout.height}
       role="img"
-      aria-label={layout.kind === "state" ? "State diagram" : "Flowchart diagram"}
+      aria-label={layout.kind === "state" ? uiText("stateDiagram") : uiText("flowchartDiagram")}
     >
       <defs>
         <marker
@@ -266,6 +268,7 @@ export function MermaidDiagram({
   source: string;
   fallback: React.ReactNode;
 }) {
+  useLocale();
   const [view, setView] = useState<"diagram" | "source">("diagram");
   const [expanded, setExpanded] = useState(false);
   const [zoom, setZoom] = useState(1);
@@ -298,7 +301,10 @@ export function MermaidDiagram({
 
   if (!layout) return <>{fallback}</>;
 
-  const title = layout.kind === "state" ? "State Diagram" : `Flowchart · ${layout.direction}`;
+  const title =
+    layout.kind === "state"
+      ? uiText("stateDiagram2")
+      : uiText("flowchartDirection", { direction: layout.direction });
 
   const copySource = () => {
     void copyText(source).then((ok) => {
@@ -313,37 +319,37 @@ export function MermaidDiagram({
       <div className="code-block-head mmd-head">
         <span>{title}</span>
         <div className="mmd-head-actions">
-          <div className="mmd-seg" role="group" aria-label="Diagram view">
+          <div className="mmd-seg" role="group" aria-label={uiText("diagramView")}>
             <button
               type="button"
               aria-pressed={view === "diagram"}
               onClick={() => setView("diagram")}
             >
-              Diagram
+              {uiText("diagram")}
             </button>
             <button
               type="button"
               aria-pressed={view === "source"}
               onClick={() => setView("source")}
             >
-              Source
+              {uiText("source")}
             </button>
           </div>
           {view === "diagram" && (
             <button
               type="button"
-              aria-label="Expand diagram"
-              title="Expand diagram"
+              aria-label={uiText("expandDiagram")}
+              title={uiText("expandDiagram")}
               onClick={() => {
                 setZoom(1);
                 setExpanded(true);
               }}
             >
-              Expand
+              {uiText("expand")}
             </button>
           )}
           <button type="button" className="copy-btn" onClick={copySource}>
-            {copied ? "Copied" : "Copy"}
+            {copied ? uiText("copied") : uiText("copy")}
           </button>
         </div>
       </div>
@@ -385,14 +391,14 @@ export function MermaidDiagram({
                 <div className="mmd-lightbox-tools">
                   <button
                     type="button"
-                    aria-label="Zoom out"
+                    aria-label={uiText("zoomOut")}
                     onClick={() => setZoom((z) => Math.max(0.4, Number((z - 0.2).toFixed(2))))}
                   >
                     −
                   </button>
                   <button
                     type="button"
-                    aria-label="Reset zoom"
+                    aria-label={uiText("resetZoom")}
                     onClick={() => setZoom(1)}
                     className="mmd-zoom-readout"
                   >
@@ -400,20 +406,20 @@ export function MermaidDiagram({
                   </button>
                   <button
                     type="button"
-                    aria-label="Zoom in"
+                    aria-label={uiText("zoomIn")}
                     onClick={() => setZoom((z) => Math.min(3, Number((z + 0.2).toFixed(2))))}
                   >
                     +
                   </button>
                   <button type="button" onClick={copySource}>
-                    {copied ? "Copied" : "Copy"}
+                    {copied ? uiText("copied") : uiText("copy")}
                   </button>
                   <button
                     type="button"
-                    aria-label="Close diagram"
+                    aria-label={uiText("closeDiagram")}
                     onClick={() => setExpanded(false)}
                   >
-                    Close
+                    {uiText("close")}
                   </button>
                 </div>
               </header>

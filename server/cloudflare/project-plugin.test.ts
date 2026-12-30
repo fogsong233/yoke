@@ -20,8 +20,8 @@ import {
   workspaceView,
   type PluginNodeRequest,
   type PluginScope,
-} from "agent-team-wire/protocol/plugin";
-import { webAppFramePath } from "agent-team-wire/protocol/web-app-frame";
+} from "yoke-wire/protocol/plugin";
+import { webAppFramePath } from "yoke-wire/protocol/web-app-frame";
 import { Plugins } from "../../node/src/plugins/runtime";
 import { ExecutionNode } from "../../scripts/device-runtime";
 import { FakeHost } from "../tests/fakes";
@@ -45,7 +45,7 @@ async function fixture(t: TestContext, portable = false) {
   execFileSync("git", ["init", "-q", root]);
   await cp(
     fileURLToPath(new URL("../../node/tests/fixtures/project-plugin", import.meta.url)),
-    join(root, ".agent-team"),
+    join(root, ".yoke"),
     { recursive: true },
   );
   const label = "desktop";
@@ -319,7 +319,7 @@ void test("Cloudflare relays portable plugin views, commands, confirmations and 
   await control("plugin_stage_write", {
     files: [
       {
-        path: ".agent-team/scripts/status.mjs",
+        path: ".yoke/scripts/status.mjs",
         content: 'console.log(JSON.stringify({ text: "Portable status ready" }));',
       },
     ],

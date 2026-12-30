@@ -1,5 +1,6 @@
+import { t as uiText, useLocale } from "../i18n";
 import { ExtractImagesDialog } from "./ExtractImagesDialog";
-import type { ShareTarget } from "agent-team-wire/protocol/shares";
+import type { ShareTarget } from "yoke-wire/protocol/shares";
 import { useEffect, useState } from "react";
 import { deviceLabel } from "../core/device-label";
 import { formatSize } from "../format";
@@ -27,6 +28,7 @@ export function TaskSearchPanel({
   onExtract: (search: TaskSearch, device: string, revision: string, destination: string) => void;
   onRetry: (targets: TaskSearch["targets"]) => void;
 }) {
+  useLocale();
   const [extract, select] = useState<{
     device: string;
     label: string;
@@ -46,10 +48,10 @@ export function TaskSearchPanel({
   const partial =
     unfinished.length > 0 || search.runs.some((r) => r.status === "done" && r.result.partial);
   const states = {
-    requesting: "Requesting permission…",
-    ready: "One search allowed next turn",
-    searching: "Searching selected folders…",
-    done: partial ? "Partial results" : "Search complete",
+    requesting: uiText("requestingPermission"),
+    ready: uiText("oneSearchAllowedNextTurn"),
+    searching: uiText("searchingSelectedFolders"),
+    done: partial ? uiText("partialResults") : uiText("searchComplete"),
   };
   const scopes = search.targets.map((target) => {
     const host = hosts.find((h) => h.id === target.device);
@@ -70,36 +72,37 @@ export function TaskSearchPanel({
   const destination = hosts.find((h) => h.id === pdf?.destination);
   return (
     <>
-      <section className="task-access" aria-label="File search">
+      <section className="task-access" aria-label={uiText("fileSearch")}>
         <span role="status">
           {agent} · {states[search.state]}
         </span>
         {done && !busy && unfinished.length > 0 && agent && (
           <button className="btn-inline" onClick={() => setRetry(true)}>
-            Retry missing devices
+            {uiText("retryMissingDevices")}
           </button>
         )}
         <button type="button" className="btn-inline" onClick={onClose}>
-          {busy ? "Cancel transfer" : done ? "Dismiss" : "Revoke"}
+          {busy ? uiText("cancelTransfer") : done ? uiText("dismiss") : uiText("revoke")}
         </button>
         {scopes.length > 0 && (
-          <div className="task-results" aria-label="Selected folders" role="group">
+          <div className="task-results" aria-label={uiText("selectedFolders")} role="group">
             {scopes.map(({ target, host, live, label }) => {
               const run = search.runs.find((r) => r.device === target.device);
               if (run?.status !== "done")
                 return (
                   <div key={target.device}>
                     {label}
-                    {!live ? " · unavailable" : run ? " · " + run.status : ""}
+                    {!live ? uiText("unavailable") : run ? " · " + run.status : ""}
                   </div>
                 );
               const { files, partial } = run.result;
               return (
                 <details key={run.device}>
                   <summary>
-                    {label} · {files.length} {files.length === 1 ? "match" : "matches"}
-                    {partial ? " · incomplete" : ""}
-                    {!live ? " · unavailable" : ""}
+                    {label} · {files.length}{" "}
+                    {files.length === 1 ? uiText("match") : uiText("matches")}
+                    {partial ? uiText("incomplete") : ""}
+                    {!live ? uiText("unavailable") : ""}
                   </summary>
                   {files.map((f) => (
                     <div className="task-result" key={f.path}>
@@ -124,7 +127,9 @@ export function TaskSearchPanel({
                         /\.pdf$/i.test(f.path) &&
                         candidates.some((h) => h.id !== run.device) &&
                         (run.retained ? (
-                          <span className="task-search-note">Search again to extract images</span>
+                          <span className="task-search-note">
+                            {uiText("searchAgainToExtractImages")}
+                          </span>
                         ) : (
                           <button
                             type="button"
@@ -132,7 +137,7 @@ export function TaskSearchPanel({
                             className="btn-secondary"
                             onClick={() => select({ ...f, device: run.device, label })}
                           >
-                            Extract images
+                            {uiText("extractImages")}
                           </button>
                         ))}
                     </div>
@@ -148,23 +153,24 @@ export function TaskSearchPanel({
                   {pdf.path} → {destination ? deviceLabel(destination, hosts) : pdf.destination}
                 </span>
                 {pdf.state === "sending"
-                  ? "Transferring PDF…"
+                  ? uiText("transferringPdf")
                   : pdf.state === "extracting"
-                    ? "Extracting images…"
+                    ? uiText("extractingImages")
                     : pdf.state === "failed"
-                      ? "Could not complete extraction. Check the device and search again."
+                      ? uiText("couldNotCompleteExtractionCheckTheDevice")
                       : pdf.result?.partial
-                        ? "Partial extraction"
+                        ? uiText("partialExtraction")
                         : pdf.result?.images.length
-                          ? "Images ready"
-                          : "No embedded images"}
+                          ? uiText("imagesReady")
+                          : uiText("noEmbeddedImages")}
                 {pdf.result?.images.map((data, i) => (
                   <a
                     key={i}
                     href={"data:image/png;base64," + data}
                     download={"image-" + (i + 1) + ".png"}
                   >
-                    Save image {i + 1}
+                    {uiText("saveImage") + " "}
+                    {i + 1}
                   </a>
                 ))}
               </div>

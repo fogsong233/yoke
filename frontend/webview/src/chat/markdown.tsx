@@ -1,3 +1,4 @@
+import { t as uiText, useLocale } from "../i18n";
 import {
   Fragment,
   createContext,
@@ -29,6 +30,7 @@ import { detectMermaidDiagram } from "./mermaidFlow";
 import { useScrollEdges } from "../ui/scrollEdges";
 
 export function CopyButton({ text }: { text: () => string }) {
+  useLocale();
   const [copied, setCopied] = useState(false);
   return (
     <button
@@ -41,7 +43,7 @@ export function CopyButton({ text }: { text: () => string }) {
         });
       }}
     >
-      {copied ? "Copied" : "Copy"}
+      {copied ? uiText("copied") : uiText("copy")}
     </button>
   );
 }
@@ -55,6 +57,7 @@ function hastText(node: unknown): string {
 }
 
 export function CodeBlock({ children, node, ...rest }: ComponentProps<"pre"> & ExtraProps) {
+  useLocale();
   const preRef = useRef<HTMLPreElement>(null);
   const [wrap, setWrap] = useState(false);
   const element = node?.children[0];
@@ -73,14 +76,14 @@ export function CodeBlock({ children, node, ...rest }: ComponentProps<"pre"> & E
   const codeBlock = (
     <div className="code-block" data-wrap={wrap}>
       <div className="code-block-head">
-        <span>{langName ?? "Code"}</span>
+        <span>{langName ?? uiText("code")}</span>
         <button
           type="button"
           className="text-button"
           aria-pressed={wrap}
           onClick={() => setWrap(!wrap)}
         >
-          Wrap
+          {uiText("wrap")}
         </button>
         <CopyButton text={text} />
       </div>
@@ -248,12 +251,13 @@ function issueOf(href: string | undefined): string | null {
 }
 
 function IssueLink({ id, children }: { id: string; children: ReactNode }) {
+  useLocale();
   const refs = useContext(IssueRefContext);
   return (
     <button
       type="button"
       className="issue-ref"
-      title={`Issue ${id}`}
+      title={uiText("issueParameter", { arg1: id })}
       onClick={() => refs?.open(id)}
     >
       {children}
@@ -332,9 +336,10 @@ function Link({ href, children, node: _node, ...rest }: ComponentProps<"a"> & Ex
 }
 
 function ImageRef({ src, alt, title }: ComponentProps<"img">) {
+  useLocale();
   const inLink = useContext(InLink);
   const href = typeof src === "string" ? src : "";
-  const label = alt?.trim() || title || linkFileRef(href)?.split("/").pop() || "Image";
+  const label = alt?.trim() || title || linkFileRef(href)?.split("/").pop() || uiText("image2");
   const chip = (
     <span className="image-ref">
       <svg
@@ -360,7 +365,7 @@ function ImageRef({ src, alt, title }: ComponentProps<"img">) {
       </Link>
     );
   }
-  if (!linkFileRef(href)) return <code title="Image unavailable">{chip}</code>;
+  if (!linkFileRef(href)) return <code title={uiText("imageUnavailable")}>{chip}</code>;
   return <Link href={href}>{chip}</Link>;
 }
 
@@ -439,14 +444,14 @@ function remarkDetails() {
           const details: MdNode = {
             type: "details",
             data: { hName: "details", hProperties: m[1] ? { open: true } : {} },
-            children: [summary("Details")],
+            children: [summary(uiText("details"))],
           };
           into.push(details);
           outer.push(into);
           into = untitled = details.children!;
           continue;
         } else if (into === untitled && into.length === 1) {
-          into[0] = summary(m[2].trim() || "Details");
+          into[0] = summary(m[2].trim() || uiText("details"));
         } else {
           into.push(...prose(m[0]));
         }

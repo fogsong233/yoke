@@ -16,7 +16,7 @@ import {
   saveIndex,
   saveWorkspace,
 } from "../local/workspace/state";
-import { HostRegistry } from "agent-team-wire/protocol/host";
+import { HostRegistry } from "yoke-wire/protocol/host";
 import { Message, Workspace, WorkspaceState } from "../core/workspace/workspace";
 import { ProjectStore } from "../local/project/store";
 import { FakeHost } from "./fakes";
@@ -79,10 +79,10 @@ function wsWithRaw(): WorkspaceState {
 describe("loading", () => {
   it("restores the project, lead and its session with the same native Git root", () => {
     const base = tmpBase();
-    const cwd = "\\d\\agent-team";
-    const expected = process.platform === "win32" ? "D:\\agent-team" : cwd;
+    const cwd = "\\d\\yoke";
+    const expected = process.platform === "win32" ? "D:\\yoke" : cwd;
     const project = new ProjectStore(base).create("agent-team", cwd);
-    const dir = path.join(base, ".agent-team", "cache", "workspaces");
+    const dir = path.join(base, ".yoke", "cache", "workspaces");
     fs.mkdirSync(dir, { recursive: true });
     const ws = {
       ...wsWithRaw(),
@@ -103,7 +103,7 @@ describe("loading", () => {
     "leaves a damaged index untouched (%s)",
     (data) => {
       const base = tmpBase();
-      const file = path.join(base, ".agent-team/cache/index.json");
+      const file = path.join(base, ".yoke/cache/index.json");
       saveIndex(base, ["ws-1"]);
       fs.writeFileSync(file, data);
       expect(() => loadAll(base)).toThrow("Unreadable workspace index");
@@ -116,7 +116,7 @@ describe("loading", () => {
     "keeps a workspace with unreadable metadata indexed until repair (%s)",
     (damage) => {
       const base = tmpBase();
-      const file = path.join(base, ".agent-team/cache/workspaces/ws-1.json");
+      const file = path.join(base, ".yoke/cache/workspaces/ws-1.json");
       const state = wsWithRaw();
       saveWorkspace(base, state);
       saveWorkspace(base, { ...state, id: "ok" });
@@ -155,7 +155,7 @@ describe("loading", () => {
       state.messages!.push({ ...state.messages![0], id: "m2", content: "kept" });
       saveWorkspace(base, state);
       saveIndex(base, [state.id]);
-      const file = path.join(base, ".agent-team/cache/workspaces/ws-1.json");
+      const file = path.join(base, ".yoke/cache/workspaces/ws-1.json");
       fs.writeFileSync(file, JSON.stringify({ ...state, messages }));
       setBody(base, "m1", "{");
       const log = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -176,7 +176,7 @@ describe("loading", () => {
 
   it("refuses a workspace file that still holds its messages, and leaves it as it is", () => {
     const base = tmpBase();
-    const dir = path.join(base, ".agent-team", "cache", "workspaces");
+    const dir = path.join(base, ".yoke", "cache", "workspaces");
     fs.mkdirSync(dir, { recursive: true });
     const file = path.join(dir, "ws-1.json");
     const text = JSON.stringify(wsWithRaw());
@@ -280,12 +280,12 @@ describe("unloaded workspaces", () => {
     const base = tmpBase();
     saveWorkspace(base, wsWithRaw());
     appendLog(base, "ws-1", { hello: 1 });
-    const logDir = path.join(base, ".agent-team", "logs", "ws-1");
+    const logDir = path.join(base, ".yoke", "logs", "ws-1");
     expect(fs.existsSync(logDir)).toBe(true);
     deleteWorkspaceState(base, "ws-1");
     expect(fs.existsSync(logDir)).toBe(false);
     expect(loadWorkspaceMessages(base, "ws-1")).toEqual([]);
-    expect(fs.readdirSync(path.join(base, ".agent-team", "cache", "workspaces"))).toEqual([]);
+    expect(fs.readdirSync(path.join(base, ".yoke", "cache", "workspaces"))).toEqual([]);
     closeHistory(base);
     expect(loadWorkspaceMessages(base, "ws-1")).toEqual([]);
   });
@@ -303,7 +303,7 @@ describe("unloaded workspaces", () => {
   it("state files are private to the user", () => {
     const base = tmpBase();
     saveWorkspace(base, wsWithRaw());
-    const file = path.join(base, ".agent-team", "cache", "workspaces", "ws-1.json");
+    const file = path.join(base, ".yoke", "cache", "workspaces", "ws-1.json");
     const db = historyFile(base);
     saveIndex(base, ["ws-1"]);
     const index = path.join(path.dirname(db), "index.json");
@@ -341,7 +341,7 @@ describe("unloaded workspaces", () => {
 
   it("loading scrubs account tokens older builds saved, and makes the file private", () => {
     const base = tmpBase();
-    const dir = path.join(base, ".agent-team", "cache", "workspaces");
+    const dir = path.join(base, ".yoke", "cache", "workspaces");
     fs.mkdirSync(dir, { recursive: true });
     const file = path.join(dir, "ws-1.json");
     const ws = wsWithRaw();

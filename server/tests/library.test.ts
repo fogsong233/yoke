@@ -258,7 +258,7 @@ it.each([
     saveIndex(base, ["foreign", "related"]);
     closeHistory(base);
     const headers = ["foreign", "related"].map((id) =>
-      path.join(base, ".agent-team/cache/workspaces", id + ".json"),
+      path.join(base, ".yoke/cache/workspaces", id + ".json"),
     );
     const before = headers.map((f) => fs.readFileSync(f));
     const l = start();
@@ -280,7 +280,7 @@ it.each([
     reopened.close();
     expect(headers.map((f) => fs.readFileSync(f))).toEqual(before);
     expect(new ProjectStore(base).get(remote.id)?.name).toBe("External");
-    const index = fs.readFileSync(path.join(base, ".agent-team/cache/index.json"), "utf8");
+    const index = fs.readFileSync(path.join(base, ".yoke/cache/index.json"), "utf8");
     expect(index).toContain('"foreign"');
     expect(index).toContain('"related"');
   },

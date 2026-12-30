@@ -8,9 +8,9 @@ import { expect, it, vi } from "vitest";
 import { ExecutionNode } from "../../../scripts/device-runtime";
 import { nodeRtc } from "../../src/transport/rtc";
 import { Server } from "../../../scripts/local-center";
-import { MultiplexPeer } from "agent-team-wire/transport/multiplex";
-import { receivePeerPacket } from "agent-team-wire/transport/peer-packet";
-import { parsePeerReply, peerClientHeader } from "agent-team-wire/transport/peer-reply";
+import { MultiplexPeer } from "yoke-wire/transport/multiplex";
+import { receivePeerPacket } from "yoke-wire/transport/peer-packet";
+import { parsePeerReply, peerClientHeader } from "yoke-wire/transport/peer-reply";
 
 const SAMPLE_JPEG = Buffer.from([
   255, 216, 255, 192, 0, 11, 8, 1, 104, 2, 128, 1, 1, 17, 0, 255, 217,

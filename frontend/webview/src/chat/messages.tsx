@@ -1,3 +1,4 @@
+import { t as uiText, useLocale } from "../i18n";
 import { Component, createContext, memo, useContext, useState, type ReactNode } from "react";
 import type { MessageOrigin, StreamEvent } from "../state/useServer";
 import { usesGeometricAvatar } from "../core/agent-identity";
@@ -5,8 +6,8 @@ import { AgentGlyph } from "../workspace/avatar";
 import { MdBlock } from "./markdown";
 
 export function originLabel(from: MessageOrigin): string {
-  if (from.role === "lead") return "Lead";
-  if (from.role === "panel") return `Panel · ${from.name}`;
+  if (from.role === "lead") return uiText("lead2");
+  if (from.role === "panel") return uiText("panelSource", { name: from.name });
   return from.role === "peer" ? `${from.name} · lead` : from.name;
 }
 
@@ -15,10 +16,18 @@ export function originLabel(from: MessageOrigin): string {
 const FOLDING_LEVELS = new Set(["wakeup", "schedule", "skill"]);
 const FOLD_OVER_CHARS = 160;
 const BANNER_LABEL: Record<string, string> = {
-  wakeup: "Woke up",
-  schedule: "Scheduled",
-  skill: "Skill",
-  error: "Error",
+  get wakeup() {
+    return uiText("wokeUp");
+  },
+  get schedule() {
+    return uiText("scheduled");
+  },
+  get skill() {
+    return uiText("skill");
+  },
+  get error() {
+    return uiText("error");
+  },
 };
 
 export function bannerFirstLine(content: string): string {
@@ -43,6 +52,7 @@ export const BannerItem = memo(function BannerItem({
   // Summary pages cap banner bodies; opening one fetches the full message.
   onLoadDetails?: () => void;
 }) {
+  useLocale();
   const [open, setOpen] = useState(false);
   const level =
     ev.kind === "compact"
@@ -91,7 +101,7 @@ export const BannerItem = memo(function BannerItem({
             setOpen((v) => !v);
           }}
         >
-          {open ? "less" : "more"}
+          {open ? uiText("less") : uiText("more")}
         </button>
       )}
     </div>
@@ -107,13 +117,27 @@ export interface SessionLinks {
 export const SessionLinkContext = createContext<SessionLinks>({});
 
 const ACTION_LABEL: Record<string, string> = {
-  start_session: "New session",
-  message_session: "Message",
-  message_project: "Message to project",
-  stop_session: "Stopped",
-  archive_session: "Archived",
-  report_progress: "Progress to lead",
-  finish_task: "Task finished",
+  get start_session() {
+    return uiText("newSession");
+  },
+  get message_session() {
+    return uiText("message");
+  },
+  get message_project() {
+    return uiText("messageToProject");
+  },
+  get stop_session() {
+    return uiText("stopped");
+  },
+  get archive_session() {
+    return uiText("archived3");
+  },
+  get report_progress() {
+    return uiText("progressToLead");
+  },
+  get finish_task() {
+    return uiText("taskFinished");
+  },
 };
 
 // A panel call as the panel renders it (claude.ts formatPanelTool): the
@@ -144,6 +168,7 @@ export const PanelActionItem = memo(function PanelActionItem({
   action: string;
   onLoadDetails?: () => void;
 }) {
+  useLocale();
   const [open, setOpen] = useState(false);
   const links = useContext(SessionLinkContext);
   const { head, quote } = actionParts(ev.content);
@@ -175,7 +200,7 @@ export const PanelActionItem = memo(function PanelActionItem({
           (session && links.open ? (
             <button
               className="action-target"
-              title="Open that session"
+              title={uiText("openThatSession")}
               onClick={() => links.open!(session)}
             >
               {target}
@@ -203,7 +228,7 @@ export const PanelActionItem = memo(function PanelActionItem({
             setOpen((v) => !v);
           }}
         >
-          {open ? "less" : "more"}
+          {open ? uiText("less") : uiText("more")}
         </button>
       )}
     </div>
@@ -213,7 +238,7 @@ export const PanelActionItem = memo(function PanelActionItem({
 // MCP tools arrive as mcp__<server>__<tool>; the panel's own read as plain
 // names.
 export function chipLabelFor(toolName: string): string {
-  if (toolName === "ScheduleWakeup") return "Wake-up";
+  if (toolName === "ScheduleWakeup") return uiText("wakeUp2");
   const mcp = toolName.match(/^mcp__(.+?)__(.+)$/);
   if (mcp) return mcp[1] === "panel" ? mcp[2] : `${mcp[1]} · ${mcp[2]}`;
   return toolName;
@@ -234,7 +259,7 @@ export class MessageBoundary extends Component<
   }
   render(): ReactNode {
     if (this.state.failed) {
-      return <div className="message-render-error">This message could not be rendered.</div>;
+      return <div className="message-render-error">{uiText("thisMessageCouldNotBeRendered")}</div>;
     }
     return this.props.children;
   }

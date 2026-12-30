@@ -598,7 +598,7 @@ class WebRtcIntegrationTest {
         val looper = shadowOf(Looper.getMainLooper())
         val workspaces: fogsong.yoke.runtime.AndroidWorkspaces = ReflectionHelpers.getField(node, "workspaces")
         val cwd = workspaces.cwd("~/").absolutePath
-        val inboxDir = ".agent-team/inbox/${UUID.randomUUID()}"
+        val inboxDir = ".yoke/inbox/${UUID.randomUUID()}"
 
         fun callRpc(method: String, payload: JSONObject): Pair<Any?, String?> {
             var done = false

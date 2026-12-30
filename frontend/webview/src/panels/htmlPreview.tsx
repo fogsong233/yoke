@@ -1,5 +1,6 @@
+import { t as uiText, useLocale } from "../i18n";
 import { useEffect, useMemo, useState } from "react";
-import { RAW_LIMIT } from "agent-team-wire/protocol/files";
+import { RAW_LIMIT } from "yoke-wire/protocol/files";
 import { formatSize } from "../format";
 
 export const HTML_PREVIEW_CSP =
@@ -37,6 +38,7 @@ export function HtmlPreview({
   title: string;
   onShowSource: () => void;
 }) {
+  useLocale();
   const needsFetch = truncated && size < RAW_LIMIT;
   const overLimit = truncated && size >= RAW_LIMIT;
   const [fetched, setFetched] = useState<FullHtmlState>();
@@ -72,10 +74,13 @@ export function HtmlPreview({
   if (overLimit) {
     return (
       <div className="file-note">
-        HTML · {formatSize(size)} · Exceeds inline preview limit ({formatSize(RAW_LIMIT)}). Download
-        to open locally, or switch to Source.{" "}
+        {uiText("html") + " "}
+        {formatSize(size)}
+        {" " + uiText("exceedsInlinePreviewLimit")}
+        {formatSize(RAW_LIMIT)}
+        {uiText("downloadToOpenLocallyOrSwitchTo")}{" "}
         <button type="button" className="fp-btn" onClick={onShowSource}>
-          Source
+          {uiText("source")}
         </button>
       </div>
     );
@@ -84,7 +89,7 @@ export function HtmlPreview({
   if (needsFetch && !currentFetch) {
     return (
       <p className="file-note" role="status">
-        Loading full HTML preview…
+        {uiText("loadingFullHtmlPreview")}
       </p>
     );
   }
@@ -92,9 +97,10 @@ export function HtmlPreview({
   if (needsFetch && currentFetch && "error" in currentFetch) {
     return (
       <div className="file-note file-error" role="alert">
-        Could not load full HTML preview: {currentFetch.error}{" "}
+        {uiText("couldNotLoadFullHtmlPreview") + " "}
+        {currentFetch.error}{" "}
         <button type="button" className="fp-btn" onClick={onShowSource}>
-          Source
+          {uiText("source")}
         </button>
       </div>
     );

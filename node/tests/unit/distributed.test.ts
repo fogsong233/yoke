@@ -1,6 +1,6 @@
 import * as pdf from "../../src/pdf-images";
 import { tinyPdf } from "./pdf-fixture";
-import type { SearchRun } from "agent-team-wire/protocol/task-search";
+import type { SearchRun } from "yoke-wire/protocol/task-search";
 import { execFileSync } from "node:child_process";
 import { it, expect, vi, onTestFinished } from "vitest";
 import { randomBytes, createHash } from "node:crypto";
@@ -10,15 +10,15 @@ import path from "node:path";
 import os from "node:os";
 import fs from "node:fs";
 import WebSocket, { WebSocketServer } from "ws";
-import { Channel } from "agent-team-wire/protocol/channel";
-import { LinkLost } from "agent-team-wire/transport/route";
+import { Channel } from "yoke-wire/protocol/channel";
+import { LinkLost } from "yoke-wire/transport/route";
 import { randomUUID } from "node:crypto";
 import { Server } from "../../../scripts/local-center";
 import { ExecutionNode } from "../../../scripts/device-runtime";
 import { FakeHost, type FakeSession } from "../../../server/tests/fakes";
 import { GitScanner } from "../../../server/local/repo/scanner";
 import { parseConfig } from "../../../server/local/config/config";
-import type { HostInfo } from "agent-team-wire/protocol/host";
+import type { HostInfo } from "yoke-wire/protocol/host";
 import type { WorkspaceInfo, Message } from "../../../server/core/workspace/workspace";
 const key = () => randomBytes(32).toString("base64url");
 const hash = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -1040,7 +1040,7 @@ it.each(["pooled", "legacy"])(
       size: bytes.length,
       sha256: createHash("sha256").update(bytes).digest("hex"),
     });
-    expect(receipt.path).toMatch(/^\.agent-team\/inbox\/[a-f0-9-]+\/data\.bin$/);
+    expect(receipt.path).toMatch(/^\.yoke\/inbox\/[a-f0-9-]+\/data\.bin$/);
     expect(fs.readFileSync(path.join(checkout, receipt.path)).equals(bytes)).toBe(true);
     expect(fs.existsSync(path.join(repo, receipt.path))).toBe(false);
     expect(worker.getMessages().filter((m) => m.content.includes(receipt.path))).toMatchObject([
@@ -1108,7 +1108,7 @@ it("refuses a pending send_file when its remote caller is removed", async () => 
   expect(w.agents.has(other.id)).toBe(true);
   release({ op: "open", id: randomUUID(), size: 0 });
   await expect(pending).rejects.toThrow(/permission|unavailable/i);
-  expect(fs.existsSync(path.join(repo, ".agent-team", "inbox"))).toBe(false);
+  expect(fs.existsSync(path.join(repo, ".yoke", "inbox"))).toBe(false);
 });
 it("reports only CPU and memory counters from connected devices and tolerates older nodes", async () => {
   const { node, remote, down, up, wait } = await rig();

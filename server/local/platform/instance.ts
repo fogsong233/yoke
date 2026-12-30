@@ -2,6 +2,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, unlinkSync } from "node
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
+import { managerLockName, storageLayout, upgradePending } from "../config/storage";
 import { writePrivateFile } from "./private-files";
 
 const owner = z.object({ pid: z.int().positive() });
@@ -21,23 +22,42 @@ function activeOwner(file: string) {
   return pid;
 }
 
-// Pre-lock builds may still have the WAL database open. Check for their OS
-// file handles without touching the database or signalling any other process.
+function windowsFile(file: string, access: number, share: number, disposition: number) {
+  const system = join(process.env.SystemRoot ?? "C:\\Windows", "System32");
+  const ffi = process.getBuiltinModule("node:ffi");
+  const { lib, functions } = ffi.dlopen(join(system, "kernel32.dll"), {
+    CreateFileW: {
+      arguments: ["pointer", "u32", "u32", "pointer", "u32", "u32", "pointer"],
+      return: "pointer",
+    },
+    CloseHandle: { arguments: ["pointer"], return: "i32" },
+  });
+  const handle = functions.CreateFileW(
+    Buffer.from(file + "\0", "utf16le"),
+    access,
+    share,
+    0n,
+    disposition,
+    0,
+    0n,
+  );
+  if (!handle || BigInt.asIntN(64, handle) === -1n) {
+    lib.close();
+    return;
+  }
+  return () => {
+    functions.CloseHandle(handle);
+    lib.close();
+  };
+}
+
+// Pre-lock builds may still have a database open.
 function legacyDatabaseOpen(file: string) {
   if (!existsSync(file)) return false;
   if (process.platform === "win32") {
-    const system = join(process.env.SystemRoot ?? "C:\\Windows", "System32");
-    const ffi = process.getBuiltinModule("node:ffi");
-    const { functions } = ffi.dlopen(join(system, "kernel32.dll"), {
-      CreateFileW: {
-        arguments: ["pointer", "u32", "u32", "pointer", "u32", "u32", "pointer"],
-        return: "pointer",
-      },
-      CloseHandle: { arguments: ["pointer"], return: "i32" },
-    });
-    const handle = functions.CreateFileW(Buffer.from(file + "\0", "utf16le"), 0, 1, 0n, 3, 0, 0n);
-    if (!handle || BigInt.asIntN(64, handle) === -1n) return true;
-    functions.CloseHandle(handle);
+    const close = windowsFile(file, 0, 1, 3);
+    if (!close) return true;
+    close();
     return false;
   }
   if (process.platform !== "linux" || !existsSync("/proc/locks")) return false;
@@ -57,11 +77,10 @@ function legacyDatabaseOpen(file: string) {
     });
 }
 
-export function acquireInstance(directory: string) {
+export function acquireInstance(directory: string, upgrading = false) {
   mkdirSync(directory, { recursive: true, mode: 0o700 });
   const lock = join(directory, ".yoke.lock");
   const record = join(directory, ".yoke-owner.json");
-  const managed = join(directory, ".agent-team", "yoke-node", "node.pid");
   if (existsSync(lock)) {
     const file = lstatSync(lock);
     if (!file.isFile() || file.nlink !== 1) throw Error("Invalid Yoke lock file");
@@ -69,7 +88,7 @@ export function acquireInstance(directory: string) {
   const db = new DatabaseSync(lock, { timeout: 0 });
   try {
     // An OS-backed SQLite lock survives neither a crash nor a stale PID file.
-    // Keep it outside .agent-team so migration never copies a live lock.
+    // Keep the lock outside the state tree so a migration never moves it.
     db.exec(
       "PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; CREATE TABLE IF NOT EXISTS instance(pid INTEGER NOT NULL); DELETE FROM instance",
     );
@@ -83,14 +102,32 @@ export function acquireInstance(directory: string) {
       { cause: error },
     );
   }
+  let releaseManager: (() => void) | undefined;
   try {
-    const pid = activeOwner(managed);
+    if (upgrading && process.platform === "win32") {
+      const manager = join(directory, managerLockName);
+      const stat = lstatSync(manager, { throwIfNoEntry: false });
+      if (stat && (!stat.isFile() || stat.nlink !== 1))
+        throw Error("Invalid node manager lock file");
+      // GENERIC_WRITE, no sharing, OPEN_ALWAYS.
+      releaseManager = windowsFile(manager, 0x40000000, 0, 4);
+      if (!releaseManager) throw Error("The Yoke node manager is in use");
+    }
+    if (!upgrading && upgradePending(directory))
+      throw Error("A Yoke state upgrade is pending. Run yoke upgrade to recover it.");
+    const { root } = storageLayout(directory);
+    const pid = activeOwner(join(root, "yoke-node", "node.pid"));
     if (pid) throw Error(`Stop the managed Yoke node (PID ${pid}) first`);
-    const cache = join(directory, ".agent-team", "cache");
-    if (["history.db", "history.db-shm"].some((name) => legacyDatabaseOpen(join(cache, name))))
+    const cache = join(root, "cache");
+    if (
+      ["history.db", "portable.db"].some((file) =>
+        [file, file + "-shm"].some((name) => legacyDatabaseOpen(join(cache, name))),
+      )
+    )
       throw Error("Stop the existing Yoke center before opening this data directory");
     writePrivateFile(record, JSON.stringify({ pid: process.pid }));
   } catch (error) {
+    releaseManager?.();
     db.close();
     throw error;
   }
@@ -101,7 +138,11 @@ export function acquireInstance(directory: string) {
     try {
       unlinkSync(record);
     } finally {
-      db.close();
+      try {
+        releaseManager?.();
+      } finally {
+        db.close();
+      }
     }
   };
 }

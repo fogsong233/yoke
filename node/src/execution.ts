@@ -1,43 +1,43 @@
-import { configurationFile } from "agent-team-wire/runtime-storage";
-import { pluginNodeEnvelope, pluginScope } from "agent-team-wire/protocol/plugin";
+import { configurationFile } from "yoke-wire/runtime-storage";
+import { pluginNodeEnvelope, pluginScope } from "yoke-wire/protocol/plugin";
 import { PdfJobs } from "./pdf-jobs";
-import { binding } from "agent-team-wire/protocol/task-search";
+import { binding } from "yoke-wire/protocol/task-search";
 import fs from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import path from "node:path";
 import { WebSocket } from "ws";
 import { z } from "zod";
-import { Channel } from "agent-team-wire/protocol/channel";
+import { Channel } from "yoke-wire/protocol/channel";
 import {
   events,
   snapshot,
   type DeviceSettings,
   type RemoteToolset,
-} from "agent-team-wire/protocol/device";
+} from "yoke-wire/protocol/device";
 import { LocalHost } from "./session/host";
-import type { Host, HostSessionHandle } from "agent-team-wire/protocol/host";
-import type { SessionState } from "agent-team-wire/protocol/session";
-import { nodeProxy, type NodeConfig } from "agent-team-wire/config";
-import { sessionEnvironment } from "agent-team-wire/environment";
+import type { Host, HostSessionHandle } from "yoke-wire/protocol/host";
+import type { SessionState } from "yoke-wire/protocol/session";
+import { nodeProxy, type NodeConfig } from "yoke-wire/config";
+import { sessionEnvironment } from "yoke-wire/environment";
 import { BrowserController } from "./browser/setup";
 import { ModelDiscovery, type ModelDiscoveryOptions } from "./models";
 import { QuotaMonitor } from "./quota";
 import { deviceFile } from "./repo/device-file";
 import { DeviceShares } from "./shares";
-import { sharedRead, shareRef } from "agent-team-wire/protocol/shares";
-import { rtcCommand, type TransferRequest } from "agent-team-wire/protocol/transfer";
+import { sharedRead, shareRef } from "yoke-wire/protocol/shares";
+import { rtcCommand, type TransferRequest } from "yoke-wire/protocol/transfer";
 import {
   peerOwner,
   poolCommand,
   poolLinkCommand,
   principalId,
-} from "agent-team-wire/transport/pool-signal";
+} from "yoke-wire/transport/pool-signal";
 import type { DeviceServices, PortableSource } from "./runtime";
 import { DeviceSurfaces } from "./surface/devices";
-import { browserOwner } from "agent-team-wire/transport/peer-owner";
-import * as K from "agent-team-wire/kernel/bindings";
-import { AgentSession } from "agent-team-wire/kernel/machines";
+import { browserOwner } from "yoke-wire/transport/peer-owner";
+import * as K from "yoke-wire/kernel/bindings";
+import { AgentSession } from "yoke-wire/kernel/machines";
 
 function nodeAgent(node: NodeConfig) {
   if (new URL(node.url).protocol === "ws:") return new http.Agent();

@@ -8,7 +8,7 @@ import { fromMsysPath } from "../platform/paths";
 // committed. The base is the pull request's, else the remote's default
 // branch; without one, the changes not yet committed.
 
-import type { ChangedFile, Changes, ChangeStatus, FileDiff } from "agent-team-wire/protocol/files";
+import type { ChangedFile, Changes, ChangeStatus, FileDiff } from "yoke-wire/protocol/files";
 
 export class NotARepository extends Error {
   constructor(dir: string) {

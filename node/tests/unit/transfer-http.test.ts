@@ -15,10 +15,10 @@ import {
   pooledPost,
   pooledProbe,
 } from "./transfer-probe";
-import { TRANSFER_CHUNK, transferReply } from "agent-team-wire/protocol/transfer";
-import { LinkLost } from "agent-team-wire/transport/route";
+import { TRANSFER_CHUNK, transferReply } from "yoke-wire/protocol/transfer";
+import { LinkLost } from "yoke-wire/transport/route";
 import { BrowserPeers } from "../../../server/core/transport/browser-peers";
-import type { TransferEndpoint } from "agent-team-wire/protocol/transfer";
+import type { TransferEndpoint } from "yoke-wire/protocol/transfer";
 
 it("lets the device track legacy RTC activity while the center can still revoke it", async () => {
   vi.useFakeTimers();

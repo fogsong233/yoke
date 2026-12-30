@@ -14,15 +14,15 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { z } from "zod";
 import { CodexSession } from "../../src/session/codex";
 import { taskProcess } from "../../src/session/codex-task";
-import { taskConfig } from "agent-team-wire/protocol/task";
+import { taskConfig } from "yoke-wire/protocol/task";
 import { type RpcMessage, type Transport } from "../../src/session/codex-rpc";
 import { codexBinary } from "../../src/platform/executables";
-import type { StreamEvent } from "agent-team-wire/protocol/session";
+import type { StreamEvent } from "yoke-wire/protocol/session";
 import { LocalHost } from "../../src/session/host";
-import { HostRegistry } from "agent-team-wire/protocol/host";
+import { HostRegistry } from "yoke-wire/protocol/host";
 import { Workspace } from "../../../server/core/workspace/workspace";
 import { workerToolset, leadToolset, type PanelApi } from "../../../server/core/project/tools";
-import { type PanelToolset } from "agent-team-wire/protocol/panel-tools";
+import { type PanelToolset } from "yoke-wire/protocol/panel-tools";
 
 it("accepts only an explicit absolute file for the Codex binary override", () => {
   try {
@@ -30,7 +30,7 @@ it("accepts only an explicit absolute file for the Codex binary override", () =>
     expect(codexBinary()).toBe(process.execPath);
     for (const invalid of ["codex", process.cwd(), process.execPath + ".missing"]) {
       vi.stubEnv("AGENT_TEAM_CODEX_BIN", invalid);
-      expect(() => codexBinary()).toThrow("AGENT_TEAM_CODEX_BIN");
+      expect(() => codexBinary()).toThrow("YOKE_CODEX_BIN");
     }
   } finally {
     vi.unstubAllEnvs();

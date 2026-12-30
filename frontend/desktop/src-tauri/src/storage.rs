@@ -1,9 +1,21 @@
+use crate::ui_error::UiError;
 use serde::{Deserialize, Serialize};
 use std::{
     env, fs,
     path::{Path, PathBuf},
     process::{self, Command, Stdio},
 };
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Preflight {
+    Ok,
+    Busy,
+    StateConflict,
+    UpgradePending,
+    Unsafe,
+    InvalidState,
+}
 
 #[derive(Default, Deserialize, Serialize)]
 pub struct Location {
@@ -26,18 +38,18 @@ pub fn node(resources: &Path) -> Command {
     command
 }
 
-fn root() -> Result<PathBuf, String> {
+fn root() -> Result<PathBuf, UiError> {
     env::var_os("APPIMAGE")
         .map(PathBuf::from)
         .or_else(|| env::current_exe().ok())
         .and_then(|p| p.parent().map(Path::to_owned))
-        .ok_or_else(|| "找不到应用文件夹。".into())
+        .ok_or_else(|| UiError::AppFolderMissing)
 }
 
 impl Location {
-    fn selected_file(dir: &Path, existing: bool) -> Result<PathBuf, String> {
+    fn selected_file(dir: &Path, existing: bool) -> Result<PathBuf, UiError> {
         if !dir.is_absolute() {
-            return Err("请输入绝对路径。".into());
+            return Err(UiError::AbsolutePathRequired);
         }
         let file = if existing && dir.is_file() {
             dir.to_owned()
@@ -45,10 +57,10 @@ impl Location {
             dir.join("config.toml")
         };
         if existing && !file.is_file() {
-            return Err("该目录没有 config.toml，请选择已有配置文件或创建新目录。".into());
+            return Err(UiError::MissingConfig);
         }
         if !existing && file.exists() {
-            return Err("目录已有配置，请选择“使用已有数据目录”。".into());
+            return Err(UiError::AlreadyConfigured);
         }
         Ok(file)
     }
@@ -58,7 +70,7 @@ impl Location {
         dir: &Path,
         existing: bool,
         active: Option<&Path>,
-    ) -> Result<(), String> {
+    ) -> Result<(), UiError> {
         let file = Self::selected_file(dir, existing)?;
         let mut cmd = node(resources);
         cmd.arg(resources.join("cli.cjs"))
@@ -70,18 +82,18 @@ impl Location {
         if let Some(data) = active {
             cmd.arg("--active").arg(data);
         }
-        let result = cmd.output().map_err(|_| "无法运行随包 CLI。")?;
-        match serde_json::from_slice::<String>(&result.stdout).as_deref() {
-            Ok("ok") if result.status.success() => Ok(()),
-            Ok("busy") => Err("该数据目录正在使用中，请先停止使用它的其他服务。".into()),
-            Ok("unsafe") => {
-                Err("该配置允许外部访问且没有登录认证，请改为仅监听本机或配置认证。".into())
-            }
-            _ => Err("目录校验失败，请检查配置内容、目录路径和读写权限。".into()),
+        let result = cmd.output().map_err(|_| UiError::CliFailed)?;
+        match serde_json::from_slice::<Preflight>(&result.stdout) {
+            Ok(Preflight::Ok) if result.status.success() => Ok(()),
+            Ok(Preflight::Busy) => Err(UiError::DataBusy),
+            Ok(Preflight::StateConflict) => Err(UiError::StateConflict),
+            Ok(Preflight::UpgradePending) => Err(UiError::UpgradePending),
+            Ok(Preflight::Unsafe) => Err(UiError::UnsafeConfig),
+            _ => Err(UiError::PreflightFailed),
         }
     }
 
-    pub fn load(resources: &Path, selection: Option<(&Path, bool)>) -> Result<Self, String> {
+    pub fn load(resources: &Path, selection: Option<(&Path, bool)>) -> Result<Self, UiError> {
         let mut cmd = node(resources);
         cmd.arg(resources.join("cli.cjs")).arg("bootstrap");
         if let Some((dir, existing)) = selection {
@@ -102,17 +114,17 @@ impl Location {
             let mut args = env::args_os().skip(1);
             while let Some(flag) = args.next() {
                 if flag == "--config" || flag == "--data-dir" {
-                    let value = args.next().ok_or("请提供配置或数据目录路径。")?;
+                    let value = args.next().ok_or(UiError::MissingPath)?;
                     cmd.arg(flag).arg(value);
                 }
             }
         }
-        let output = cmd.output().map_err(|_| "无法运行随包 CLI。")?;
+        let output = cmd.output().map_err(|_| UiError::CliFailed)?;
         if !output.status.success() {
-            return Err("无法读取或设置目录，请检查配置文件和访问权限。".into());
+            return Err(UiError::SettingsPathFailed);
         }
         let location: Self =
-            serde_json::from_slice(&output.stdout).map_err(|_| "无法读取目录信息。")?;
+            serde_json::from_slice(&output.stdout).map_err(|_| UiError::ReadDirectoryFailed)?;
         if selection.is_some() && location.install_dir.is_none() {
             let result = node(resources)
                 .arg(resources.join("cli.cjs"))
@@ -121,11 +133,11 @@ impl Location {
                 .arg("--config")
                 .arg(&location.config_path)
                 .output()
-                .map_err(|_| "无法保存安装目录。")?;
+                .map_err(|_| UiError::SaveInstallFailed)?;
             if !result.status.success() {
-                return Err("无法保存安装目录。".into());
+                return Err(UiError::SaveInstallFailed);
             }
-            return serde_json::from_slice(&result.stdout).map_err(|_| "无法读取安装目录。".into());
+            return serde_json::from_slice(&result.stdout).map_err(|_| UiError::ReadInstallFailed);
         }
         Ok(location)
     }
@@ -139,8 +151,10 @@ impl Location {
         .then(|| root.clone())
     }
 
-    pub fn install_update(&self, resources: &Path) -> Result<process::Child, String> {
-        let root = self.managed_root().ok_or("请使用当前安装的更新方式。")?;
+    pub fn install_update(&self, resources: &Path) -> Result<process::Child, UiError> {
+        let root = self
+            .managed_root()
+            .ok_or(UiError::InstalledUpdaterRequired)?;
         node(resources)
             .arg(resources.join("installer.mjs"))
             .arg("update")
@@ -149,7 +163,7 @@ impl Location {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .spawn()
-            .map_err(|_| "无法启动安装器。".into())
+            .map_err(|_| UiError::InstallerFailed)
     }
 
     pub fn register(&self) -> std::io::Result<()> {

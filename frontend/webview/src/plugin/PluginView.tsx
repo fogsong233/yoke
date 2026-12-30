@@ -1,3 +1,4 @@
+import { t as uiText, useLocale } from "../i18n";
 import { createContext, useContext, useRef, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import type { z } from "zod";
@@ -9,7 +10,7 @@ import type {
   UiNode,
   WebAppResponse,
   Widget,
-} from "agent-team-wire/protocol/plugin";
+} from "yoke-wire/protocol/plugin";
 import { MdBlock } from "../chat/markdown";
 import type { Message, Workspace } from "../state/useServer";
 import { ConfirmDialog } from "../workspace/dialogs";
@@ -36,7 +37,7 @@ export const PluginContext = createContext<{
 
 export function pluginViewTitle(state?: State, workspace?: Workspace) {
   const id = workspace?.view?.viewId;
-  if (!id) return "View";
+  if (!id) return uiText("view");
   return state?.summary.plugin?.views.find((v) => v.id === id)?.title ?? id;
 }
 
@@ -49,10 +50,11 @@ export function PluginProbes({
   send: Send;
   online: boolean;
 }) {
+  useLocale();
   const probes = state?.summary.plugin?.probes;
   if (!state || !probes?.length) return null;
   return (
-    <div className="plugin-probes" aria-label="Service health">
+    <div className="plugin-probes" aria-label={uiText("serviceHealth")}>
       {probes.map((probe) => {
         const status = online ? probe.status : "unknown";
         return (
@@ -62,7 +64,7 @@ export function PluginProbes({
             className="plugin-probe"
             data-status={status}
             title={(probe.label ?? probe.id) + " · " + status}
-            aria-label={(probe.label ?? probe.id) + " · " + status + " · Check now"}
+            aria-label={(probe.label ?? probe.id) + " · " + status + uiText("checkNow")}
             disabled={!online}
             onClick={() =>
               send({ type: "plugin_state", workspaceId: state.workspaceId, probe: true })
@@ -86,19 +88,20 @@ export function PluginApprovals({
   send: Send;
   online: boolean;
 }) {
+  useLocale();
   const cards = state?.approvals.filter((card) => card.state === "pending");
   if (!state || !cards?.length) return null;
   return (
     <div className="plugin-approvals">
       {cards.map((card) => (
         <details key={card.id} className="plugin-card" open>
-          <summary>Plugin approval</summary>
+          <summary>{uiText("pluginApproval")}</summary>
           <p className="plugin-hash">
             <strong>SHA-256</strong> <code>{card.hash}</code>
           </p>
           {card.base && (
             <p className="plugin-hash">
-              <strong>Previous SHA-256</strong> <code>{card.base}</code>
+              <strong>{uiText("previousSha256")}</strong> <code>{card.base}</code>
             </p>
           )}
           <ul>
@@ -132,7 +135,7 @@ export function PluginApprovals({
                   })
                 }
               >
-                {decision === "approve" ? "Approve" : "Reject"}
+                {decision === "approve" ? uiText("approve") : uiText("reject")}
               </button>
             ))}
           </div>
@@ -151,12 +154,16 @@ export function PluginTriggers({
   online: boolean;
   send: Send;
 }) {
+  useLocale();
   const triggers = state?.summary.plugin?.triggerStates;
   const hash = state?.summary.hash;
   if (!state || !hash || !triggers?.length) return null;
   return (
     <details className="plugin-triggers plugin-card">
-      <summary>Triggers ({triggers.length})</summary>
+      <summary>
+        {uiText("triggers")}
+        {triggers.length})
+      </summary>
       {triggers.map((trigger) => {
         const gate = trigger.lastGate;
         const worker = trigger.lastWorker;
@@ -172,32 +179,40 @@ export function PluginTriggers({
           <div key={trigger.id} className="plugin-trigger">
             <strong>{trigger.label ?? trigger.id}</strong>
             <span>
-              {trigger.type.replaceAll("_", " ")} · {trigger.enabled ? "Enabled" : "Disabled"}
-              {trigger.running > 0 && " · " + trigger.running + " running"}
-              {!!trigger.cooldownUntil && trigger.cooldownUntil > Date.now() && " · Cooling down"}
+              {trigger.type.replaceAll("_", " ")} ·{" "}
+              {trigger.enabled ? uiText("enabled") : uiText("disabled")}
+              {trigger.running > 0 && " · " + trigger.running + uiText("running")}
+              {!!trigger.cooldownUntil &&
+                trigger.cooldownUntil > Date.now() &&
+                uiText("coolingDown")}
             </span>
             {gate && (
               <span>
-                {gate.dryRun ? "Dry run" : "Gate"} · {gate.outcome} ·{" "}
+                {gate.dryRun ? uiText("dryRun") : uiText("gate")} · {gate.outcome} ·{" "}
                 {new Date(gate.at).toLocaleString()}
                 {gate.summary && " · " + gate.summary}
               </span>
             )}
-            {worker && <span>Worker · {worker.outcome}</span>}
+            {worker && (
+              <span>
+                {uiText("worker") + " "}
+                {worker.outcome}
+              </span>
+            )}
             <div className="plugin-actions">
               <button
                 type="button"
                 disabled={!online}
                 onClick={() => request(trigger.enabled ? "disable" : "enable")}
               >
-                {trigger.enabled ? "Disable" : "Enable"}
+                {trigger.enabled ? uiText("disable") : uiText("enable")}
               </button>
               <button
                 type="button"
                 disabled={!online || trigger.running > 0}
                 onClick={() => request("test")}
               >
-                Test gate
+                {uiText("testGate")}
               </button>
             </div>
           </div>
@@ -218,23 +233,24 @@ export function PluginWorkspace({
   onChat?: () => void;
   messages?: readonly Message[];
 }) {
+  useLocale();
   const gateway = useContext(PluginContext);
   const page = state?.workspaceId === workspaceId ? state : undefined;
   const widget = page?.view;
   const key = widget && JSON.stringify([workspaceId, widget.id, widget.hash]);
   const transcript = onChat && (
-    <section aria-label="Recent conversation" className="plugin-chat-embed">
+    <section aria-label={uiText("recentConversation")} className="plugin-chat-embed">
       {(messages ?? [])
         .filter((m) => m.kind !== "system" && m.content.trim())
         .slice(-5)
         .map((m) => (
           <article key={m.id}>
-            <strong>{m.kind === "user" ? "You" : "Assistant"}</strong>
+            <strong>{m.kind === "user" ? uiText("you") : uiText("assistant")}</strong>
             <MdBlock>{m.content.slice(0, 600)}</MdBlock>
           </article>
         ))}
       <button type="button" onClick={onChat}>
-        Open chat
+        {uiText("openChat")}
       </button>
     </section>
   );
@@ -242,7 +258,7 @@ export function PluginWorkspace({
     <section
       className="plugin-workspace-view"
       data-web-app={widget?.ui.kind === "web_app" ? "" : undefined}
-      aria-label="Workspace view"
+      aria-label={uiText("workspaceView")}
     >
       {widget ? (
         widget.ui.kind === "web_app" ? (
@@ -262,7 +278,7 @@ export function PluginWorkspace({
           <div className="plugin-state-card" role="status">
             {!page && <span className="plugin-spinner" aria-hidden="true" />}
             <span className="plugin-state-title">
-              {page ? "View unavailable" : "Loading view…"}
+              {page ? uiText("viewUnavailable") : uiText("loadingView")}
             </span>
             {page && (
               <button
@@ -273,7 +289,7 @@ export function PluginWorkspace({
                   else gateway?.send({ type: "plugin_state", workspaceId });
                 }}
               >
-                Retry
+                {uiText("retry")}
               </button>
             )}
           </div>
@@ -290,13 +306,14 @@ export function PluginMessage({
   message: Message;
   quote?: (message: Message) => void;
 }) {
+  useLocale();
   return (
     <section className="plugin-card plugin-message">
       {message.content && <MdBlock>{message.content}</MdBlock>}
       {message.widget && <PluginWidget widget={message.widget} />}
       {quote && !message.widget?.preview && (
         <button type="button" onClick={() => quote(message)}>
-          Quote
+          {uiText("quote")}
         </button>
       )}
     </section>
@@ -307,6 +324,7 @@ type ActionNode = Extract<UiNode, { action: string }>;
 type Act = (node: ActionNode, value?: Json) => void;
 
 export function PluginWidget({ widget, chat }: { widget: Widget; chat?: ReactNode }) {
+  useLocale();
   const context = useContext(PluginContext);
   const [confirmation, setConfirmation] = useState<{ node: ActionNode; value?: Json }>();
   const actionIds = useRef(new Map<string, string>());
@@ -333,7 +351,7 @@ export function PluginWidget({ widget, chat }: { widget: Widget; chat?: ReactNod
   };
   return (
     <div className="plugin-widget">
-      {widget.preview && <strong className="plugin-preview">PREVIEW</strong>}
+      {widget.preview && <strong className="plugin-preview">{uiText("preview2")}</strong>}
       <Node
         node={widget.ui.tree}
         disabled={!!widget.preview || !context?.workspaceId}
@@ -363,6 +381,7 @@ export function PluginWidget({ widget, chat }: { widget: Widget; chat?: ReactNod
 type NodeProps = { node: UiNode; act: Act; disabled: boolean; chat?: ReactNode };
 
 function Node({ node, ...props }: NodeProps): ReactNode {
+  useLocale();
   const children = (items: UiNode[]) =>
     items.map((child) => <Node key={child.id} node={child} {...props} />);
   const { act, disabled, chat } = props;
@@ -435,7 +454,7 @@ function Node({ node, ...props }: NodeProps): ReactNode {
       return <Chart node={node} />;
     case "log_stream":
       return (
-        <pre className="plugin-logs" aria-label="Logs">
+        <pre className="plugin-logs" aria-label={uiText("logs")}>
           {node.lines.join("\n")}
         </pre>
       );
@@ -471,7 +490,7 @@ function Node({ node, ...props }: NodeProps): ReactNode {
             onChange={(e) => act(node, e.currentTarget.value)}
           >
             <option value="" disabled>
-              Select
+              {uiText("select")}
             </option>
             {node.options.map((o) => (
               <option key={o.value} value={o.value}>
@@ -534,7 +553,7 @@ function Node({ node, ...props }: NodeProps): ReactNode {
                 )}
               </label>
             ))}
-            <button type="submit">{node.submit ?? "Submit"}</button>
+            <button type="submit">{node.submit ?? uiText("submit")}</button>
           </fieldset>
         </form>
       );
@@ -542,11 +561,12 @@ function Node({ node, ...props }: NodeProps): ReactNode {
 }
 
 function Tabs({ labels, body }: { labels: string[]; body: (index: number) => ReactNode }) {
+  useLocale();
   const [selected, choose] = useState(0);
   const index = selected < labels.length ? selected : 0;
   return (
     <div className="plugin-tabs">
-      <div className="plugin-view-tabs" role="group" aria-label="View sections">
+      <div className="plugin-view-tabs" role="group" aria-label={uiText("viewSections")}>
         {labels.map((label, i) => (
           <button type="button" key={i} aria-pressed={index === i} onClick={() => choose(i)}>
             {label}
@@ -559,8 +579,9 @@ function Tabs({ labels, body }: { labels: string[]; body: (index: number) => Rea
 }
 
 function Diff({ text }: { text: string }) {
+  useLocale();
   return (
-    <pre className="plugin-diff" aria-label="Diff">
+    <pre className="plugin-diff" aria-label={uiText("diff")}>
       {text.split("\n").map((line, i) => (
         <span
           key={i}
@@ -586,6 +607,7 @@ const colors = [
 ];
 
 function Chart({ node }: { node: Extract<UiNode, { type: "chart" }> }) {
+  useLocale();
   const { data } = node;
   const width = 440,
     height = 165,
@@ -594,7 +616,7 @@ function Chart({ node }: { node: Extract<UiNode, { type: "chart" }> }) {
     data.chart === "candlestick"
       ? data.candles.flatMap(([, o, h, l, c]) => [o, h, l, c])
       : data.series.flatMap((s) => s.points.map(([, y]) => y));
-  if (!values.length) return <p>No chart data</p>;
+  if (!values.length) return <p>{uiText("noChartData")}</p>;
   const names = [
     ...new Set(
       data.chart === "candlestick"
@@ -615,7 +637,7 @@ function Chart({ node }: { node: Extract<UiNode, { type: "chart" }> }) {
       {node.label && <figcaption>{node.label}</figcaption>}
       <svg
         role="img"
-        aria-label={(node.label ?? data.chart) + " chart"}
+        aria-label={(node.label ?? data.chart) + uiText("chart")}
         viewBox={"0 0 " + width + " " + height}
       >
         {[low, (low + high) / 2, high].map((value, i) => (
@@ -633,7 +655,9 @@ function Chart({ node }: { node: Extract<UiNode, { type: "chart" }> }) {
           ? data.candles.map(([label, open, max, min, close], i) => (
               <g key={i} stroke={close >= open ? "#4e956f" : "#ce707c"}>
                 <title>
-                  {label} · O {open} H {max} L {min} C {close}
+                  {label}
+                  {" " + uiText("o") + " "}
+                  {open} H {max} L {min} C {close}
                 </title>
                 <line x1={x(label)} x2={x(label)} y1={y(max)} y2={y(min)} />
                 <rect

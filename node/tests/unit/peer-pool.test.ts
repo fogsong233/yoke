@@ -1,24 +1,24 @@
-import { PeerFailure } from "agent-team-wire/transport/route";
+import { PeerFailure } from "yoke-wire/transport/route";
 import { randomUUID } from "node:crypto";
 import { afterEach, expect, it, vi } from "vitest";
 import { nodeRtc } from "../../src/transport/rtc";
 import { devicePeerPool } from "../../src/transport/device-pool";
-import { DevicePool } from "agent-team-wire/transport/device-pool";
-import { MultiplexPeer } from "agent-team-wire/transport/multiplex";
+import { DevicePool } from "yoke-wire/transport/device-pool";
+import { MultiplexPeer } from "yoke-wire/transport/multiplex";
 import {
   DevicePairs,
   directIdle,
   PeerPool,
   relayIdle,
   type PooledPath,
-} from "agent-team-wire/transport/pool";
-import { channelClient } from "agent-team-wire/transport/pooled-client";
-import { acquireDevicePair } from "agent-team-wire/transport/pooled-center";
-import type { PoolCommand } from "agent-team-wire/transport/pool-signal";
-import type { DeviceOwner } from "agent-team-wire/transport/peer-owner";
-import { parsePeerReply } from "agent-team-wire/transport/peer-reply";
-import { encodePeerPacket, receivePeerPacket } from "agent-team-wire/transport/peer-packet";
-import { LinkLost, type Route } from "agent-team-wire/transport/route";
+} from "yoke-wire/transport/pool";
+import { channelClient } from "yoke-wire/transport/pooled-client";
+import { acquireDevicePair } from "yoke-wire/transport/pooled-center";
+import type { PoolCommand } from "yoke-wire/transport/pool-signal";
+import type { DeviceOwner } from "yoke-wire/transport/peer-owner";
+import { parsePeerReply } from "yoke-wire/transport/peer-reply";
+import { encodePeerPacket, receivePeerPacket } from "yoke-wire/transport/peer-packet";
+import { LinkLost, type Route } from "yoke-wire/transport/route";
 
 afterEach(() => vi.useRealTimers());
 

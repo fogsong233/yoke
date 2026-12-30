@@ -22,7 +22,7 @@ import { FakeHost } from "../../../server/tests/fakes";
 it.each(["local", "remote"])(
   "browses and reuses a %s device without any workspace",
   async (kind) => {
-    const base = mkdtempSync(join(tmpdir(), "arteam-empty-"));
+    const base = mkdtempSync(join(tmpdir(), "yoke-empty-"));
     const device = join(base, "device");
     const root = join(device, "books");
     mkdirSync(root, { recursive: true });
@@ -118,7 +118,7 @@ it.each(["local", "remote"])(
 );
 
 it("rejects replaced search results on preview, raw and peer open even at the same size", async () => {
-  const root = mkdtempSync(join(tmpdir(), "arteam-result-"));
+  const root = mkdtempSync(join(tmpdir(), "yoke-result-"));
   const first = new AbortController();
   try {
     const shares = new DeviceShares(root, localEndpoint);
@@ -152,7 +152,7 @@ it("rejects replaced search results on preview, raw and peer open even at the sa
 });
 
 it("retains a renamed share only on the original connection and drops disconnected grants", async () => {
-  const root = mkdtempSync(join(tmpdir(), "arteam-scoped-"));
+  const root = mkdtempSync(join(tmpdir(), "yoke-scoped-"));
   const first = new AbortController(),
     next = new AbortController();
   try {
@@ -188,7 +188,7 @@ it("retains a renamed share only on the original connection and drops disconnect
 it("requires explicit absolute shared directories and rejects a stale version", async () => {
   expect(parseConfig("").node.shares).toBeUndefined();
   expect(() => parseConfig('[node.shares.books]\npath="./relative"')).toThrow();
-  const root = mkdtempSync(join(tmpdir(), "arteam-share-"));
+  const root = mkdtempSync(join(tmpdir(), "yoke-share-"));
   try {
     const folder = join(root, "books");
     mkdirSync(folder);

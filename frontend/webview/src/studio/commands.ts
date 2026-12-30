@@ -1,3 +1,4 @@
+import { t as uiText } from "../i18n/runtime";
 import type { StudioProps } from "./types";
 import type { QuickCommand } from "./QuickOpen";
 import type { Content } from "../layout";
@@ -40,45 +41,55 @@ export function useCommands(
   return [
     {
       id: "new-chat",
-      title: "New chat",
+      title: uiText("newChat"),
       icon: "plus",
       disabled: !operable || !tree.canCreateConversation,
       run: tree.startConversation,
     },
     {
       id: "projects",
-      title: "Browse projects",
+      title: uiText("browseProjects"),
       icon: "projectTree",
       run: () => showProjects(),
     },
     {
       id: "theme",
-      title: "Toggle theme",
+      title: uiText("toggleTheme"),
       icon: mode === "dark" ? "sun" : "moon",
       run: () => setColorMode(mode === "dark" ? "light" : "dark"),
     },
-    { id: "settings", title: "Settings", icon: "settings", run: () => settings() },
-    { id: "permissions", title: "Permissions", icon: "shield", run: showPermissions },
-    { id: "files", title: "Show Files", icon: "folder", run: () => showFiles("files") },
-    { id: "changes", title: "Show Changes", icon: "changes", run: () => showFiles("changes") },
-    { id: "devices", title: "Show Devices", icon: "device", run: () => open({ kind: "devices" }) },
+    { id: "settings", title: uiText("settings"), icon: "settings", run: () => settings() },
+    { id: "permissions", title: uiText("permissions"), icon: "shield", run: showPermissions },
+    { id: "files", title: uiText("showFiles"), icon: "folder", run: () => showFiles("files") },
+    {
+      id: "changes",
+      title: uiText("showChanges"),
+      icon: "changes",
+      run: () => showFiles("changes"),
+    },
+    {
+      id: "devices",
+      title: uiText("showDevices"),
+      icon: "device",
+      run: () => open({ kind: "devices" }),
+    },
     {
       id: "new-project",
-      title: "New project",
+      title: uiText("newProject"),
       icon: "plus",
       disabled: !operable,
       run: tree.startProject,
     },
     {
       id: "new-workspace",
-      title: "New workspace",
+      title: uiText("newWorkspace"),
       icon: "plus",
       disabled: !operable,
       run: tree.onCreateWorkspace,
     },
     {
       id: "new-worker",
-      title: "New worker",
+      title: uiText("newWorker"),
       icon: "plus",
       disabled: !operable || !activeProject || activeProject.archivedAt != null,
       run: () => {
@@ -87,7 +98,7 @@ export function useCommands(
     },
     {
       id: "rename-project",
-      title: "Rename project",
+      title: uiText("renameProject"),
       icon: "edit",
       disabled: !operable || !activeProject,
       run: () => {
@@ -96,7 +107,7 @@ export function useCommands(
     },
     {
       id: "bind-folder",
-      title: activeProject?.taskProject ? "Bind folder" : "Project folders",
+      title: activeProject?.taskProject ? uiText("bindFolder") : uiText("projectFolders"),
       icon: "folder",
       disabled: !operable || !activeProject || activeProject.archivedAt != null,
       run: () => {
@@ -106,7 +117,8 @@ export function useCommands(
     },
     {
       id: "archive-project",
-      title: activeProject?.archivedAt != null ? "Restore project" : "Archive project",
+      title:
+        activeProject?.archivedAt != null ? uiText("restoreProject") : uiText("archiveProject"),
       icon: "archive",
       disabled: !operable || !activeProject,
       run: () => {
@@ -118,7 +130,7 @@ export function useCommands(
     },
     {
       id: "delete-project",
-      title: "Delete project",
+      title: uiText("deleteProject"),
       icon: "trash",
       disabled: !operable || !activeProject,
       run: () => {
@@ -127,7 +139,7 @@ export function useCommands(
     },
     {
       id: "archive-workspace",
-      title: ws?.archivedAt != null ? "Restore workspace" : "Archive workspace",
+      title: ws?.archivedAt != null ? uiText("restoreWorkspace") : uiText("archiveWorkspace"),
       icon: "archive",
       disabled:
         !ws ||
@@ -140,7 +152,7 @@ export function useCommands(
     },
     {
       id: "delete-workspace",
-      title: "Delete workspace",
+      title: uiText("deleteWorkspace"),
       icon: "trash",
       disabled: !ws || !operable,
       run: () => {
@@ -151,7 +163,7 @@ export function useCommands(
     },
     {
       id: "clear-archive",
-      title: "Clear archived sessions",
+      title: uiText("clearArchivedSessions"),
       icon: "trash",
       disabled:
         !operable ||
@@ -165,21 +177,21 @@ export function useCommands(
     },
     {
       id: "tasks",
-      title: "Open Tasks",
+      title: uiText("openTasks"),
       icon: "tasks",
       disabled: !ws || standalone,
       run: () => open({ kind: "tasks" }),
     },
     {
       id: "open-plugin",
-      title: `Open ${pluginTitle}`,
+      title: uiText("openParameter", { arg1: pluginTitle }),
       icon: "view",
       disabled: !binding || standalone,
       run: openPlugin,
     },
     {
       id: "my-messages",
-      title: "My messages",
+      title: uiText("myMessages"),
       icon: "chat",
       disabled: !ws || standalone,
       run: () => {
@@ -189,7 +201,7 @@ export function useCommands(
     },
     {
       id: "add-agent",
-      title: "Add agent",
+      title: uiText("addAgent"),
       icon: "plus",
       disabled:
         !operable ||
@@ -202,28 +214,28 @@ export function useCommands(
     },
     {
       id: "p2p",
-      title: "P2P connection status",
+      title: uiText("p2pConnectionStatus"),
       icon: "device",
       disabled: !server.initialized,
       run: () => settings("P2P"),
     },
     {
       id: "appearance",
-      title: "Appearance settings",
+      title: uiText("appearanceSettings"),
       icon: "settings",
       run: () => settings("Appearance"),
     },
     {
       id: "replay",
-      title: "Replay rendering demo",
+      title: uiText("replayRenderingDemo"),
       icon: "play",
       disabled: !server.initialized,
       run: tree.onReplayDemo,
     },
-    { id: "snapshot", title: "Save layout snapshot", icon: "copy", run: takeSnapshot },
+    { id: "snapshot", title: uiText("saveLayoutSnapshot"), icon: "copy", run: takeSnapshot },
     ...tree.projects.map((project) => ({
       id: JSON.stringify(["board", project.id]),
-      title: `${project.name} Board`,
+      title: uiText("projectBoardTitle", { name: project.name }),
       icon: "board",
       hint: project.root,
       disabled: standalone,

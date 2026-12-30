@@ -2,8 +2,8 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { expect, it } from "vitest";
-import { taskConfig } from "agent-team-wire/protocol/task";
-import { MODEL_OPTIONS } from "agent-team-wire/presets";
+import { taskConfig } from "yoke-wire/protocol/task";
+import { MODEL_OPTIONS } from "yoke-wire/presets";
 import { pythonPath } from "../../src/session/host";
 
 it("allows any installed harness without trusting the caller's cwd", () => {

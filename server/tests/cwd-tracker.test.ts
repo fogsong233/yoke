@@ -1,7 +1,7 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import type { GitInfo } from "agent-team-wire/protocol/git";
+import type { GitInfo } from "yoke-wire/protocol/git";
 import {
   WorkspaceCwdTracker,
   extractWorkingDirectoryHint,
@@ -24,7 +24,7 @@ describe("extractWorkingDirectoryHint", () => {
             file_path: "C:/Users/Erno/worktrees/agent-team-web-ui/src/a.tsx",
           },
         },
-        "D:\\agent-team",
+        "D:\\yoke",
       ),
     ).toEqual({
       path: "C:\\Users\\Erno\\worktrees\\agent-team-web-ui\\src\\a.tsx",
@@ -38,7 +38,7 @@ describe("extractWorkingDirectoryHint", () => {
           toolName: "Read",
           content: "**Read** `C:/Users/Erno/worktrees/agent-team-web-ui/src/a.tsx`",
         },
-        "D:\\agent-team",
+        "D:\\yoke",
       ),
     ).toBeNull();
   });
@@ -52,17 +52,14 @@ describe("extractWorkingDirectoryHint", () => {
           content: "**Edit**",
           toolInput: {
             tool: "Edit",
-            file_path: "D:\\agent-team\\.agent-team\\notes\\x.md",
-            file_paths: [
-              "D:\\agent-team\\.agent-team\\notes\\x.md",
-              "D:\\agent-team-unified\\src\\app.ts",
-            ],
+            file_path: "D:\\yoke\\.yoke\\notes\\x.md",
+            file_paths: ["D:\\yoke\\.yoke\\notes\\x.md", "D:\\yoke-unified\\src\\app.ts"],
           },
         },
-        "D:\\agent-team",
+        "D:\\yoke",
       ),
     ).toEqual({
-      path: "D:\\agent-team-unified\\src\\app.ts",
+      path: "D:\\yoke-unified\\src\\app.ts",
       kind: "file",
     });
 
@@ -77,7 +74,7 @@ describe("extractWorkingDirectoryHint", () => {
             file_path: "C:/Users/Erno/worktrees/agent-team-drawer/Drawer.kt",
           },
         },
-        "D:\\agent-team",
+        "D:\\yoke",
       ),
     ).toEqual({
       path: "C:\\Users\\Erno\\worktrees\\agent-team-drawer\\Drawer.kt",
@@ -94,7 +91,7 @@ describe("extractWorkingDirectoryHint", () => {
           content:
             '**edit_file**\n```json\n{\n  "Path": "C:\\\\Users\\\\Erno\\\\worktrees\\\\agent-team-drawer\\\\Drawer.kt"\n}\n```',
         },
-        "D:\\agent-team",
+        "D:\\yoke",
       ),
     ).toBeNull();
 
@@ -114,9 +111,9 @@ describe("extractWorkingDirectoryHint", () => {
         {
           kind: "tool_use",
           toolName: "Edit",
-          content: "**Edit**\n```\n+ D:\\agent-team-unified\\src\\app.ts\n```",
+          content: "**Edit**\n```\n+ D:\\yoke-unified\\src\\app.ts\n```",
         },
-        "D:\\agent-team",
+        "D:\\yoke",
       ),
     ).toBeNull();
 
@@ -125,9 +122,9 @@ describe("extractWorkingDirectoryHint", () => {
         {
           kind: "tool_use",
           toolName: "Bash",
-          content: "**Bash**\n```bash\ncd /d/agent-team-unified && npm test\n```",
+          content: "**Bash**\n```bash\ncd /d/yoke-unified && npm test\n```",
         },
-        "D:\\agent-team",
+        "D:\\yoke",
       ),
     ).toBeNull();
   });
@@ -141,13 +138,13 @@ describe("extractWorkingDirectoryHint", () => {
           content: "**Bash**",
           toolInput: {
             tool: "Bash",
-            command: "cd /d/agent-team-unified && npm test",
+            command: "cd /d/yoke-unified && npm test",
           },
         },
-        "D:\\agent-team",
+        "D:\\yoke",
       ),
     ).toEqual({
-      path: "D:\\agent-team-unified",
+      path: "D:\\yoke-unified",
       kind: "dir",
     });
 
@@ -162,7 +159,7 @@ describe("extractWorkingDirectoryHint", () => {
             command: "Set-Location -Path C:\\Users\\Erno\\worktrees\\agent-team-drawer; git status",
           },
         },
-        "D:\\agent-team",
+        "D:\\yoke",
       ),
     ).toEqual({
       path: "C:\\Users\\Erno\\worktrees\\agent-team-drawer",
@@ -178,7 +175,7 @@ describe("extractWorkingDirectoryHint", () => {
             content: "**Bash**",
             toolInput: { tool: "Bash", command: cmd },
           },
-          "D:\\agent-team",
+          "D:\\yoke",
         ),
         cmd,
       ).toBeNull();
@@ -195,10 +192,10 @@ describe("extractWorkingDirectoryHint", () => {
           toolInput: {
             tool: "Bash",
             command:
-              "git -C /d/agent-team worktree add -b ui/foo C:/Users/Erno/worktrees/agent-team-foo main",
+              "git -C /d/yoke worktree add -b ui/foo C:/Users/Erno/worktrees/agent-team-foo main",
           },
         },
-        "D:\\agent-team",
+        "D:\\yoke",
       ),
     ).toEqual({
       path: "C:\\Users\\Erno\\worktrees\\agent-team-foo",
@@ -239,10 +236,10 @@ describe("extractWorkingDirectoryHint", () => {
     ).toBeNull();
   });
 
-  it("ignores scratch, temp, appData, .gemini and .agent-team paths", () => {
+  it("ignores scratch, temp, appData, .gemini and .yoke paths", () => {
     for (const p of [
       "C:\\Users\\Erno\\.gemini\\antigravity-cli\\brain\\abc\\scratch\\test.sh",
-      "D:\\agent-team\\.agent-team\\projects\\p1\\notes\\plan.md",
+      "D:\\yoke\\.yoke\\projects\\p1\\notes\\plan.md",
       "C:\\Users\\Erno\\AppData\\Local\\Temp\\foo.txt",
       "/tmp/scratch.ts",
     ]) {
@@ -267,14 +264,14 @@ describe("WorkspaceCwdTracker", () => {
         projectLink: { projectId: "p1", role, ...(isolated && { isolated: true }) },
       }) as unknown as Workspace;
 
-    const worker = makeWs("w1", "worker", "D:\\agent-team");
+    const worker = makeWs("w1", "worker", "D:\\yoke");
     const standalone = {
       id: "plain",
-      cwd: "D:\\agent-team",
+      cwd: "D:\\yoke",
       isArchived: false,
     } as unknown as Workspace;
-    const lead = makeWs("lead", "lead", "D:\\agent-team");
-    const isolated = makeWs("iso", "worker", "D:\\agent-team", true);
+    const lead = makeWs("lead", "lead", "D:\\yoke");
+    const isolated = makeWs("iso", "worker", "D:\\yoke", true);
     const map = new Map([
       [worker.id, worker],
       [standalone.id, standalone],
@@ -284,10 +281,10 @@ describe("WorkspaceCwdTracker", () => {
 
     const tracker = new WorkspaceCwdTracker({
       workspace: (id) => map.get(id),
-      projectRoot: () => "D:\\agent-team",
-      resolveDir: (_w, dir) => Promise.resolve({ cwd: dir, root: "D:\\agent-team" }),
+      projectRoot: () => "D:\\yoke",
+      resolveDir: (_w, dir) => Promise.resolve({ cwd: dir, root: "D:\\yoke" }),
       listTrees: () =>
-        Promise.resolve(["D:\\agent-team", "C:\\Users\\Erno\\worktrees\\agent-team-web-ui"]),
+        Promise.resolve(["D:\\yoke", "C:\\Users\\Erno\\worktrees\\agent-team-web-ui"]),
       gitStatus: (_w, cwd): Promise<GitInfo | null> =>
         Promise.resolve({
           branch: cwd.includes("web-ui") ? "ui/web-readability" : "main",
@@ -326,7 +323,7 @@ describe("WorkspaceCwdTracker", () => {
     expect(listed.cwd).toBe("C:\\Users\\Erno\\worktrees\\agent-team-web-ui");
     expect(listed.worktrees).toEqual([
       {
-        path: "D:\\agent-team",
+        path: "D:\\yoke",
         branch: "main",
         dirty: 1,
         ahead: 0,

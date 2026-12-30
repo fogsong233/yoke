@@ -1,5 +1,6 @@
 package fogsong.yoke.runtime
 
+import fogsong.yoke.BuildConfig
 import fogsong.yoke.control.LocalMcpServer
 import fogsong.yoke.core.decodeUtf8
 import fogsong.yoke.core.json
@@ -55,8 +56,8 @@ internal fun runtimeEnvironment(paths: RuntimePaths, proxyUrl: String, endpoint:
         "NO_PROXY" to "127.0.0.1,localhost",
         "CODEX_CA_CERTIFICATE" to paths.caBundle.absolutePath,
         "SSL_CERT_FILE" to paths.caBundle.absolutePath,
-    ) + pythonEnvironment(paths) + (endpoint?.let { mapOf("ARTEAM_MCP_TOKEN" to it.token) } ?: emptyMap()) +
-        (panel?.let { mapOf("ARTEAM_PANEL_TOKEN" to it.token) } ?: emptyMap())
+    ) + pythonEnvironment(paths) + (endpoint?.let { mapOf("YOKE_MCP_TOKEN" to it.token) } ?: emptyMap()) +
+        (panel?.let { mapOf("YOKE_PANEL_TOKEN" to it.token) } ?: emptyMap())
 
 internal fun runtimeCommand(paths: RuntimePaths, endpoint: McpEndpoint?, task: Boolean = false): List<String> =
     listOf(paths.binary.absolutePath, "app-server", "--listen", "stdio://") +
@@ -74,7 +75,7 @@ internal fun runtimeCommand(paths: RuntimePaths, endpoint: McpEndpoint?, task: B
             "-c", "features.code_mode=false",
         ) + if (endpoint == null) emptyList() else listOf(
             "-c", "mcp_servers.android.url=\"${endpoint.url}\"",
-            "-c", "mcp_servers.android.bearer_token_env_var=\"ARTEAM_MCP_TOKEN\"",
+            "-c", "mcp_servers.android.bearer_token_env_var=\"YOKE_MCP_TOKEN\"",
             "-c", "mcp_servers.android.required=true",
             "-c", "mcp_servers.android.tool_timeout_sec=105",
             "-c", "mcp_servers.android.default_tools_approval_mode=\"approve\"",
@@ -85,7 +86,7 @@ internal fun remoteCommand(paths: RuntimePaths, android: McpEndpoint?, panel: Mc
     val command = runtimeCommand(paths, android, task).toMutableList()
     if (panel != null) command.addAll(listOf(
         "-c", "mcp_servers.panel.url=\"${panel.url}\"",
-        "-c", "mcp_servers.panel.bearer_token_env_var=\"ARTEAM_PANEL_TOKEN\"",
+        "-c", "mcp_servers.panel.bearer_token_env_var=\"YOKE_PANEL_TOKEN\"",
         "-c", "mcp_servers.panel.required=true",
         "-c", "mcp_servers.panel.default_tools_approval_mode=\"approve\"",
         "-c", "mcp_servers.panel.tool_timeout_sec=65",
@@ -308,7 +309,7 @@ internal class CodexRuntime(
 
     override fun initialize() {
         request("initialize", json(
-            "clientInfo" to json("name" to "arteam-android", "version" to "0.2.0"),
+            "clientInfo" to json("name" to "yoke-android", "version" to BuildConfig.VERSION_NAME),
             "capabilities" to json("experimentalApi" to true, "requestAttestation" to false),
         ))
         write(json("method" to "initialized"))

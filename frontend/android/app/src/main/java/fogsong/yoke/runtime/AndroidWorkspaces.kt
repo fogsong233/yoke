@@ -2,6 +2,7 @@ package fogsong.yoke.runtime
 
 import fogsong.yoke.core.FailureCode
 import fogsong.yoke.kernel.DeviceKernel.RAW_LIMIT
+import fogsong.yoke.kernel.DeviceKernel.STATE_CURRENT
 
 import fogsong.yoke.core.DocumentScope
 import fogsong.yoke.core.NodeStore
@@ -107,9 +108,17 @@ internal class AndroidWorkspaces(
         if (!hasAccess()) return DocumentScope(privateTaskDir(id)) { true }.directory("workspace", true)
         val scope = DocumentScope(shared(), hasAccess)
         val safeId = id.takeIf { TASK_ID.matches(it) } ?: digest(id)
-        scope.directory("Arteam", true)
-        scope.directory("Arteam/conversations", true)
-        return scope.directory("Arteam/conversations/$safeId", true)
+        val target = "$STATE_CURRENT/tasks/$safeId"
+        val current = scope.find(target)
+        val legacy = scope.find("Arteam/conversations/$safeId")
+        require(current == null || legacy == null) { "The task exists in both storage locations" }
+        if (legacy != null) {
+            require(legacy.isDirectory) { "Not a directory" }
+            return legacy
+        }
+        scope.directory(STATE_CURRENT, true)
+        scope.directory("$STATE_CURRENT/tasks", true)
+        return scope.directory(target, true)
     }
 
     private fun DocumentScope.directory(path: String, create: Boolean = false): File =

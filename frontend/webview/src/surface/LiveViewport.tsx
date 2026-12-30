@@ -1,3 +1,4 @@
+import { t as uiText, useLocale } from "../i18n";
 import { useEffect, useId, useRef, useState } from "react";
 import { canHandBackToAI } from "./control";
 import { SurfaceCanvas } from "./SurfaceCanvas";
@@ -8,17 +9,33 @@ import { useLiveSurface } from "./useLiveSurface";
 import "./live-viewport.css";
 
 const tiers: Record<SurfaceRouteTier, string> = {
-  direct: "Direct",
-  relay: "TURN relay",
-  server: "Snapshot",
+  get direct() {
+    return uiText("direct");
+  },
+  get relay() {
+    return uiText("turnRelay");
+  },
+  get server() {
+    return uiText("snapshot");
+  },
 };
 
 const navigationLabels = {
-  back: "Back",
-  forward: "Forward",
-  home: "Home",
-  recents: "Recent apps",
-  reload: "Reload",
+  get back() {
+    return uiText("back");
+  },
+  get forward() {
+    return uiText("forward");
+  },
+  get home() {
+    return uiText("home");
+  },
+  get recents() {
+    return uiText("recentApps");
+  },
+  get reload() {
+    return uiText("reload");
+  },
 };
 
 type Navigation = Extract<SurfaceHumanInput, { type: "nav" }>["action"];
@@ -55,9 +72,15 @@ function Icon({ name }: { name: keyof typeof icons }) {
 }
 
 const captureLabels = {
-  idle: "On-demand sharing",
-  requesting: "Waiting for phone approval",
-  active: "Sharing",
+  get idle() {
+    return uiText("onDemandSharing");
+  },
+  get requesting() {
+    return uiText("waitingForPhoneApproval");
+  },
+  get active() {
+    return uiText("sharing");
+  },
 };
 
 export interface LiveViewportProps {
@@ -79,6 +102,7 @@ export function LiveViewport({
   defaultOpen = false,
   onOpenChange,
 }: LiveViewportProps) {
+  useLocale();
   const [inlineOpen, setInlineOpen] = useState(defaultOpen);
   const [zoom, setZoom] = useState(false);
   const [muted, setMuted] = useState(true);
@@ -105,48 +129,52 @@ export function LiveViewport({
   const mode =
     live.mode === "human"
       ? leaseId
-        ? "Manual control"
-        : "Controlled by another user"
+        ? uiText("manualControl")
+        : uiText("controlledByAnotherUser")
       : live.mode === "ai"
-        ? "AI control"
-        : "View only";
-  const network = live.tier ? tiers[live.tier] : live.offline ? "Disconnected" : "Connecting";
+        ? uiText("aiControl")
+        : uiText("viewOnly");
+  const network = live.tier
+    ? tiers[live.tier]
+    : live.offline
+      ? uiText("disconnected")
+      : uiText("connecting");
   const controlAvailable = ready && canControl && !!live.tier && info.available;
   const placeholder = !info.available
-    ? "Screen unavailable"
+    ? uiText("screenUnavailable")
     : live.offline
-      ? "Waiting for the device to reconnect"
+      ? uiText("waitingForTheDeviceToReconnect")
       : !live.tier
-        ? "Connecting to the device…"
+        ? uiText("connectingToTheDevice")
         : info.projection === "requesting"
-          ? "Approve screen sharing on the phone. You can also open the sharing notification."
+          ? uiText("approveScreenSharingOnThePhoneYou")
           : info.projection === "idle"
-            ? "Close and reopen the preview to request sharing again."
+            ? uiText("closeAndReopenThePreviewToRequest")
             : android && !info.projection && live.tier === "server"
-              ? "Approve screen sharing on the phone. Refresh the snapshot to check for a frame."
-              : "Waiting for a frame";
+              ? uiText("approveScreenSharingOnThePhoneRefresh")
+              : uiText("waitingForAFrame");
   const status = live.pending
     ? {
         takeover: android
-          ? "Waiting for phone approval to take control"
-          : "Waiting for device approval to take control",
-        release: "Releasing manual control",
+          ? uiText("waitingForPhoneApprovalToTakeControl")
+          : uiText("waitingForDeviceApprovalToTakeControl"),
+        release: uiText("releasingManualControl"),
         handoff:
           live.local && android
-            ? "Waiting for approval for local AI control"
+            ? uiText("waitingForApprovalForLocalAiControl")
             : android
-              ? "Waiting for approval for AI control"
-              : "Returning control",
-        stop: "Revoking control",
+              ? uiText("waitingForApprovalForAiControl")
+              : uiText("returningControl"),
+        stop: uiText("revokingControl"),
       }[live.pending]
     : live.waitingForControlState
-      ? "Checking control status"
+      ? uiText("checkingControlStatus")
       : leaseId &&
           ((live.media?.hasVideo && !live.media.ready) ||
             (!live.media?.hasVideo && live.frame?.coordinatesReady === false))
-        ? "Waiting for layout confirmation"
+        ? uiText("waitingForLayoutConfirmation")
         : leaseId && live.local && android
-          ? "Giving control to AI authorizes the local task only."
+          ? uiText("givingControlToAiAuthorizesTheLocal")
           : undefined;
   const navigation: Navigation[] =
     info.kind === "android" ? ["back", "home", "recents"] : ["back", "forward", "reload"];
@@ -185,8 +213,9 @@ export function LiveViewport({
               : mode}
           </span>
           {live.secondsLeft !== undefined && (
-            <span role="timer" aria-label="Time remaining">
-              {live.secondsLeft}s
+            <span role="timer" aria-label={uiText("timeRemaining")}>
+              {live.secondsLeft}
+              {uiText("s")}
             </span>
           )}
           {info.available && (
@@ -195,7 +224,7 @@ export function LiveViewport({
             </span>
           )}
         </div>
-        <div className="live-viewport-tools" role="group" aria-label="Screen controls">
+        <div className="live-viewport-tools" role="group" aria-label={uiText("screenControls")}>
           {canControl &&
             (leaseId ? (
               info.agentControl && !live.local ? null : (
@@ -206,8 +235,8 @@ export function LiveViewport({
                   disabled={!!live.pending}
                 >
                   {canHandBackToAI(info, workspaceId, live.local)
-                    ? "Return to AI"
-                    : "Release control"}
+                    ? uiText("returnToAi")
+                    : uiText("releaseControl")}
                 </button>
               )
             ) : (
@@ -217,16 +246,16 @@ export function LiveViewport({
                 onClick={live.takeOver}
                 disabled={!controlAvailable || !live.takeoverAllowed}
               >
-                Take control
+                {uiText("takeControl")}
               </button>
             ))}
           {hasAudio && (
             <button
               className="live-viewport-audio"
               type="button"
-              aria-label={muted ? "Unmute" : "Mute"}
+              aria-label={muted ? uiText("unmute") : uiText("mute")}
               aria-pressed={!muted}
-              title={muted ? "Unmute" : "Mute"}
+              title={muted ? uiText("unmute") : uiText("mute")}
               onClick={() => setMuted((current) => !current)}
             >
               <Icon name={muted ? "volumeOff" : "volumeOn"} />
@@ -236,21 +265,21 @@ export function LiveViewport({
             <button
               className="live-viewport-refresh"
               type="button"
-              aria-label="Get snapshot"
-              title="Refresh snapshot"
+              aria-label={uiText("getSnapshot")}
+              title={uiText("refreshSnapshot")}
               disabled={!ready}
               onClick={live.requestSnapshot}
             >
               <Icon name="refresh" />
-              <span>Refresh</span>
+              <span>{uiText("refresh")}</span>
             </button>
           )}
           {enlarged ? (
             <button
               className="live-viewport-zoom"
               type="button"
-              aria-label="Exit zoom"
-              title="Exit zoom"
+              aria-label={uiText("exitZoom")}
+              title={uiText("exitZoom")}
               onClick={restore}
             >
               <Icon name="restore" />
@@ -258,9 +287,9 @@ export function LiveViewport({
           ) : (
             <button
               type="button"
-              aria-label="Zoom"
+              aria-label={uiText("zoom")}
               className="live-viewport-zoom"
-              title="Zoom"
+              title={uiText("zoom")}
               aria-haspopup="dialog"
               ref={zoomButton}
               onClick={() => setZoom(true)}
@@ -272,13 +301,13 @@ export function LiveViewport({
             <button
               type="button"
               className="live-viewport-stop"
-              aria-label="Revoke control now"
-              title="Revoke control now"
+              aria-label={uiText("revokeControlNow")}
+              title={uiText("revokeControlNow")}
               onClick={live.stop}
               disabled={!live.connected || !info.available}
             >
               <Icon name="stop" />
-              Stop
+              {uiText("stop")}
             </button>
           )}
         </div>
@@ -332,7 +361,7 @@ export function LiveViewport({
       )}
       {leaseId && (
         <div className="live-viewport-inputs">
-          <div className="live-viewport-tools" role="group" aria-label="Remote navigation">
+          <div className="live-viewport-tools" role="group" aria-label={uiText("remoteNavigation")}>
             {navigation.map((action) => (
               <button
                 type="button"
@@ -352,14 +381,14 @@ export function LiveViewport({
           >
             <input
               type="text"
-              aria-label="Remote text"
-              placeholder="Type on the device"
+              aria-label={uiText("remoteText")}
+              placeholder={uiText("typeOnTheDevice")}
               maxLength={16_384}
               value={text}
               onChange={(event) => setDraft({ leaseId, text: event.target.value })}
             />
             <button type="submit" disabled={!text}>
-              Send
+              {uiText("send")}
             </button>
           </form>
         </div>
@@ -368,7 +397,11 @@ export function LiveViewport({
   );
 
   return (
-    <section className="live-viewport" aria-label="Live Viewport" data-open={open || undefined}>
+    <section
+      className="live-viewport"
+      aria-label={uiText("liveViewport")}
+      data-open={open || undefined}
+    >
       <header className="live-viewport-heading">
         <Icon name={android ? "phone" : "screen"} />
         <strong title={info.title}>
@@ -380,7 +413,7 @@ export function LiveViewport({
           aria-controls={id}
           onClick={() => setOpen(!open)}
         >
-          {open ? "Close preview" : android ? "View screen" : "Open preview"}
+          {open ? uiText("closePreview") : android ? uiText("viewScreen") : uiText("openPreview")}
           <Icon name={open ? "up" : "down"} />
         </button>
       </header>

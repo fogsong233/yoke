@@ -1,14 +1,15 @@
-import type { PluginNodeRequest, PluginScope } from "agent-team-wire/protocol/plugin";
+import { statePath } from "../platform/state-storage";
+import type { PluginNodeRequest, PluginScope } from "yoke-wire/protocol/plugin";
 import { Plugins } from "../plugins/runtime";
 import type { PluginProxyConfig } from "../plugins/runner";
 import { containsSecrets } from "../plugins/snapshot";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, lstatSync, chmodSync } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
-import { taskConfig } from "agent-team-wire/protocol/task";
-import type { Host, HostInfo, HostSessionHandle } from "agent-team-wire/protocol/host";
-import type { ModelOption } from "agent-team-wire/presets";
-import type { SessionConfig, SessionState } from "agent-team-wire/protocol/session";
+import { taskConfig } from "yoke-wire/protocol/task";
+import type { Host, HostInfo, HostSessionHandle } from "yoke-wire/protocol/host";
+import type { ModelOption } from "yoke-wire/presets";
+import type { SessionConfig, SessionState } from "yoke-wire/protocol/session";
 import {
   BUILTIN_CAPABILITIES,
   bridgeMcpServers,
@@ -181,15 +182,13 @@ export class LocalHost implements Host {
   private withTaskDirectory(id: string, config: SessionConfig) {
     if (!this.base) throw Error("Conversation directory unavailable");
     const safe = taskConfig(config.model ?? "", config, this.models?.());
-    let dir = this.base;
-    for (const segment of [".agent-team", "tasks", createHash("sha256").update(id).digest("hex")]) {
+    let dir = statePath(this.base);
+    for (const segment of ["tasks", createHash("sha256").update(id).digest("hex")]) {
       dir = join(dir, segment);
       mkdirSync(dir, { recursive: true, mode: 0o700 });
       if (!lstatSync(dir).isDirectory()) throw Error("Invalid task directory");
-      if (segment !== ".agent-team") {
-        if (process.platform === "win32") this.restrictDirectory(dir);
-        else chmodSync(dir, 0o700);
-      }
+      if (process.platform === "win32") this.restrictDirectory(dir);
+      else chmodSync(dir, 0o700);
     }
     return { ...safe, cwd: dir };
   }

@@ -6,10 +6,10 @@ import {
   type PermissionMode,
   type PermissionRule,
   type PermissionScope,
-} from "agent-team-wire/protocol/permissions";
+} from "yoke-wire/protocol/permissions";
 
 export type Modes = PermissionRule["modes"];
-export const presets: Record<string, Modes> = {
+export const presets = {
   Default: {},
   "Ask first": Object.fromEntries(
     permissionActions.filter((key) => key !== "view").map((key) => [key, "ask"]),
@@ -22,7 +22,7 @@ export const presets: Record<string, Modes> = {
     project: "deny",
   },
   "Block all": Object.fromEntries(permissionActions.map((key) => [key, "deny"])),
-};
+} satisfies Record<string, Modes>;
 
 export function scopeKind(scope: PermissionScope) {
   if (scope.agentId) return "Agent";

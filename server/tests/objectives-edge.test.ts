@@ -23,7 +23,7 @@ const base = (over: Partial<Objective> = {}): Objective => ({
 });
 
 const objDir = (b: string, projectId: string, area: string) =>
-  path.join(b, ".agent-team", "projects", projectId, "objectives", area);
+  path.join(b, ".yoke", "projects", projectId, "objectives", area);
 
 describe("serializer round-trip", () => {
   it('multi-line text ending in """ (a python docstring) reads back', () => {

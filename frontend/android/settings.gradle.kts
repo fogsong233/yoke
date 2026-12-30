@@ -14,5 +14,5 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "ArteamAndroid"
+rootProject.name = "YokeAndroid"
 include(":app")

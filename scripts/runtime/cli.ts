@@ -2,6 +2,7 @@ import { parseArgs } from "node:util";
 import { directory } from "../../server/local/config/storage";
 import { bindDirectory, bootstrap, installation, purge } from "./bootstrap";
 import { migrate } from "./migrate";
+import { upgrade } from "./upgrade";
 import { preflight } from "../desktop/preflight";
 
 function output(data: unknown) {
@@ -16,6 +17,7 @@ async function main() {
       "data-dir": { type: "string" },
       "install-dir": { type: "string" },
       "purge-data": { type: "boolean" },
+      "dry-run": { type: "boolean" },
       existing: { type: "boolean" },
       active: { type: "string" },
       help: { type: "boolean", short: "h" },
@@ -25,10 +27,12 @@ async function main() {
   const options = { config: values.config, explicit: values["data-dir"] };
   if (values.help) {
     console.log(
-      "yoke [start] [--config <file> | --data-dir <dir>]\nyoke data [show | use <dir> | migrate <dir>]\nyoke desktop | update | uninstall",
+      "yoke [start] [--config <file> | --data-dir <dir>]\nyoke data [show | use <dir> | migrate <dir>]\nyoke upgrade [--config <file> | --data-dir <dir>] [--dry-run]\nyoke desktop | update | uninstall",
     );
     return;
   }
+  if (command === "upgrade" && positionals.length === 1)
+    return output(upgrade(installation(options), values["dry-run"]));
   if (command === "bootstrap" && positionals.length === 2) {
     if (action === "check" && options.config)
       return output(preflight(options.config, !!values.existing, values.active));

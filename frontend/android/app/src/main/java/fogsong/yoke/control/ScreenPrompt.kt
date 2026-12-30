@@ -1,7 +1,7 @@
 package fogsong.yoke.control
 
 import fogsong.yoke.core.UiText
-import fogsong.yoke.ui.ArteamTheme
+import fogsong.yoke.ui.YokeTheme
 import fogsong.yoke.ui.configureImmersiveEdgeToEdge
 
 import android.os.Bundle
@@ -141,7 +141,7 @@ internal abstract class ScreenPromptActivity(private val slot: PromptSlot) : Com
             val prompt = slot.match(token)
             if (prompt == null) {
                 LaunchedEffect(Unit) { finish() }
-            } else ArteamTheme {
+            } else YokeTheme {
                 ScreenPromptCard(prompt, waiting, ::decide, ::decideScope)
             }
         }

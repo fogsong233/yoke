@@ -17,7 +17,7 @@ import { WebSocket } from "ws";
 import TOML from "@iarna/toml";
 import { verifyStudioStyles } from "./verify-webview.mjs";
 
-const root = mkdtempSync(join(tmpdir(), "agent-team-builds-"));
+const root = mkdtempSync(join(tmpdir(), "yoke-builds-"));
 const children = [];
 const token = () => randomBytes(32).toString("base64url");
 const password = token();
@@ -32,12 +32,12 @@ function launch(entry, dir) {
     VITEST: "1",
     HOME: dir,
     USERPROFILE: dir,
-    AGENT_TEAM_BASE_DIR: dir,
-    AGENT_TEAM_PORT: "0",
-    AGENT_TEAM_HOST: "127.0.0.1",
+    YOKE_DATA_DIR: dir,
+    YOKE_PORT: "0",
+    YOKE_HOST: "127.0.0.1",
   };
   delete env.YOKE_CONFIG;
-  delete env.YOKE_DATA_DIR;
+  delete env.YOKE_WEB_DIR;
   delete env.AGENT_TEAM_WEB_DIR;
   delete env.NODE_PATH;
   const child = spawn(process.execPath, [entry], {
@@ -174,9 +174,9 @@ async function verify() {
   const local = await originOf(launch(resolve("dist/server.js"), combined));
   await verifyWebview(local, resolve("dist/webview"));
   const data = join(root, "heavy data");
-  accessSync(join(data, ".agent-team", "cache", "history.db"));
+  accessSync(join(data, ".yoke", "cache", "history.db"));
   accessSync(join(data, "uploads"));
-  assert.throws(() => accessSync(join(combined, ".agent-team")));
+  assert.throws(() => accessSync(join(combined, ".yoke")));
   assert.throws(() => accessSync(join(data, "config.toml")));
 }
 

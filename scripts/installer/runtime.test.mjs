@@ -2,7 +2,15 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  mkdirSync,
+  mkdtempSync,
+  existsSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import TOML from "@iarna/toml";
@@ -21,8 +29,8 @@ test(
       LOCALAPPDATA: cwd,
       XDG_CONFIG_HOME: cwd,
       XDG_DATA_HOME: join(cwd, "xdg"),
-      AGENT_TEAM_PORT: "0",
-      AGENT_TEAM_HOST: "127.0.0.1",
+      YOKE_PORT: "0",
+      YOKE_HOST: "127.0.0.1",
       VITEST: "1",
       PATH: "",
       SystemRoot: process.env.SystemRoot,
@@ -76,7 +84,8 @@ test(
         assert.equal(response.status, 200);
         assert.ok(existsSync(join(data, ".yoke-owner.json")));
         assert.ok(!existsSync(join(cwd, ".yoke.lock")));
-        for (const args of [["start"], ["data", "migrate", join(cwd, "busy")]]) {
+        assert.ok(existsSync(join(data, ".yoke", "cache", "history.db")));
+        for (const args of [["start"], ["upgrade"], ["data", "migrate", join(cwd, "busy")]]) {
           const attempt = spawnSync(node, [entry, ...args], {
             ...options,
             encoding: "utf8",
@@ -90,6 +99,11 @@ test(
         if (child.exitCode === null) child.kill();
         await closed;
       }
+      renameSync(join(data, ".yoke"), join(data, ".agent-team"));
+      assert.equal(cli("upgrade", "--config", file, "--dry-run").status, "ready");
+      assert.ok(existsSync(join(data, ".agent-team", "cache", "history.db")));
+      assert.equal(cli("upgrade", "--data-dir", dirname(file)).status, "upgraded");
+      assert.equal(cli("upgrade").status, "already-upgraded");
       cli("data", "use", dirname(file));
       assert.deepEqual(TOML.parse(readFileSync(pointer, "utf8")), { config_path: file });
       const next = join(cwd, "moved");

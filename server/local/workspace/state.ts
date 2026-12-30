@@ -1,12 +1,12 @@
+import { statePath } from "../config/storage";
 import { makePrivate, writePrivateFile } from "../platform/private-files";
 import * as fs from "fs";
 import * as path from "path";
 import { fromMsysPath } from "../platform/paths";
 import { HistoryDb } from "./history-db";
 import type { AgentState, Message, WorkspaceState } from "../../core/workspace/workspace";
-import type { CommandInfo, StreamEvent } from "agent-team-wire/protocol/session";
+import type { CommandInfo, StreamEvent } from "yoke-wire/protocol/session";
 
-const DATA_DIR = ".agent-team";
 const CACHE_DIR = "cache";
 const LOGS_DIR = "logs";
 const INDEX_FILE = "index.json";
@@ -21,7 +21,7 @@ function ensureDir(dir: string): void {
 }
 
 function dataRoot(baseDir: string): string {
-  return path.join(baseDir, DATA_DIR);
+  return statePath(baseDir);
 }
 
 function wsDir(baseDir: string): string {

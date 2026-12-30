@@ -1,3 +1,4 @@
+import { t as uiText, useLocale } from "../i18n";
 import { useEffect, useRef } from "react";
 import type { Evidence, IssueModule, IssueState, Objective } from "../state/useServer";
 import { InlineMd, MdBlock, NoLinks } from "../chat/markdown";
@@ -20,17 +21,33 @@ import { DetailSection, FilterChip } from "./parts";
 
 export const ISSUE_STATES: IssueState[] = ["open", "decision", "accepted"];
 export const ISSUE_STATE_LABEL: Record<IssueState, string> = {
-  open: "Open",
-  decision: "To decide",
-  accepted: "Accepted",
+  get open() {
+    return uiText("open");
+  },
+  get decision() {
+    return uiText("toDecide");
+  },
+  get accepted() {
+    return uiText("accepted2");
+  },
 };
 const EVIDENCE: Evidence[] = ["R", "V", "H", "S", "C"];
 const EVIDENCE_LABEL: Record<Evidence, string> = {
-  R: "Reproduced by a script",
-  V: "Confirmed by a probe",
-  H: "Read from the code only",
-  S: "Still there on an earlier re-test",
-  C: "Another agent's probe, not checked here",
+  get R() {
+    return uiText("reproducedByAScript");
+  },
+  get V() {
+    return uiText("confirmedByAProbe");
+  },
+  get H() {
+    return uiText("readFromTheCodeOnly");
+  },
+  get S() {
+    return uiText("stillThereOnAnEarlierReTest");
+  },
+  get C() {
+    return uiText("anotherAgentSProbeNotCheckedHere");
+  },
 };
 
 // A module's title up to its parenthesised scope: "Hosting (hosting.cpp)".
@@ -53,18 +70,19 @@ export function IssueNav({
   filter: IssueFilter;
   onFilter: (f: IssueFilter) => void;
 }) {
+  useLocale();
   // Each number is the rows the filter it stands on gives with the others.
   const count = (f: IssueFilter) => entries.filter((e) => issueMatches(e, f)).length;
   const inView = count({ ...filter, module: null });
   const tags = tagCounts(entries, filter);
   return (
-    <nav className="bp-nav" aria-label="Issue filters">
+    <nav className="bp-nav" aria-label={uiText("issueFilters")}>
       <div className="bp-areas">
         <button
           className={`bp-area${filter.module === null ? " active" : ""}`}
           onClick={() => onFilter({ ...filter, module: null })}
         >
-          <span className="bp-area-name">All modules</span>
+          <span className="bp-area-name">{uiText("allModules")}</span>
           <span className="bp-count">{inView}</span>
         </button>
         {moduleCounts(modules, entries, filter).map(({ module: m, count: n }) => (
@@ -80,7 +98,7 @@ export function IssueNav({
         ))}
       </div>
       <div className="bp-filters">
-        <div className="bp-statuses" role="group" aria-label="State">
+        <div className="bp-statuses" role="group" aria-label={uiText("state")}>
           {ISSUE_STATES.map((s) => (
             <FilterChip
               key={s}
@@ -91,7 +109,7 @@ export function IssueNav({
             />
           ))}
         </div>
-        <div className="bp-chips" role="group" aria-label="Evidence">
+        <div className="bp-chips" role="group" aria-label={uiText("evidence")}>
           {EVIDENCE.map((ev) => (
             <FilterChip
               key={ev}
@@ -104,7 +122,7 @@ export function IssueNav({
           ))}
         </div>
         {tags.length > 0 && (
-          <div className="bp-chips" role="group" aria-label="Tags">
+          <div className="bp-chips" role="group" aria-label={uiText("tags")}>
             {tags.map(({ tag, count: n }) => (
               <FilterChip
                 key={tag}
@@ -244,6 +262,7 @@ export function IssueDetail({
   onSelectObjective: (id: string) => void;
   onClose: () => void;
 }) {
+  useLocale();
   const self = useRef<HTMLElement>(null);
   useEffect(() => {
     if (document.activeElement === document.body) self.current?.focus({ preventScroll: true });
@@ -252,15 +271,20 @@ export function IssueDetail({
   const byId = new Map(objectives.map((o) => [o.id, o]));
   const linked = linkedObjectives(e);
   return (
-    <aside ref={self} tabIndex={-1} className="bp-detail" aria-label={`Issue ${x.id}`}>
+    <aside
+      ref={self}
+      tabIndex={-1}
+      className="bp-detail"
+      aria-label={uiText("issueParameter", { arg1: x.id })}
+    >
       <div className="bp-detail-head">
-        <button className="bp-back" aria-label="Back" onClick={onClose}>
+        <button className="bp-back" aria-label={uiText("back")} onClick={onClose}>
           ‹
         </button>
         <span className="bp-id">{x.id}</span>
         <button
           className="side-panel-btn bp-close bp-detail-close"
-          aria-label="Close details"
+          aria-label={uiText("closeDetails")}
           onClick={onClose}
         >
           <Icon name="close" />
@@ -280,8 +304,9 @@ export function IssueDetail({
         ))}
         {x.written !== undefined && (
           <span className="bp-updated">
-            written {formatRelative(x.written)}
-            {x.commit && ` at ${x.commit}`}
+            {uiText("written") + " "}
+            {formatRelative(x.written)}
+            {x.commit && uiText("atParameter", { arg1: x.commit })}
           </span>
         )}
       </div>
@@ -293,20 +318,20 @@ export function IssueDetail({
         <MdBlock>{x.text}</MdBlock>
       </div>
       {e.group?.notes && (
-        <DetailSection title="In common with its group">
+        <DetailSection title={uiText("inCommonWithItsGroup")}>
           <div className="message-content bp-md">
             <MdBlock>{e.group.notes}</MdBlock>
           </div>
         </DetailSection>
       )}
       {e.module.notes && (
-        <DetailSection title="About the module">
+        <DetailSection title={uiText("aboutTheModule")}>
           <div className="message-content bp-md">
             <MdBlock>{e.module.notes}</MdBlock>
           </div>
         </DetailSection>
       )}
-      <DetailSection title="Objectives">
+      <DetailSection title={uiText("objectives")}>
         {linked.length ? (
           <div className="bp-refs">
             {linked.map((id) => {
@@ -326,14 +351,14 @@ export function IssueDetail({
                   </NoLinks>
                 </button>
               ) : (
-                <span key={id} className="bp-ref missing" title="Not an objective">
+                <span key={id} className="bp-ref missing" title={uiText("notAnObjective")}>
                   <span className="clip">{id}</span>
                 </span>
               );
             })}
           </div>
         ) : (
-          <p className="bp-none">No objective works on it yet.</p>
+          <p className="bp-none">{uiText("noObjectiveWorksOnItYet")}</p>
         )}
       </DetailSection>
     </aside>

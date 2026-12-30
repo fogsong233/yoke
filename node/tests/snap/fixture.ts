@@ -2,9 +2,9 @@
 // No test or SDK dependencies, so scripts/capture-sdk.ts can load fixtures
 // under plain node.
 import type { Message } from "../../../server/core/workspace/workspace";
-import type { StreamEvent, UsageStats } from "agent-team-wire/protocol/session";
+import type { StreamEvent, UsageStats } from "yoke-wire/protocol/session";
 import type { RpcMessage } from "../../src/session/codex-rpc";
-import type { PanelToolset } from "agent-team-wire/protocol/panel-tools";
+import type { PanelToolset } from "yoke-wire/protocol/panel-tools";
 import { z } from "zod";
 
 export type Backend = "claude" | "codex" | "cursor" | "agy" | "qoder";

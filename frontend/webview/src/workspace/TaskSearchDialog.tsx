@@ -1,3 +1,4 @@
+import { t as uiText, useLocale } from "../i18n";
 import { deviceLabel } from "../core/device-label";
 import { useEffect, useRef, useState } from "react";
 import { useDialogKeys, useOverlayDismiss } from "./dialogs";
@@ -20,6 +21,7 @@ export function TaskSearchDialog({
   onGrant: (agentId: string, targets: { device: string; share: string; version: string }[]) => void;
   onClose: () => void;
 }) {
+  useLocale();
   const agentRef = useRef<HTMLSelectElement>(null);
   useDialogKeys(agentRef, onClose);
   const overlay = useOverlayDismiss(onClose);
@@ -64,27 +66,25 @@ export function TaskSearchDialog({
         className="dialog dialog-task-search"
         role="dialog"
         aria-modal="true"
-        aria-label="Allow task search"
+        aria-label={uiText("allowTaskSearch")}
         onClick={(e) => e.stopPropagation()}
         onSubmit={handleSubmit}
       >
-        <div className="dialog-title">Allow task search</div>
-        <p className="dialog-body">
-          One search next turn, valid for up to 5 minutes. Devices return relative paths, sizes and
-          dates only.
-        </p>
+        <div className="dialog-title">{uiText("allowTaskSearch")}</div>
+        <p className="dialog-body">{uiText("oneSearchNextTurnValidForUp")}</p>
         <p className="task-search-note">
-          Leaving this conversation or disconnecting revokes access.
+          {uiText("leavingThisConversationOrDisconnectingRevokesAccess")}
         </p>
         <label className="dialog-field">
-          <span>Agent</span>
+          <span>{uiText("agent")}</span>
           <select ref={agentRef} value={agentId} onChange={(e) => setAgentId(e.target.value)}>
             <option value="" disabled>
-              Select an agent
+              {uiText("selectAnAgent")}
             </option>
             {agentId && !agent && (
               <option value={agentId} disabled>
-                {agentId} · unavailable
+                {agentId}
+                {" " + uiText("unavailable2")}
               </option>
             )}
             {agents.map((a) => (
@@ -105,7 +105,7 @@ export function TaskSearchDialog({
               <label key={deviceId} className="dialog-field task-search-host">
                 <span>
                   {host ? deviceLabel(host, hosts) : deviceId}
-                  {host?.connected ? "" : " · unavailable"}
+                  {host?.connected ? "" : uiText("unavailable")}
                 </span>
                 <select
                   value={pick ? pick.share : ""}
@@ -121,14 +121,15 @@ export function TaskSearchDialog({
                 >
                   <option value="" disabled={!pick}>
                     {pick
-                      ? "Clear selection"
+                      ? uiText("clearSelection")
                       : shares.length
-                        ? "Select a folder"
-                        : "No shared folders"}
+                        ? uiText("selectAFolder")
+                        : uiText("noSharedFolders")}
                   </option>
                   {pick && stale && (
                     <option value={pick.share} disabled>
-                      {pick.share} · unavailable
+                      {pick.share}
+                      {" " + uiText("unavailable2")}
                     </option>
                   )}
                   {options.map((s) => (
@@ -141,20 +142,21 @@ export function TaskSearchDialog({
             );
           })}
         </div>
-        {rows.length === 0 && <p role="status">No online devices.</p>}
+        {rows.length === 0 && <p role="status">{uiText("noOnlineDevices")}</p>}
         {rows.length > 0 && !hosts.some((h) => h.connected && h.shares?.length) && (
           <p className="task-search-note" role="status">
-            No shared folders on online devices. To enable search, add a read-only folder under{" "}
-            <code>node.shares</code> in that device’s <code>config.toml</code>.
+            {uiText("noSharedFoldersOnOnlineDevicesTo")} <code>node.shares</code>
+            {" " + uiText("inThatDeviceS") + " "}
+            <code>config.toml</code>.
           </p>
         )}
-        {pickedCount > 4 && <p role="status">Pick at most four devices.</p>}
+        {pickedCount > 4 && <p role="status">{uiText("pickAtMostFourDevices")}</p>}
         <div className="dialog-actions">
           <button type="button" className="btn-secondary" onClick={onClose}>
-            Cancel
+            {uiText("cancel")}
           </button>
           <button type="submit" className="btn-primary" disabled={!valid}>
-            Allow once
+            {uiText("allowOnce")}
           </button>
         </div>
       </form>

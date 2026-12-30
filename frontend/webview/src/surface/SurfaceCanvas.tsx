@@ -1,3 +1,4 @@
+import { t as uiText, useLocale } from "../i18n";
 import { useEffect, useId, useRef, type CSSProperties, type KeyboardEvent } from "react";
 import type { SurfaceEvent, SurfaceHumanInput } from "./types";
 
@@ -182,6 +183,7 @@ export function SurfaceCanvas({
   videoReady?: (stream: MediaStream, width: number, height: number) => void;
   placeholder: string;
 }) {
+  useLocale();
   const ref = useRef<HTMLDivElement>(null);
   const videoRef = useRef<HTMLVideoElement>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
@@ -274,7 +276,7 @@ export function SurfaceCanvas({
     <div
       ref={ref}
       role="group"
-      aria-label={`${title} screen`}
+      aria-label={uiText("parameterScreen", { arg1: title })}
       tabIndex={leaseId ? 0 : undefined}
       className="live-viewport-canvas"
       data-empty={(empty && !overlay) || undefined}
@@ -386,7 +388,7 @@ export function SurfaceCanvas({
             autoPlay
             playsInline
             muted={muted}
-            aria-label={`${title} remote screen`}
+            aria-label={uiText("parameterRemoteScreen", { arg1: title })}
             onLoadedMetadata={({ currentTarget }) => reportVideo(currentTarget)}
             onLoadedData={({ currentTarget }) => reportVideo(currentTarget)}
             onPlaying={({ currentTarget }) => reportVideo(currentTarget)}
@@ -398,7 +400,7 @@ export function SurfaceCanvas({
         <img
           key={frame.url}
           src={frame.url}
-          alt={`${title} remote screen`}
+          alt={uiText("parameterRemoteScreen", { arg1: title })}
           draggable={false}
           onLoad={({ currentTarget: image }) => {
             const loaded = () => imageLoaded(frame.url, image.naturalWidth, image.naturalHeight);

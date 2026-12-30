@@ -4,12 +4,9 @@ import path from "node:path";
 import os from "node:os";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { localEndpoint } from "../../../scripts/device-runtime";
-import {
-  TRANSFER_CHUNK,
-  TRANSFER_LIMIT,
-  type TransferRequest,
-} from "agent-team-wire/protocol/transfer";
+import { TRANSFER_CHUNK, TRANSFER_LIMIT, type TransferRequest } from "yoke-wire/protocol/transfer";
 import { expectPrivate } from "../../../server/tests/private-files";
+import { currentState, inboxDirectory, legacyState } from "yoke-wire/state-names";
 
 let base: string, root: string;
 beforeEach(() => {
@@ -30,11 +27,39 @@ async function create(name = "report", size = 0, dir = ".") {
 }
 const digest = (data: Buffer) => createHash("sha256").update(data).digest("hex");
 
+it("honors a legacy inbox receipt and opens it from the current state root", async () => {
+  const delivery = randomUUID();
+  const legacy = inboxDirectory(delivery, legacyState);
+  const current = inboxDirectory(delivery, currentState);
+  const id = await create("report", 0, legacy);
+  const reply = await call({ op: "commit", id, sha256: digest(Buffer.alloc(0)) });
+  expect(reply).toMatchObject({ op: "commit", path: legacy + "/report" });
+  expect(fs.existsSync(path.join(root, current, "report"))).toBe(true);
+  expect(fs.existsSync(path.join(root, legacyState))).toBe(false);
+  const read = await call({ op: "open", path: legacy + "/report" });
+  if (read.op !== "open") throw Error("Expected open");
+  expect(read.size).toBe(0);
+  await call({ op: "cancel", id: read.id });
+});
+
+it("writes deliveries into an existing legacy inbox and rejects dual workspace roots", async () => {
+  const delivery = randomUUID();
+  fs.mkdirSync(path.join(root, legacyState));
+  const id = await create("report", 0, inboxDirectory(delivery));
+  expect(await call({ op: "commit", id, sha256: digest(Buffer.alloc(0)) })).toMatchObject({
+    path: inboxDirectory(delivery, legacyState) + "/report",
+  });
+  fs.mkdirSync(path.join(root, currentState));
+  await expect(create("report", 0, inboxDirectory(randomUUID()))).rejects.toMatchObject({
+    code: "invalid_directory",
+  });
+});
+
 it.each([0, TRANSFER_CHUNK + 17])(
   "round trips %i bytes with a digest and private permissions",
   async (size) => {
     const name = "图 #5.sh";
-    const dir = ".agent-team/inbox/" + randomUUID();
+    const dir = ".yoke/inbox/" + randomUUID();
     const id = await create(name, size, dir);
     const data = randomBytes(size);
     const folder = path.join(root, dir);
@@ -113,7 +138,7 @@ it("cleans up rejected, incomplete, corrupted and cancelled uploads", async () =
   expect(fs.readdirSync(root)).toEqual([]);
 });
 it("cleans up only a failed delivery's own empty inbox directory", async () => {
-  const inbox = () => ".agent-team/inbox/" + randomUUID();
+  const inbox = () => ".yoke/inbox/" + randomUUID();
   const empty = inbox();
   const incomplete = await create("book", 10, empty);
   await expect(call({ op: "commit", id: incomplete })).rejects.toThrow(/Incomplete/);
@@ -137,7 +162,7 @@ it("checks an expired grant before creating any inbox path", async () => {
   const dest = localEndpoint(base, root, grant.signal);
   grant.abort();
   await expect(
-    dest({ op: "create", dir: ".agent-team/inbox/" + randomUUID(), name: "book", size: 1 }),
+    dest({ op: "create", dir: ".yoke/inbox/" + randomUUID(), name: "book", size: 1 }),
   ).rejects.toThrow(/cancelled/);
   expect(fs.readdirSync(root)).toEqual([]);
 });
@@ -165,7 +190,7 @@ it("rejects absolute, private, missing and traversing paths and reserved names",
     "C:alt",
     "..",
     ".git",
-    ".agent-team",
+    ".yoke",
     ".env.local",
     "NUL.txt",
     "lpt1",
@@ -183,8 +208,8 @@ it("rejects absolute, private, missing and traversing paths and reserved names",
     "/",
     "..",
     "../workspace",
-    ".agent-team",
-    ".agent-team/inbox/bad",
+    ".yoke",
+    ".yoke/inbox/bad",
     ".git",
     ".ssh",
     "missing",

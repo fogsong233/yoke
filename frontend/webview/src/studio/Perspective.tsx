@@ -1,3 +1,4 @@
+import { t as uiText, useLocale } from "../i18n";
 import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { SurfaceContext } from "../surface/surface-context";
 import type { SurfaceInfo } from "../surface/types";
@@ -48,7 +49,7 @@ export function agentResource(
           trace: {
             id: event.toolUseId,
             command,
-            title: event.toolName ?? "Command",
+            title: event.toolName ?? uiText("command"),
             output: event.toolResult ?? "",
             durationMs: event.durationMs,
             error: event.toolResultIsError,
@@ -160,6 +161,7 @@ export function Perspective({
   view: ReturnType<typeof usePerspective>;
   selection?: Content;
 }) {
+  useLocale();
   const { actors, following, choose, hold, paused } = view;
   const visible = actors.slice(0, 3);
   if (following && !visible.includes(following)) visible[2] = following;
@@ -193,7 +195,7 @@ export function Perspective({
         className="perspectives"
         role="group"
         ref={bar}
-        aria-label="Perspective"
+        aria-label={uiText("perspective")}
         onKeyDown={(e) => {
           if (e.key === "Escape") {
             if (drag.current) finish(drag.current.pointerId, false);
@@ -232,8 +234,8 @@ export function Perspective({
       >
         {list.map((actor, i) => {
           const label = actor
-            ? `Follow ${actor.agent.name} · ${actor.workspace.name}`
-            : "Workspace";
+            ? uiText("followActor", { agent: actor.agent.name, workspace: actor.workspace.name })
+            : uiText("workspace");
           return (
             <button
               type="button"
@@ -266,14 +268,14 @@ export function Perspective({
               ) : (
                 <Icon name="view" size={15} />
               )}
-              <span>{actor?.agent.name ?? "Workspace"}</span>
+              <span>{actor?.agent.name ?? uiText("workspace")}</span>
             </button>
           );
         })}
       </div>
       {actors.length > visible.length && (
         <Menu
-          label="All agents"
+          label={uiText("allAgents")}
           items={actors.map(({ workspace, agent }) => ({
             key: JSON.stringify([workspace.id, agent.id]),
             label: [agent.name, workspace.name].join(" · "),
@@ -284,13 +286,13 @@ export function Perspective({
       {following && (
         <div className="follow-actions">
           <Tool
-            label={paused ? "Resume following" : "Pause following"}
+            label={paused ? uiText("resumeFollowing") : uiText("pauseFollowing")}
             icon={paused ? "play" : "pause"}
             onClick={() => (paused ? choose(following) : hold())}
           />
-          <small>{paused ? "Paused" : agentState(following.agent)}</small>
+          <small>{paused ? uiText("paused") : agentState(following.agent)}</small>
           <Tool
-            label="Keep in workspace"
+            label={uiText("keepInWorkspace")}
             icon="pin"
             disabled={!selection}
             onClick={() => choose(undefined, selection)}

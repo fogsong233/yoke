@@ -1,4 +1,4 @@
-import type { RtcFactory } from "agent-team-wire/transport/peer";
+import type { RtcFactory } from "yoke-wire/transport/peer";
 
 export async function nodeRtc(): Promise<RtcFactory> {
   const { RTCPeerConnection } = (await import("@roamhq/wrtc")).default as unknown as {

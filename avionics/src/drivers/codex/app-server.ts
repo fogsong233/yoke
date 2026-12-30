@@ -32,7 +32,7 @@ export class AppServerClient extends JsonRpcClient {
     await this.request(
       "initialize",
       {
-        clientInfo: { name: "agent-team", version: "0" },
+        clientInfo: { name: "yoke", version: "0" },
         capabilities: { experimentalApi: true, requestAttestation: false },
       },
       options,

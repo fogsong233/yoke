@@ -174,7 +174,7 @@ class PeerDownloadTest {
     private fun transfer(corrupt: Boolean) {
         val ctx = RuntimeEnvironment.getApplication()
         val dir = File(ctx.cacheDir, "peer-" + System.nanoTime()).apply { mkdirs() }
-        val source = System.getenv("ARTEAM_DOWNLOAD_FIXTURE")?.takeUnless { corrupt }?.let { File(it) }
+        val source = System.getenv("YOKE_DOWNLOAD_FIXTURE")?.takeUnless { corrupt }?.let { File(it) }
             ?: File(dir, "source.apk").apply { java.io.RandomAccessFile(this, "rw").use { it.setLength(RAW_LIMIT + 51) } }
         val size = source.length()
         val expected = digest(source)

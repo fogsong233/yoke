@@ -1,3 +1,4 @@
+import { t as uiText } from "../../i18n/runtime";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { fileTarget, type FileRef } from "../../chat/fileRef";
 import { resolveCrossDeviceFileOwner } from "../file-target";
@@ -48,7 +49,13 @@ export function useInspectorController({
         hosts: hostsRef.current,
       });
       if (resolved.kind === "unavailable") {
-        notify(resolved.reason);
+        notify(
+          uiText(
+            resolved.reason === "offline"
+              ? "noOnlineDirectoryWorkspaceCanOpenThis"
+              : "theFileBrowserNeedsADirectoryWorkspace",
+          ),
+        );
         return;
       }
       const file = { ...ref, owner: resolved.workspaceId };

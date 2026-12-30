@@ -1,4 +1,4 @@
-import { PeerFailure, TransferFailure } from "agent-team-wire/protocol/failure";
+import { PeerFailure, TransferFailure } from "yoke-wire/protocol/failure";
 import {
   browserPrincipal,
   scoped,
@@ -7,32 +7,28 @@ import {
   type BrowserSession,
 } from "./browser-access";
 import type { ShareDevice } from "../transfer/files";
-import { sameOwner, type BrowserOwner } from "agent-team-wire/transport/peer-owner";
-import type { RtcEndpoint, TransferEndpoint } from "agent-team-wire/protocol/transfer";
+import { sameOwner, type BrowserOwner } from "yoke-wire/transport/peer-owner";
+import type { RtcEndpoint, TransferEndpoint } from "yoke-wire/protocol/transfer";
 import {
   peerRequest,
   type PoolLinkCommand,
   type PeerReply,
   type PeerRequest,
-} from "agent-team-wire/transport/pool-signal";
-import { directIdle, peerTimer, relayIdle } from "agent-team-wire/transport/pool";
-import { validMediaSdp, validSdp } from "agent-team-wire/transport/peer-reply";
-import { LinkLost } from "agent-team-wire/transport/route";
-import type { Route } from "agent-team-wire/transport/route";
-import { peerLoss } from "agent-team-wire/transport/signal";
+} from "yoke-wire/transport/pool-signal";
+import { directIdle, peerTimer, relayIdle } from "yoke-wire/transport/pool";
+import { validMediaSdp, validSdp } from "yoke-wire/transport/peer-reply";
+import { LinkLost } from "yoke-wire/transport/route";
+import type { Route } from "yoke-wire/transport/route";
+import { peerLoss } from "yoke-wire/transport/signal";
 import { transferError, transferTarget, shareTarget } from "../transfer/http";
 import {
   sameTarget,
   sharedRead,
   type FileTarget,
   type ShareTarget,
-} from "agent-team-wire/protocol/shares";
-import { RAW_LIMIT } from "agent-team-wire/protocol/files";
-import type {
-  SurfacePeerRef,
-  SurfaceRouteTier,
-  SurfaceTarget,
-} from "agent-team-wire/protocol/surface";
+} from "yoke-wire/protocol/shares";
+import { RAW_LIMIT } from "yoke-wire/protocol/files";
+import type { SurfacePeerRef, SurfaceRouteTier, SurfaceTarget } from "yoke-wire/protocol/surface";
 
 export type TransferPlace = {
   cwd: string;

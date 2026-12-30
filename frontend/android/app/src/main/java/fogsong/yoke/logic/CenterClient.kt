@@ -360,7 +360,7 @@ internal class CenterClient(
 
     private fun checkAuthRedirect() {
         val target = address ?: return
-        thread(name = "arteam-auth-check", isDaemon = true) {
+        thread(name = "yoke-auth-check", isDaemon = true) {
             val needsLogin = runCatching {
                 val req = Request.Builder()
                     .url(target.origin + "/")

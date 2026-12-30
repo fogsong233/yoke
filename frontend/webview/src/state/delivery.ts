@@ -1,3 +1,4 @@
+import { t as uiText } from "../i18n/runtime";
 import type { Message, MessageImage } from "./useServer";
 
 export type MessageDelivery = "steer" | "queue";
@@ -11,7 +12,7 @@ export type Outgoing = {
   delivery?: MessageDelivery;
 };
 
-const unconfirmed = "Delivery not confirmed. Check the conversation before retrying.";
+const unconfirmed = () => uiText("deliveryNotConfirmedCheckTheConversationBefore");
 
 function localCommand(content: string) {
   const command = content.trim();
@@ -72,7 +73,7 @@ export class Delivery {
         false,
         typeof frame.error === "string" && frame.error
           ? frame.error
-          : "The message was rejected. Your draft was kept.",
+          : uiText("theMessageWasRejectedYourDraftWas"),
       );
   }
   unscopedError() {
@@ -81,7 +82,7 @@ export class Delivery {
     if (only && !only.clientId) only.finish(false);
   }
   cancel(silent = false) {
-    if (!silent && this.pending.size) this.report(unconfirmed);
+    if (!silent && this.pending.size) this.report(unconfirmed());
     for (const p of this.pending.values()) p.finish(false);
   }
   send(socket: WebSocket, message: Outgoing, waitForEcho: boolean, clientId?: string) {
@@ -100,14 +101,14 @@ export class Delivery {
       };
       if (key) {
         this.pending.set(key, { sent: message, clientId, finish });
-        timer = setTimeout(() => finish(false, unconfirmed), 20000);
+        timer = setTimeout(() => finish(false, unconfirmed()), 20000);
       }
       try {
         socket.send(JSON.stringify({ type: "send_message", ...message, clientId }));
-        if (socket.readyState !== WebSocket.OPEN) finish(false, unconfirmed);
+        if (socket.readyState !== WebSocket.OPEN) finish(false, unconfirmed());
         else if (!key) finish(true);
       } catch {
-        finish(false, "The message could not be sent. Try again.");
+        finish(false, uiText("theMessageCouldNotBeSentTry"));
       }
     });
   }

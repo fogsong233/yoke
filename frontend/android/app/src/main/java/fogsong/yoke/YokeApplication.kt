@@ -4,7 +4,7 @@ import android.app.Application
 import android.os.Build
 import fogsong.yoke.core.applyLegacyLanguage
 
-internal class ArteamApplication : Application() {
+internal class YokeApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         if (Build.VERSION.SDK_INT < 33) applyLegacyLanguage()

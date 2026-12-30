@@ -2,12 +2,12 @@ import { restrictDirectory } from "../../../server/local/platform/private-files"
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import type { HookInput, Options, Query, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { ClaudeSession } from "../../src/session/claude";
-import type { StreamEvent } from "agent-team-wire/protocol/session";
+import type { StreamEvent } from "yoke-wire/protocol/session";
 import { LocalHost } from "../../src/session/host";
-import { HostRegistry } from "agent-team-wire/protocol/host";
+import { HostRegistry } from "yoke-wire/protocol/host";
 import { Workspace } from "../../../server/core/workspace/workspace";
 import { leadToolset, workerToolset, type PanelApi } from "../../../server/core/project/tools";
-import { type PanelToolset } from "agent-team-wire/protocol/panel-tools";
+import { type PanelToolset } from "yoke-wire/protocol/panel-tools";
 
 // A real query spawns the Claude CLI on the user's account: every test runs
 // against a stub that throws unless the test installs a fake SDK, and the

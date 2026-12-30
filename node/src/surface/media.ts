@@ -1,7 +1,7 @@
-import type { SurfacePeerBinding } from "agent-team-wire/protocol/surface";
-import { sameOwner } from "agent-team-wire/transport/peer-owner";
-import type { DeviceLink } from "agent-team-wire/transport/device-pool";
-import type { BlockChannel } from "agent-team-wire/transport/peer";
+import type { SurfacePeerBinding } from "yoke-wire/protocol/surface";
+import { sameOwner } from "yoke-wire/transport/peer-owner";
+import type { DeviceLink } from "yoke-wire/transport/device-pool";
+import type { BlockChannel } from "yoke-wire/transport/peer";
 
 type SurfaceStream = ReturnType<DeviceLink["stream"]>;
 

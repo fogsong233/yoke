@@ -3,15 +3,15 @@ import {
   isPluginTool,
   roleInquiry,
   type WorkspaceView,
-} from "agent-team-wire/protocol/plugin";
+} from "yoke-wire/protocol/plugin";
 import type { ProjectPlugins } from "./plugins";
 import { restrictedProjectTools } from "./task-tools";
 import { StartSlots } from "./start-slots";
-import { taskConfig, taskName, taskRequest, type TaskModel } from "agent-team-wire/protocol/task";
-import type { RemoteDevice } from "agent-team-wire/protocol/device";
-import type { TransferEndpoint } from "agent-team-wire/protocol/transfer";
+import { taskConfig, taskName, taskRequest, type TaskModel } from "yoke-wire/protocol/task";
+import type { RemoteDevice } from "yoke-wire/protocol/device";
+import type { TransferEndpoint } from "yoke-wire/protocol/transfer";
 import { copyFile } from "../transfer/copy";
-import type { HostInfo } from "agent-team-wire/protocol/host";
+import type { HostInfo } from "yoke-wire/protocol/host";
 import type { notesTool } from "./notes";
 import { checkToolAccess } from "../permissions/tool-access";
 import type { Permissions } from "../permissions/service";
@@ -24,8 +24,8 @@ import {
   MODEL_OPTIONS,
   effortLevelsForModel,
   type ModelOption,
-} from "agent-team-wire/presets";
-import type { GitInfo } from "agent-team-wire/protocol/git";
+} from "yoke-wire/presets";
+import type { GitInfo } from "yoke-wire/protocol/git";
 import type { EntryKind } from "../workspace/history-entries";
 import type { EntryInfo, HistoryAccess, SessionRow, SqlValue } from "../workspace/history";
 import {
@@ -69,7 +69,7 @@ import {
   type HistorySearch,
   type StartSessionArgs,
 } from "./tools";
-import { type PanelToolset, type PanelTool } from "agent-team-wire/protocol/panel-tools";
+import { type PanelToolset, type PanelTool } from "yoke-wire/protocol/panel-tools";
 
 // Of the history tools' output: characters per line and in all of
 // read_entry, per cell of query_history; rows of query_history; entries per

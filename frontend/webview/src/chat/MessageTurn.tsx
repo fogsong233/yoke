@@ -1,3 +1,4 @@
+import { t as uiText, useLocale } from "../i18n";
 import { PluginMessage } from "../plugin/PluginView";
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { copySelectionAsMarkdown, copyText } from "../chat/clipboard";
@@ -39,6 +40,7 @@ export const MessageTurn = memo(function MessageTurn({
   compact?: boolean;
   highlight?: boolean;
 }) {
+  useLocale();
   const { onLoadDetails, onLoadSubagentEvents, onCancelSubagent } = actions;
   const { id, agentId, kind, status, from, forwardRef } = message;
   const agent = kind === "agent" ? agents.find((entry) => entry.id === agentId) : undefined;
@@ -74,7 +76,7 @@ export const MessageTurn = memo(function MessageTurn({
     streaming &&
     (agent?.activity ??
       (waitingOn && waited >= 3
-        ? `${chipLabelFor(toolNameOf(waitingOn) ?? "Tool")} · ${formatDuration(waited * 1000)}`
+        ? `${chipLabelFor(toolNameOf(waitingOn) ?? uiText("tool"))} · ${formatDuration(waited * 1000)}`
         : undefined));
   const live =
     streaming && message.liveThinking != null
@@ -102,10 +104,13 @@ export const MessageTurn = memo(function MessageTurn({
   const model = message.model ?? agent?.model;
   const meta = [
     model && modelLabel(model),
-    message.effort && `Effort: ${message.effort}`,
-    message.fast && "Fast mode",
+    message.effort && uiText("effortValue", { effort: message.effort ?? "" }),
+    message.fast && uiText("fastMode"),
     message.context?.window &&
-      `Context: ${formatTokens(message.context.tokens)} / ${formatTokens(message.context.window)} tokens`,
+      uiText("contextTokens", {
+        used: formatTokens(message.context.tokens),
+        total: formatTokens(message.context.window),
+      }),
   ]
     .filter(Boolean)
     .join(" · ");
@@ -114,8 +119,8 @@ export const MessageTurn = memo(function MessageTurn({
       <button
         type="button"
         className="yoke-mini-action"
-        title="Quote this message"
-        aria-label="Quote this message"
+        title={uiText("quoteThisMessage")}
+        aria-label={uiText("quoteThisMessage")}
         onClick={() => actions.quote(message)}
       >
         <Icon name="quote" size={14} />
@@ -124,8 +129,8 @@ export const MessageTurn = memo(function MessageTurn({
         <button
           type="button"
           className="yoke-mini-action"
-          title={copied ? "Copied" : "Copy message"}
-          aria-label={copied ? "Copied" : "Copy message"}
+          title={copied ? uiText("copied") : uiText("copyMessage")}
+          aria-label={copied ? uiText("copied") : uiText("copyMessage")}
           onClick={() =>
             void copyText(message.content || forwardRef?.preview || "").then(setCopied)
           }
@@ -148,7 +153,7 @@ export const MessageTurn = memo(function MessageTurn({
     <button
       type="button"
       className="yoke-turn-reference"
-      title="Jump to quoted message"
+      title={uiText("jumpToQuotedMessage")}
       onClick={() => actions.requestMessage(forwardRef.messageId)}
     >
       <Icon name="quote" size={14} />
@@ -169,23 +174,24 @@ export const MessageTurn = memo(function MessageTurn({
               <button
                 type="button"
                 className="yoke-user-origin"
-                title="Open that session"
+                title={uiText("openThatSession")}
                 onClick={() => actions.openWorkspace(from.workspaceId)}
               >
-                From {from.role === "lead" ? from.name || originLabel(from) : originLabel(from)}
+                {uiText("from2") + " "}
+                {from.role === "lead" ? from.name || originLabel(from) : originLabel(from)}
               </button>
             )}
             {status === "queued" && (
               <span
                 className="yoke-queue-label"
-                title={message.steering ? "Sent into the running turn" : undefined}
+                title={message.steering ? uiText("sentIntoTheRunningTurn") : undefined}
               >
-                {message.steering ? "Steering" : "Queued"}
+                {message.steering ? uiText("steering") : uiText("queued")}
                 {!message.steering && (
                   <button
                     type="button"
                     className="yoke-mini-action"
-                    aria-label="Remove from queue"
+                    aria-label={uiText("removeFromQueue")}
                     onClick={() => actions.onCancelQueued(id)}
                   >
                     <Icon name="close" size={12} />
@@ -193,7 +199,7 @@ export const MessageTurn = memo(function MessageTurn({
                 )}
               </span>
             )}
-            {status === "error" && <span className="yoke-turn-error">Error</span>}
+            {status === "error" && <span className="yoke-turn-error">{uiText("error")}</span>}
             {time}
           </div>
         )}
@@ -229,7 +235,7 @@ export const MessageTurn = memo(function MessageTurn({
               <button
                 type="button"
                 className="yoke-agent-turn-name"
-                title={`Inspect ${agent.name}`}
+                title={uiText("inspectParameter", { arg1: agent.name })}
                 data-yoke-agents-trigger=""
                 onClick={() => actions.openAgent(agent.id)}
               >
@@ -238,7 +244,8 @@ export const MessageTurn = memo(function MessageTurn({
               </button>
             ) : (
               <span className="yoke-agent-turn-name">
-                <Icon name="spark" size={16} /> Agent
+                <Icon name="spark" size={16} />
+                {" " + uiText("agent")}
               </span>
             )}
             {meta && (
@@ -259,7 +266,7 @@ export const MessageTurn = memo(function MessageTurn({
               {activity}
             </span>
           )}
-          {status === "error" && <span className="yoke-turn-error">Error</span>}
+          {status === "error" && <span className="yoke-turn-error">{uiText("error")}</span>}
           {time}
         </div>
       </div>
@@ -309,12 +316,15 @@ function toolStillRunning(event: StreamEvent) {
 }
 
 function WaitingIndicator({ progress, immediate }: { progress: string; immediate: boolean }) {
+  useLocale();
   const [since, setSince] = useState(() => Date.now());
   useEffect(() => setSince(Date.now()), [progress]);
   const seconds = useElapsed(since);
   return immediate || seconds >= 5 ? (
     <div className="yoke-waiting" role="status">
-      Waiting for the model · {seconds}s
+      {uiText("waitingForTheModel") + " "}
+      {seconds}
+      {uiText("s")}
     </div>
   ) : null;
 }

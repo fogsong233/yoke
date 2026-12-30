@@ -1,3 +1,4 @@
+import { t as uiText, useLocale } from "../i18n";
 import { DRIVE, folderPath } from "../core/file-path";
 import type { Workspace } from "../state/useServer";
 import { isAgentActive } from "./agents";
@@ -25,6 +26,7 @@ export function FolderActivity({
   cwd: string;
   currentId?: string;
 }) {
+  useLocale();
   const folder = key(cwd);
   if (!folder) return null;
   const names: string[] = [];
@@ -49,9 +51,10 @@ export function FolderActivity({
     <div
       className="folder-activity"
       role="status"
-      title={"Concurrent edits may conflict. Active in this folder · " + label}
+      title={uiText("concurrentEditsMayConflictActiveInThis") + label}
     >
-      Active in this folder · <bdi>{label}</bdi>
+      {uiText("activeInThisFolder") + " "}
+      <bdi>{label}</bdi>
     </div>
   );
 }

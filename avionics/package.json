@@ -6,7 +6,7 @@
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/fogsong233/agent-team.git",
+    "url": "git+https://github.com/fogsong233/yoke.git",
     "directory": "avionics"
   },
   "main": "dist/index.js",

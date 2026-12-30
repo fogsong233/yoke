@@ -1,3 +1,4 @@
+import { t as uiText, useLocale } from "../i18n";
 import type { Message } from "../state/useServer";
 
 export function TurnRail({
@@ -9,9 +10,10 @@ export function TurnRail({
   current: string | null;
   onJump: (id: string) => void;
 }) {
+  useLocale();
   if (turns.length < 2) return null;
   return (
-    <nav className="yoke-turn-rail" aria-label="Turns">
+    <nav className="yoke-turn-rail" aria-label={uiText("turns")}>
       {turns.map((turn, index) => {
         const content = turn.content.trim() || turn.forwardRef?.preview || turn.images?.[0]?.name;
         const label = `Turn ${index + 1}${content ? ` · ${content.replace(/\s+/g, " ").slice(0, 80)}` : ""}`;

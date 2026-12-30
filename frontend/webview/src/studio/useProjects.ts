@@ -1,3 +1,4 @@
+import { t as uiText, useLocale } from "../i18n";
 import { useLayoutEffect, useMemo, useState } from "react";
 import { z } from "zod";
 import { catalog, type Collection } from "../core/catalog";
@@ -20,7 +21,12 @@ function restore(): z.infer<typeof saved> {
 export function useProjects({ server, controllers: { session }, nav }: StudioProps) {
   const [state, setState] = useState(restore);
   const { workspaces, projects, initialized } = server;
-  const groups = useMemo(() => catalog(workspaces, projects), [workspaces, projects]);
+  useLocale();
+  const temporaryName = uiText("temporaryChats");
+  const groups = useMemo(
+    () => catalog(workspaces, projects, temporaryName),
+    [workspaces, projects, temporaryName],
+  );
   const id = session.activeWs?.id;
   const active = groups.find(
     (g) => g.sessions.some((w) => w.id === id) || g.archived.some((w) => w.id === id),

@@ -15,7 +15,7 @@ import {
   widget,
   widgetPatch,
   workspaceView,
-} from "agent-team-wire/protocol/plugin";
+} from "yoke-wire/protocol/plugin";
 import { Server } from "../../scripts/local-center";
 
 const fixture = fileURLToPath(new URL("../../node/tests/fixtures/project-plugin", import.meta.url));
@@ -35,8 +35,8 @@ it("binds a project view, runs /status without a turn, and persists a human-appr
   mkdirSync(web);
   mkdirSync(root);
   execFileSync("git", ["init", "-q", root]);
-  cpSync(fixture, join(root, ".agent-team"), { recursive: true });
-  const manifest = join(root, ".agent-team", "plugin.toml");
+  cpSync(fixture, join(root, ".yoke"), { recursive: true });
+  const manifest = join(root, ".yoke", "plugin.toml");
   const healthy = "project-up:test-secret-marker";
   vi.stubEnv("ARTEAM_PLUGIN_ENV_ALLOWLIST", "CENTER_PLUGIN_SERVICE");
   vi.stubEnv("CENTER_PLUGIN_SERVICE", healthy);
@@ -47,7 +47,7 @@ it("binds a project view, runs /status without a turn, and persists a human-appr
       .replace('kind = "web_app"', 'kind = "web_app"\nmode = "launcher"'),
   );
   writeFileSync(
-    join(root, ".agent-team", "scripts", "health.mjs"),
+    join(root, ".yoke", "scripts", "health.mjs"),
     'process.exitCode = process.env.HEALTH?.startsWith("project-up:") ? 0 : 1;',
   );
   writeFileSync(join(web, "index.html"), "<html>OK</html>");
@@ -341,7 +341,7 @@ it("binds a project view, runs /status without a turn, and persists a human-appr
         true,
     );
 
-    const script = join(root, ".agent-team", "scripts", "status.mjs");
+    const script = join(root, ".yoke", "scripts", "status.mjs");
     const changed = readFileSync(script, "utf8").replace(
       "All systems operational",
       "Updated service status",
@@ -355,7 +355,7 @@ it("binds a project view, runs /status without a turn, and persists a human-appr
           .handler(args),
       ) as unknown;
     await invoke("plugin_stage_write", {
-      files: [{ path: ".agent-team/scripts/status.mjs", content: changed }],
+      files: [{ path: ".yoke/scripts/status.mjs", content: changed }],
     });
     const next = pluginApproval.parse(
       z.object({ approval: z.unknown() }).parse(await invoke("plugin_apply")).approval,

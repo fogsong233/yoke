@@ -5,10 +5,11 @@ import {
   looksBinary,
   type DirEntry,
   type FileView,
-} from "agent-team-wire/protocol/files";
+} from "yoke-wire/protocol/files";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
+import { resolveInbox } from "../config/storage";
 
 // Read-only file preview for the web UI. Any path the server user can read:
 // the agents behind this panel already run with full access, and agents
@@ -18,7 +19,11 @@ import * as path from "path";
 export function resolveFilePath(cwd: string, input: string): string {
   const p = input.trim().replaceAll(path.sep, "/");
   if (p === "~" || p.startsWith("~/")) return path.join(os.homedir(), p.slice(1));
-  return path.resolve(cwd, p);
+  const absolute = path.resolve(cwd, p);
+  const relative = path.relative(cwd, absolute).split(path.sep).join("/");
+  const dir = path.posix.dirname(relative);
+  const inbox = resolveInbox(cwd, dir, false);
+  return inbox === dir ? absolute : path.join(cwd, inbox, path.basename(absolute));
 }
 
 // Only regular files are opened: a FIFO would block until a writer shows up.

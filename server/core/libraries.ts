@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { RemoteHost } from "./remote";
-import { DeviceUnavailable } from "agent-team-wire/protocol/channel";
+import { DeviceUnavailable } from "yoke-wire/protocol/channel";
 import {
   pluginChanged,
   pluginClientReply,
@@ -10,7 +10,7 @@ import {
   pluginNeedsConfirmation,
   widgetPatch,
   type PluginClientRequest,
-} from "agent-team-wire/protocol/plugin";
+} from "yoke-wire/protocol/plugin";
 import type { PageCache } from "./cache";
 
 type Frame = Record<string, unknown>;

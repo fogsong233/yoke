@@ -1,6 +1,6 @@
 import { render } from "@testing-library/react";
 import { expect, it } from "vitest";
-import { AGENT_PRESETS } from "agent-team-wire/presets";
+import { AGENT_PRESETS } from "yoke-wire/presets";
 import { resolveAgentIdentity } from "../src/core/agent-identity";
 import type { AgentInfo } from "../src/state/useServer";
 import { AgentAvatar, AgentGlyph, Avatar } from "../src/workspace/avatar";

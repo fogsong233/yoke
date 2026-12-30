@@ -120,7 +120,7 @@ internal object DownloadFileHelper {
             .trim('.', ' ')
             .take(120)
         val base = if (cleaned.isEmpty() || cleaned == "." || cleaned == "..") {
-            "arteam-${System.currentTimeMillis()}"
+            "yoke-${System.currentTimeMillis()}"
         } else cleaned
         if ('.' in base) return base
         val cleanMime = mimeType?.substringBefore(';')?.trim()?.lowercase(Locale.ROOT)

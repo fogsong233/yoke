@@ -5,7 +5,7 @@ import { EventEmitter } from "events";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import type { RateLimitSnapshot } from "agent-team-wire/protocol/session";
+import type { RateLimitSnapshot } from "yoke-wire/protocol/session";
 
 type Reply = { headers: Record<string, string>; delay?: number } | "error" | "timeout";
 
@@ -58,7 +58,7 @@ vi.mock("../../src/session/codex", () => ({
 const qoder = vi.hoisted(() => vi.fn());
 vi.mock("../../src/session/qoder", () => ({ readQoderUsage: qoder }));
 import { QuotaMonitor, parseAgyQuota } from "../../src/quota";
-import type { QuotaEntry } from "agent-team-wire/protocol/device";
+import type { QuotaEntry } from "yoke-wire/protocol/device";
 
 const flush = () => new Promise((r) => setTimeout(r, 5));
 const ENV_KEYS = [

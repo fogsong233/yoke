@@ -74,7 +74,7 @@ input.once("line", (line) => {
       report({ phase: "unsafe" });
       process.exit(1);
     }
-    process.env.AGENT_TEAM_HOST = "127.0.0.1";
+    process.env.YOKE_HOST = "127.0.0.1";
   } catch {
     report({ phase: "invalid" });
     process.exit(1);

@@ -1,18 +1,14 @@
-import {
-  shareId,
-  shareRef,
-  type FileTarget,
-  type ShareTarget,
-} from "agent-team-wire/protocol/shares";
-import { negotiation } from "agent-team-wire/transport/signal";
-import { negotiate, RelayDenied } from "agent-team-wire/transport/center";
-import { PeerFailure, TransferFailure, failureStatus } from "agent-team-wire/protocol/failure";
-import { DeviceUnavailable } from "agent-team-wire/protocol/channel";
+import { isStateName } from "yoke-wire/state-names";
+import { shareId, shareRef, type FileTarget, type ShareTarget } from "yoke-wire/protocol/shares";
+import { negotiation } from "yoke-wire/transport/signal";
+import { negotiate, RelayDenied } from "yoke-wire/transport/center";
+import { PeerFailure, TransferFailure, failureStatus } from "yoke-wire/protocol/failure";
+import { DeviceUnavailable } from "yoke-wire/protocol/channel";
 import {
   TRANSFER_CHUNK,
   transferRequest,
   type TransferEndpoint,
-} from "agent-team-wire/protocol/transfer";
+} from "yoke-wire/protocol/transfer";
 
 export const transferBodyLimit = 4 * Math.ceil(TRANSFER_CHUNK / 3) + 8192;
 
@@ -80,7 +76,7 @@ export async function handleTransfer(
     const request = transferRequest.safeParse(body);
     if (!request.success) return transferError(new TransferFailure("invalid_request"));
     const q = request.data;
-    if (q.op === "create" && q.dir.toLowerCase().startsWith(".agent-team/"))
+    if (q.op === "create" && isStateName(q.dir.split("/")[0].toLowerCase()))
       return transferError(new PeerFailure("denied", "Choose a workspace folder."));
     const endpoint = resolve(ws);
     if (!endpoint) return transferError(new TransferFailure("workspace_missing"));

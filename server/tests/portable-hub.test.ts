@@ -2,7 +2,7 @@ import { EventEmitter } from "node:events";
 import { randomUUID } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import { RemoteHost } from "../core/remote";
-import { Channel } from "agent-team-wire/protocol/channel";
+import { Channel } from "yoke-wire/protocol/channel";
 import { Libraries } from "../core/libraries";
 import { createHash } from "node:crypto";
 

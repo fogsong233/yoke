@@ -1,3 +1,4 @@
+import { t as uiText, useLocale } from "../i18n";
 import { useState, useSyncExternalStore } from "react";
 import type { HostInfo, Workspace } from "../state/useServer";
 import { latestTransfer, subscribeTransfers } from "../state/peerStatus";
@@ -6,12 +7,28 @@ import { Surface } from "../ui/Surface";
 
 export type PeerWorkspace = Pick<Workspace, "id" | "name" | "hostId">;
 
-const routes = { direct: "P2P direct", relay: "TURN relay", server: "Via server" };
+const routes = {
+  get direct() {
+    return uiText("p2pDirect");
+  },
+  get relay() {
+    return uiText("turnRelay");
+  },
+  get server() {
+    return uiText("viaServer");
+  },
+};
 
 const failures = {
-  turn: "Direct connection failed. TURN is not configured.",
-  peer: "No WebRTC connection. Check the device and try again.",
-  incomplete: "The WebRTC connection opened, but the transfer did not finish.",
+  get turn() {
+    return uiText("directConnectionFailedTurnIsNotConfigured");
+  },
+  get peer() {
+    return uiText("noWebrtcConnectionCheckTheDeviceAnd");
+  },
+  get incomplete() {
+    return uiText("theWebrtcConnectionOpenedButTheTransfer");
+  },
 };
 export function PeerStatus({
   workspaces,
@@ -24,6 +41,7 @@ export function PeerStatus({
   hosts: HostInfo[];
   connected: boolean;
 }) {
+  useLocale();
   const [choice, setChoice] = useState(activeId);
   const workspace =
     workspaces.find((w) => w.id === choice) ?? (!choice ? workspaces[0] : undefined);
@@ -32,15 +50,15 @@ export function PeerStatus({
   const supported = typeof RTCPeerConnection !== "undefined";
   const last = useSyncExternalStore(subscribeTransfers, () => latestTransfer(workspace?.id ?? ""));
   if (!workspaces.length)
-    return <p className="dialog-body">Open a workspace to check its connection.</p>;
+    return <p className="dialog-body">{uiText("openAWorkspaceToCheckItsConnection")}</p>;
   return (
     <div className="peer-panel">
       <label className="dialog-field">
-        <span>Workspace</span>
+        <span>{uiText("workspace")}</span>
         <select value={workspace?.id ?? ""} onChange={(e) => setChoice(e.target.value)}>
           {!workspace && (
             <option value="" disabled>
-              Select workspace
+              {uiText("selectWorkspace")}
             </option>
           )}
           {workspaces.map((w) => (
@@ -55,13 +73,15 @@ export function PeerStatus({
           <div className="peer-device">
             <span>{device?.label ?? workspace.hostId}</span>
             <span className="peer-state" data-online={online}>
-              {online ? "Node online" : "Node offline"}
+              {online ? uiText("nodeOnline") : uiText("nodeOffline")}
             </span>
           </div>
-          {!supported && <p className="dialog-body">WebRTC is unavailable in this browser.</p>}
+          {!supported && (
+            <p className="dialog-body">{uiText("webrtcIsUnavailableInThisBrowser")}</p>
+          )}
           <Surface className="peer-summary">
             <div className="peer-device">
-              <strong>Last transfer</strong>
+              <strong>{uiText("lastTransfer")}</strong>
               {last && (
                 <time dateTime={new Date(last.at).toISOString()}>
                   {new Date(last.at).toLocaleTimeString()}
@@ -73,25 +93,27 @@ export function PeerStatus({
             ) : last ? (
               <dl className="peer-values">
                 <div>
-                  <dt>Route</dt>
+                  <dt>{uiText("route")}</dt>
                   <dd>{routes[last.route]}</dd>
                 </div>
                 <div>
-                  <dt>{last.direction}</dt>
+                  <dt>{uiText(last.direction === "Download" ? "download" : "upload")}</dt>
                   <dd>{formatSize(last.size)}</dd>
                 </div>
                 {last.rtt !== undefined && (
                   <div>
-                    <dt>Round trip</dt>
-                    <dd>{last.rtt < 1 ? "<1 ms" : Math.round(last.rtt) + " ms"}</dd>
+                    <dt>{uiText("roundTrip")}</dt>
+                    <dd>
+                      {last.rtt < 1 ? uiText("label1Ms") : Math.round(last.rtt) + uiText("ms")}
+                    </dd>
                   </div>
                 )}
                 <div>
-                  <dt>Total time</dt>
+                  <dt>{uiText("totalTime")}</dt>
                   <dd>{formatRunTime(last.duration)}</dd>
                 </div>
                 <div>
-                  <dt>Average speed</dt>
+                  <dt>{uiText("averageSpeed")}</dt>
                   <dd>
                     {last.size
                       ? formatSize(Math.round((last.size * 1000) / last.duration)) + "/s"
@@ -100,7 +122,7 @@ export function PeerStatus({
                 </div>
               </dl>
             ) : (
-              <p>No transfers in this tab yet. Open Files, select a file and choose Download.</p>
+              <p>{uiText("noTransfersInThisTabYetOpen")}</p>
             )}
           </Surface>
         </>

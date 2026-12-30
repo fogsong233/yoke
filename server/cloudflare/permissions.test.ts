@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { WebSocket } from "@cloudflare/workers-types";
-import type { PermissionsState, PermissionsError } from "agent-team-wire/protocol/permissions";
+import type { PermissionsState, PermissionsError } from "yoke-wire/protocol/permissions";
 import { RemoteHost } from "../core/remote";
 import { Panel } from "./panel";
 import { Store } from "./store";

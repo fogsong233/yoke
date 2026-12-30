@@ -1,3 +1,4 @@
+import { t as uiText, useLocale } from "../i18n";
 import { useRef, useLayoutEffect } from "react";
 import type { StudioProps } from "./types";
 import type { useProjects } from "./useProjects";
@@ -39,6 +40,7 @@ export function Navigation({
   manual: number;
   trees: ReturnType<typeof useTreeHandles>;
 }) {
+  useLocale();
   const {
     server,
     controllers: { session, tree, inspector },
@@ -75,7 +77,7 @@ export function Navigation({
           className="drawer-shade"
           type="button"
           tabIndex={-1}
-          aria-label="Close navigation"
+          aria-label={uiText("closeNavigation")}
           onClick={hide}
         />
       )}
@@ -83,7 +85,7 @@ export function Navigation({
         className="studio-dock"
         role={drawer ? "dialog" : undefined}
         aria-modal={drawer || undefined}
-        aria-label="Navigation"
+        aria-label={uiText("navigation")}
         tabIndex={-1}
         ref={root}
         hidden={hidden}
@@ -159,7 +161,11 @@ export function Navigation({
               actions: (
                 <Tool
                   icon="plus"
-                  label={project ? `New conversation in ${project.name}` : "New chat"}
+                  label={
+                    project
+                      ? uiText("newConversationInParameter", { arg1: project.name })
+                      : "New chat"
+                  }
                   disabled={!server.connected || project?.archivedAt != null}
                   onClick={add}
                 />
@@ -202,26 +208,30 @@ export function Navigation({
         </div>
         {dock.narrow && (
           <div className="drawer-tools">
-            <Tool label="Projects" icon="projectTree" onClick={() => dock.showIndex(!dock.index)} />
-            <Tool label="Devices" icon="device" onClick={showDevices} />
-            <Tool label="Tasks" icon="tasks" onClick={() => open({ kind: "tasks" })} />
+            <Tool
+              label={uiText("projects")}
+              icon="projectTree"
+              onClick={() => dock.showIndex(!dock.index)}
+            />
+            <Tool label={uiText("devices")} icon="device" onClick={showDevices} />
+            <Tool label={uiText("tasks")} icon="tasks" onClick={() => open({ kind: "tasks" })} />
             {project && (
               <Tool
-                label="Board"
+                label={uiText("board")}
                 icon="board"
                 onClick={() => open({ kind: "board", projectId: project.id })}
               />
             )}
-            <Tool label="Settings" icon="settings" onClick={app.openSettings} />
+            <Tool label={uiText("settings")} icon="settings" onClick={app.openSettings} />
             <span className="spacer" />
-            <Tool label="Close drawer" icon="close" onClick={hide} />
+            <Tool label={uiText("closeDrawer")} icon="close" onClick={hide} />
           </div>
         )}
         <UsageBar server={server} session={session} />
       </aside>
       {!dock.narrow && !hidden && (
         <Divider
-          label="Resize sidebar"
+          label={uiText("resizeSidebar")}
           vertical
           value={dock.width}
           min={dock.columns ? 396 : 196}

@@ -3,8 +3,8 @@ import {
   searchFilter,
   type SearchFilter,
   type SearchBinding,
-} from "agent-team-wire/protocol/task-search";
-import type { PanelTool } from "agent-team-wire/protocol/panel-tools";
+} from "yoke-wire/protocol/task-search";
+import type { PanelTool } from "yoke-wire/protocol/panel-tools";
 import type { ProjectManager } from "../project/manager";
 
 export function bindSearch(

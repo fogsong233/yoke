@@ -19,8 +19,8 @@ import { mockOutbox } from "./ack-store";
 
 describe("path classification helpers", () => {
   it("classifies Windows drive paths, UNC paths, POSIX paths, and relative paths", () => {
-    expect(isWindowsAbsPath("D:\\agent-team\\foo.ts")).toBe(true);
-    expect(isWindowsAbsPath("d:/agent-team/foo.ts")).toBe(true);
+    expect(isWindowsAbsPath("D:\\yoke\\foo.ts")).toBe(true);
+    expect(isWindowsAbsPath("d:/yoke/foo.ts")).toBe(true);
     expect(isWindowsAbsPath("\\\\server\\share\\file.ts")).toBe(true);
     expect(isWindowsAbsPath("//server/share/file.ts")).toBe(true);
     expect(isWindowsAbsPath("/home/dev/foo.ts")).toBe(false);
@@ -30,7 +30,7 @@ describe("path classification helpers", () => {
     expect(isPosixAbsPath("/")).toBe(true);
     expect(isPosixAbsPath("//server/share/file.ts")).toBe(false);
     expect(isPosixAbsPath("\\\\server\\share\\file.ts")).toBe(false);
-    expect(isPosixAbsPath("D:/agent-team/foo.ts")).toBe(false);
+    expect(isPosixAbsPath("D:/yoke/foo.ts")).toBe(false);
     expect(isPosixAbsPath("notes/plan.md")).toBe(false);
 
     expect(isAbsolutePath("D:/a.ts")).toBe(true);
@@ -46,10 +46,10 @@ describe("path classification helpers", () => {
   });
 
   it("matches normalized prefixes with OS-appropriate case sensitivity and boundaries", () => {
-    expect(pathContains("D:\\Agent-Team\\", "d:/agent-team/server/foo.ts")).toBe(true);
-    expect(pathContains("D:\\agent-team", "D:/agent-team")).toBe(true);
-    expect(pathContains("D:\\", "d:/agent-team/foo.ts")).toBe(true);
-    expect(pathContains("D:\\agent-team", "D:\\agent-team-2\\foo.ts")).toBe(false);
+    expect(pathContains("D:\\Yoke\\", "d:/yoke/server/foo.ts")).toBe(true);
+    expect(pathContains("D:\\yoke", "D:/yoke")).toBe(true);
+    expect(pathContains("D:\\", "d:/yoke/foo.ts")).toBe(true);
+    expect(pathContains("D:\\yoke", "D:\\yoke-2\\foo.ts")).toBe(false);
     expect(pathContains("\\\\SERVER\\Share\\", "//server/share/docs/a.md")).toBe(true);
 
     expect(pathContains("/repo/", "/repo/src/a.ts")).toBe(true);
@@ -64,10 +64,10 @@ describe("path classification helpers", () => {
 
   it("resolves Windows file roots case-insensitively in resolveFileTarget", () => {
     const resolved = resolveFileTarget({
-      path: "d:\\AGENT-TEAM\\src\\index.ts",
+      path: "d:\\YOKE\\src\\index.ts",
       hostId: "win",
       wsId: "winWs",
-      roots: [{ label: "agent-team", path: "D:\\agent-team", hostId: "win", wsId: "winWs" }],
+      roots: [{ label: "yoke", path: "D:\\yoke", hostId: "win", wsId: "winWs" }],
     });
     expect(resolved.ws).toBe("winWs");
     expect(resolved.path).toBe("src/index.ts");
@@ -79,13 +79,13 @@ describe("resolveCrossDeviceFileOwner", () => {
   const mkWs = (id: string, over: Partial<WorkspaceLike> = {}): WorkspaceLike => ({
     id,
     hostId: "win",
-    cwd: "D:/agent-team",
+    cwd: "D:/yoke",
     ...over,
   });
   const mkProject = (id: string, over: Partial<ProjectLike> = {}): ProjectLike => ({
     id,
     hostId: "win",
-    root: "D:/agent-team",
+    root: "D:/yoke",
     leadWorkspaceId: null,
     ...over,
   });
@@ -97,15 +97,15 @@ describe("resolveCrossDeviceFileOwner", () => {
 
   it("keeps the current online directory workspace when it contains the absolute path", () => {
     const workspaces = [
-      mkWs("winLead", { cwd: "D:/agent-team", projectLink: { projectId: "p1", role: "lead" } }),
+      mkWs("winLead", { cwd: "D:/yoke", projectLink: { projectId: "p1", role: "lead" } }),
       mkWs("winWt", {
-        cwd: "D:/agent-team/.worktrees/fix",
+        cwd: "D:/yoke/.worktrees/fix",
         projectLink: { projectId: "p1", role: "worker" },
       }),
     ];
     expect(
       resolveCrossDeviceFileOwner({
-        refPath: "D:/agent-team/.worktrees/fix/src/a.ts",
+        refPath: "D:/yoke/.worktrees/fix/src/a.ts",
         sourceWsId: "winLead",
         workspaces,
         projects: [],
@@ -117,15 +117,15 @@ describe("resolveCrossDeviceFileOwner", () => {
   it("routes cross-device absolute paths to the matching online workspace and deepest worktree", () => {
     const workspaces = [
       mkWs("linuxWs", { hostId: "linux", cwd: "/home/dev/app" }),
-      mkWs("winLead", { cwd: "D:/agent-team", projectLink: { projectId: "p1", role: "lead" } }),
+      mkWs("winLead", { cwd: "D:/yoke", projectLink: { projectId: "p1", role: "lead" } }),
       mkWs("winWt", {
-        cwd: "D:/agent-team/.worktrees/fix",
+        cwd: "D:/yoke/.worktrees/fix",
         projectLink: { projectId: "p1", role: "worker" },
       }),
     ];
     expect(
       resolveCrossDeviceFileOwner({
-        refPath: "D:\\agent-team\\.worktrees\\fix\\server\\foo.ts",
+        refPath: "D:\\yoke\\.worktrees\\fix\\server\\foo.ts",
         sourceWsId: "linuxWs",
         workspaces,
         projects: [],
@@ -147,28 +147,28 @@ describe("resolveCrossDeviceFileOwner", () => {
     const workspaces = [
       mkWs("offlineDeep", {
         hostId: "winOffline",
-        cwd: "D:/agent-team/.worktrees/fix",
+        cwd: "D:/yoke/.worktrees/fix",
         projectLink: { projectId: "p1", role: "worker" },
       }),
       mkWs("archivedSame", {
         hostId: "win",
-        cwd: "D:/agent-team",
+        cwd: "D:/yoke",
         archivedAt: 1,
         projectLink: { projectId: "p1", role: "worker" },
       }),
       mkWs("otherProject", {
         hostId: "win2",
-        cwd: "D:/agent-team",
+        cwd: "D:/yoke",
         projectLink: { projectId: "p2", role: "lead" },
       }),
       mkWs("otherHostSameProject", {
         hostId: "win2",
-        cwd: "D:/agent-team",
+        cwd: "D:/yoke",
         projectLink: { projectId: "p1", role: "worker" },
       }),
       mkWs("sameHostSameProject", {
         hostId: "win",
-        cwd: "D:/agent-team",
+        cwd: "D:/yoke",
         projectLink: { projectId: "p1", role: "worker" },
       }),
       mkWs("sourceTask", {
@@ -181,7 +181,7 @@ describe("resolveCrossDeviceFileOwner", () => {
     const hosts: HostLike[] = [...onlineHosts, { id: "winOffline", connected: false }];
     expect(
       resolveCrossDeviceFileOwner({
-        refPath: "D:/agent-team/.worktrees/fix/a.ts",
+        refPath: "D:/yoke/.worktrees/fix/a.ts",
         sourceWsId: "sourceTask",
         workspaces,
         projects: [],
@@ -191,10 +191,10 @@ describe("resolveCrossDeviceFileOwner", () => {
   });
 
   it("treats unlisted hosts as available when hosts list is empty", () => {
-    const workspaces = [mkWs("winWs", { hostId: "local", cwd: "D:/agent-team" })];
+    const workspaces = [mkWs("winWs", { hostId: "local", cwd: "D:/yoke" })];
     expect(
       resolveCrossDeviceFileOwner({
-        refPath: "D:/agent-team/README.md",
+        refPath: "D:/yoke/README.md",
         sourceWsId: "missing",
         workspaces,
         projects: [],
@@ -222,10 +222,10 @@ describe("resolveCrossDeviceFileOwner", () => {
         projectLink: { projectId: "p1", role: "worker" },
       }),
     ];
-    const projects = [mkProject("p1", { root: "D:/agent-team", leadWorkspaceId: "taskLead" })];
+    const projects = [mkProject("p1", { root: "D:/yoke", leadWorkspaceId: "taskLead" })];
     expect(
       resolveCrossDeviceFileOwner({
-        refPath: "D:/agent-team/server/foo.ts",
+        refPath: "D:/yoke/server/foo.ts",
         sourceWsId: "taskLead",
         workspaces,
         projects,
@@ -236,7 +236,7 @@ describe("resolveCrossDeviceFileOwner", () => {
 
   it("opens an out-of-tree file on an online device before falling back to an offline source", () => {
     const workspaces = [
-      mkWs("offline", { hostId: "winOffline", cwd: "D:/agent-team" }),
+      mkWs("offline", { hostId: "winOffline", cwd: "D:/yoke" }),
       mkWs("online", { hostId: "win", cwd: "D:/checkout" }),
     ];
     expect(
@@ -253,7 +253,7 @@ describe("resolveCrossDeviceFileOwner", () => {
   it("falls back to same-OS workspaces outside repos, or reports unavailable", () => {
     const workspaces = [
       mkWs("linuxWs", { hostId: "linux", cwd: "/home/dev/app" }),
-      mkWs("winWs", { hostId: "win", cwd: "D:/agent-team" }),
+      mkWs("winWs", { hostId: "win", cwd: "D:/yoke" }),
     ];
     expect(
       resolveCrossDeviceFileOwner({
@@ -283,14 +283,14 @@ describe("resolveCrossDeviceFileOwner", () => {
       }),
     ).toEqual({
       kind: "unavailable",
-      reason: "No online directory workspace can open this path.",
+      reason: "offline",
     });
   });
 
   it("resolves relative paths from directory workspace or task project sibling", () => {
     const workspaces = [
       mkWs("winLead", {
-        cwd: "D:/agent-team",
+        cwd: "D:/yoke",
         projectLink: { projectId: "p1", role: "lead" },
       }),
       mkWs("taskWorker", {
@@ -328,7 +328,7 @@ describe("resolveCrossDeviceFileOwner", () => {
         projects,
         hosts: onlineHosts,
       }),
-    ).toEqual({ kind: "unavailable", reason: "The file browser needs a directory workspace." });
+    ).toEqual({ kind: "unavailable", reason: "directory_required" });
   });
 });
 
@@ -349,7 +349,7 @@ describe("cross-device and task-workspace file links in App", () => {
     id: "p1",
     hostId: "win",
     name: "Agent Team",
-    root: "D:/agent-team",
+    root: "D:/yoke",
     leadWorkspaceId: "winWs",
     createdAt: 1,
     objectives: [],
@@ -368,7 +368,7 @@ describe("cross-device and task-workspace file links in App", () => {
     name: id,
     project: "Agent Team",
     hostId: "win",
-    cwd: "D:/agent-team",
+    cwd: "D:/yoke",
     agents: [agent],
     messages: [],
     messagesLoaded: true,
@@ -437,7 +437,7 @@ describe("cross-device and task-workspace file links in App", () => {
           cwd: "",
           project: "",
           task: true,
-          messages: [message("m1", "See [foo.ts](file:///D:/agent-team/server/foo.ts#L1-L2).")],
+          messages: [message("m1", "See [foo.ts](file:///D:/yoke/server/foo.ts#L1-L2).")],
         }),
       ],
       "#/workspace/soloTask",
@@ -446,7 +446,7 @@ describe("cross-device and task-workspace file links in App", () => {
     expect(await screen.findByRole("tab", { name: "foo.ts", selected: true })).toBeTruthy();
     expect(screen.getByRole("tabpanel", { name: "foo.ts" })).toBeTruthy();
     await waitFor(() =>
-      expect(requested).toContainEqual({ ws: "winWs", path: "D:/agent-team/server/foo.ts" }),
+      expect(requested).toContainEqual({ ws: "winWs", path: "D:/yoke/server/foo.ts" }),
     );
   });
 
@@ -460,7 +460,7 @@ describe("cross-device and task-workspace file links in App", () => {
           messages: [
             message(
               "m1",
-              "Check [`foo.ts`](file:///D:/agent-team/server/foo.ts#L1-L2) and [plus](file:///D:/agent-team/a%20b/c+d.ts).",
+              "Check [`foo.ts`](file:///D:/yoke/server/foo.ts#L1-L2) and [plus](file:///D:/yoke/a%20b/c+d.ts).",
             ),
             message("m2", "From Windows: `src/origin.ts`.", {
               from: { workspaceId: "winWs", name: "winWs", role: "peer" },
@@ -472,11 +472,11 @@ describe("cross-device and task-workspace file links in App", () => {
     );
     fireEvent.click(screen.getByText("foo.ts"));
     await waitFor(() =>
-      expect(requested).toContainEqual({ ws: "winWs", path: "D:/agent-team/server/foo.ts" }),
+      expect(requested).toContainEqual({ ws: "winWs", path: "D:/yoke/server/foo.ts" }),
     );
     fireEvent.click(screen.getByText("plus"));
     await waitFor(() =>
-      expect(requested).toContainEqual({ ws: "winWs", path: "D:/agent-team/a b/c+d.ts" }),
+      expect(requested).toContainEqual({ ws: "winWs", path: "D:/yoke/a b/c+d.ts" }),
     );
     fireEvent.click(screen.getByText("src/origin.ts"));
     await waitFor(() => expect(requested).toContainEqual({ ws: "winWs", path: "src/origin.ts" }));
@@ -526,12 +526,12 @@ describe("cross-device and task-workspace file links in App", () => {
           messages: [message("m1", "Check [other](file:///home/only/linux.ts).")],
         }),
       ],
-      "#/workspace/taskWs/files/D%3A/agent-team/server/foo.ts?owner=winWs",
+      "#/workspace/taskWs/files/D%3A/yoke/server/foo.ts?owner=winWs",
     );
     expect(await screen.findByRole("tab", { name: "foo.ts", selected: true })).toBeTruthy();
     expect(screen.getByRole("tabpanel", { name: "foo.ts" })).toBeTruthy();
     await waitFor(() =>
-      expect(requested).toContainEqual({ ws: "winWs", path: "D:/agent-team/server/foo.ts" }),
+      expect(requested).toContainEqual({ ws: "winWs", path: "D:/yoke/server/foo.ts" }),
     );
     fireEvent.click(screen.getByText("other"));
     expect(

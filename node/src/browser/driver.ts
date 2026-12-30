@@ -13,7 +13,7 @@ import {
   type SurfaceHumanInput,
   type SurfacePoint,
   type SurfaceSize,
-} from "agent-team-wire/protocol/surface";
+} from "yoke-wire/protocol/surface";
 import type {
   CapturedSurfaceFrame,
   SurfaceActionContext,
@@ -642,7 +642,7 @@ export class BrowserDriver implements SurfaceDriver<BrowserAction, BrowserSnapsh
     return (
       await this.send<{ executionContextId: number }>(
         "Page.createIsolatedWorld",
-        { frameId, worldName: "agent-team-surface" },
+        { frameId, worldName: "yoke-surface" },
         operation,
       )
     ).executionContextId;

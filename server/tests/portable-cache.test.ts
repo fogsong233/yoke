@@ -8,7 +8,7 @@ import { expectPrivate, expose } from "./private-files";
 
 function fixture() {
   const base = mkdtempSync(join(tmpdir(), "portable-cache-"));
-  const file = join(base, ".agent-team", "cache", "portable.db");
+  const file = join(base, ".yoke", "cache", "portable.db");
   let cache = diskCache(base);
   const db = new DatabaseSync(file);
   onTestFinished(() => {

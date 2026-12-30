@@ -1,4 +1,4 @@
-import type { CommandInfo } from "agent-team-wire/protocol/session";
+import type { CommandInfo } from "yoke-wire/protocol/session";
 
 // Commands handled by this server (Workspace.tryHandleCommand) rather than
 // forwarded to the agent. Merged into the SDK command list for autocomplete.

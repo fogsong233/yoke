@@ -15,7 +15,7 @@ import {
   pluginViewResult,
   webAppActionResult,
   type PluginTool,
-} from "agent-team-wire/protocol/plugin";
+} from "yoke-wire/protocol/plugin";
 import { Plugins } from "../../src/plugins/runtime";
 import { runScript, testProbe } from "../../src/plugins/runner";
 import { webAppFetch } from "../../src/plugins/fetch";
@@ -104,7 +104,7 @@ function listenServer(server: http.Server | https.Server) {
 function sample(proxy?: () => string | undefined) {
   const root = mkdtempSync(join(tmpdir(), "project-plugin-net-"));
   roots.push(root);
-  cpSync(fixture, join(root, ".agent-team"), { recursive: true });
+  cpSync(fixture, join(root, ".yoke"), { recursive: true });
   const scope = { root, projectId: "net-test" };
   const plugins = new Plugins(root, undefined, proxy);
   cleanups.push(() => plugins.close());
@@ -150,7 +150,7 @@ describe("Node plugin proxy, stderr diagnostics and web_app fetch", () => {
 
     let activeProxy: string | undefined = undefined;
     const { root, scope, plugins, apply, decide } = sample(() => activeProxy);
-    const scriptPath = join(root, ".agent-team", "scripts", "status.mjs");
+    const scriptPath = join(root, ".yoke", "scripts", "status.mjs");
     writeFileSync(
       scriptPath,
       `const res = await fetch("http://93.184.216.34/ping");
@@ -272,7 +272,7 @@ console.log(JSON.stringify({ text: JSON.stringify({ envProxy: process.env.NODE_U
     const initial = await apply();
     await decide(initial, "approve");
 
-    const manifestPath = join(root, ".agent-team", "plugin.toml");
+    const manifestPath = join(root, ".yoke", "plugin.toml");
     writeFileSync(
       manifestPath,
       readFileSync(manifestPath, "utf8").replace(
