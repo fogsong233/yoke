@@ -25,7 +25,7 @@ import { cd4aConfigPath } from "./setup";
 
 type CdpParams = Record<string, unknown>;
 type CdpEvent = { method: string; params?: CdpParams; sessionId?: string };
-type CdpCommandOptions = { signal?: AbortSignal; sessionId?: string };
+type CdpCommandOptions = { signal?: AbortSignal; sessionId?: string; timeoutMs?: number };
 
 export interface CdpTransport {
   send<T = unknown>(method: string, params?: CdpParams, options?: CdpCommandOptions): Promise<T>;
@@ -36,6 +36,7 @@ export interface CdpTransport {
 
 const maxCdpPacket = 32 * 1024 * 1024;
 const cdpTimeout = 10_000;
+const browserStartupTimeout = 30_000;
 
 function record(value: unknown): value is CdpParams {
   return !!value && typeof value === "object" && !Array.isArray(value);
@@ -56,7 +57,7 @@ class JsonCdp implements CdpTransport {
   send<T>(
     method: string,
     params?: CdpParams,
-    { signal, sessionId }: CdpCommandOptions = {},
+    { signal, sessionId, timeoutMs }: CdpCommandOptions = {},
   ): Promise<T> {
     return new Promise((resolve, reject) => {
       if (this.closed) throw Error("CDP disconnected");
@@ -73,7 +74,7 @@ class JsonCdp implements CdpTransport {
         else reject(Error("CDP command failed: " + method));
       };
       const abort = () => finish();
-      const timer = setTimeout(finish, cdpTimeout);
+      const timer = setTimeout(finish, timeoutMs ?? cdpTimeout);
       timer.unref();
       this.pending.set(id, finish);
       signal?.addEventListener("abort", abort, { once: true });
@@ -562,10 +563,14 @@ export class BrowserDriver implements SurfaceDriver<BrowserAction, BrowserSnapsh
           throw Error("Selected browser page unavailable");
         targetId = selected;
       } else
-        ({ targetId } = await cdp.send<{ targetId: string }>("Target.createTarget", {
-          url: "about:blank",
-          background,
-        }));
+        ({ targetId } = await cdp.send<{ targetId: string }>(
+          "Target.createTarget",
+          {
+            url: "about:blank",
+            background,
+          },
+          connection.mode === "isolated" ? { timeoutMs: browserStartupTimeout } : undefined,
+        ));
       const { sessionId } = await cdp.send<{ sessionId: string }>("Target.attachToTarget", {
         targetId,
         flatten: true,

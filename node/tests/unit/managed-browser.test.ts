@@ -23,6 +23,7 @@ it.skipIf(!available)(
     const lifetime = new AbortController();
     const target = { hostId: "desk", surfaceId: "browser:demo" };
     const registered: string[] = [];
+    const receipts: { inputSeq: number; status: string }[] = [];
     const device = new DeviceSurfaces(
       base,
       target.hostId,
@@ -31,6 +32,11 @@ it.skipIf(!available)(
       (message) => {
         if (message.type === "surface_register")
           registered.push((message.surface as { id: string }).id);
+        if (message.type === "surface_input_receipt")
+          receipts.push({
+            inputSeq: message.inputSeq as number,
+            status: message.status as string,
+          });
       },
       restrictDirectory,
     );
@@ -74,6 +80,7 @@ it.skipIf(!available)(
         leaseId: human,
         input: { type: "navigate", url: "http://127.0.0.1:" + address.port },
       });
+      expect(receipts).toContainEqual({ inputSeq: 1, status: "applied" });
       await revoke(human);
       const leaseId = await grant("ai");
       const act = async (operation: object) =>
@@ -104,5 +111,5 @@ it.skipIf(!available)(
       });
     }
   },
-  25000,
+  45000,
 );

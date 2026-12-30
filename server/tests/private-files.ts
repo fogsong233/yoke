@@ -13,6 +13,11 @@ export function expectPrivate(...files: string[]): void {
     for (const file of files) expect(fs.statSync(file).mode & 0o777, file).toBe(0o600);
     return;
   }
+  const env: NodeJS.ProcessEnv = { ...process.env, ACL_FILES: JSON.stringify(files) };
+  // PowerShell 7 (pwsh) exports a PSModulePath incompatible with Windows PowerShell 5.1.
+  for (const key of Object.keys(env)) {
+    if (key.toLowerCase() === "psmodulepath") delete env[key];
+  }
   const result = execFileSync(
     "powershell.exe",
     [
@@ -35,7 +40,7 @@ export function expectPrivate(...files: string[]): void {
     {
       encoding: "utf8",
       windowsHide: true,
-      env: { ...process.env, ACL_FILES: JSON.stringify(files) },
+      env,
     },
   );
   expect(result.trim().split(/\r?\n/)).toEqual(files.map(() => "private"));

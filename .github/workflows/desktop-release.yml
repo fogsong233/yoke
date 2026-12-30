@@ -83,6 +83,10 @@ jobs:
           cache-dependency-path: |
             package-lock.json
             frontend/desktop/package-lock.json
+      - name: Use canonical long TEMP path on Windows
+        if: runner.os == 'Windows'
+        run: |
+          node --input-type=commonjs -e 'const fs = require("node:fs"); const path = require("node:path"); const dir = path.join(process.env.RUNNER_TEMP, "yoke-tmp"); fs.mkdirSync(dir, { recursive: true }); const real = fs.realpathSync.native(dir); fs.appendFileSync(process.env.GITHUB_ENV, "TEMP=" + real + "\nTMP=" + real + "\n");'
       - name: Install Rust
         run: rustup update stable && rustup default stable && rustup target add wasm32-unknown-unknown
       - name: Install Linux native dependencies
@@ -102,7 +106,7 @@ jobs:
         run: npm test
       - name: Run Node tests on Windows
         if: runner.os == 'Windows'
-        shell: pwsh
+        shell: powershell
         env:
           VITEST_MAX_WORKERS: "4"
         run: |
@@ -114,6 +118,7 @@ jobs:
           }
           $env:Path = "$msysTools;$env:Path"
           npm.cmd test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - run: cargo test --locked --manifest-path wire/rust/Cargo.toml
       - run: npm run build:node
       - run: npm run build:server

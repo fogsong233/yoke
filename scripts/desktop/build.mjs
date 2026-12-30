@@ -117,6 +117,10 @@ delete process.env.QODER_CLI_VERSION;
 delete process.env.QODER_CLI_PLATFORM;
 run(join(qoder, "scripts/postinstall.cjs"));
 accessSync(join(qoder, "dist/_bundled", windows ? "qoderclicn.exe" : "qoderclicn"));
+// Avionics runs Qoder in process mode (dist/_bundled/qoderclicn); prune the
+// unused worker bundle, whose musl-linked sharp prebuilds break glibc AppImage
+// dependency scanning.
+rmSync(join(qoder, "dist/_worker"), { recursive: true, force: true });
 for (const source of [
   "installer/installer.mjs",
   "installer/windows.ps1",
