@@ -68,6 +68,9 @@ tasks.withType<Test>().configureEach {
     val failures = rootProject.file("../../wire/tests/device-failures.json")
     inputs.file(failures)
     systemProperty("yoke.device.failures", failures.absolutePath)
+    val harnessSettings = rootProject.file("../../wire/tests/harness-settings.json")
+    inputs.file(harnessSettings)
+    systemProperty("yoke.harness.settings", harnessSettings.absolutePath)
 }
 
 val webview = rootProject.projectDir.resolveSibling("webview")

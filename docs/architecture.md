@@ -108,7 +108,7 @@ Node 在 [transport/device-pool.ts](../node/src/transport/device-pool.ts) 按设
 
 `server/local/library/source.ts` 校验请求并筛选响应，`Library` 通过 `server/local/workspace/local.ts` 管理项目、历史和工作区生命周期。Git 轮询跟随中心订阅。
 
-[Avionics](../avionics/README.md) 的驱动共用 ACP、MCP 和更新模块。子进程、进程组和 IPC 地址归 `avionics/src/platform/`。Windows 使用 MSYS 进程组握手，Linux 通过 `/proc` 识别进程组。各驱动自行定位可执行文件，自动更新仅适用于 `managed` 安装。`server/local/platform/` 管理私有文件权限和 MSYS 路径，`node/src/platform/` 负责 WSL 浏览器发现。
+[Avionics](../avionics/README.md) 的驱动共用 ACP、MCP 和更新模块。子进程、进程组和 IPC 地址归 `avionics/src/platform/`。Windows 使用 MSYS 进程组握手，Linux 通过 `/proc` 识别进程组。`avionics/src/harness/` 根据节点配置解析启动来源、注册自定义 ACP，并通过槽存储管理受管制品。`server/local/platform/` 管理私有文件权限和 MSYS 路径，`node/src/platform/` 负责 WSL 浏览器发现。
 
 ## 改完后怎么验证
 

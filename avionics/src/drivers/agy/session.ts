@@ -605,7 +605,7 @@ export class AgySession extends EventEmitter {
       (this.constructor as typeof AgySession).hooks?.transport?.(this, args, onLogLine) ??
       spawnAgy({
         cwd: this.config.cwd,
-        args,
+        args: [...args, ...(this.launch?.args ?? [])],
         onLogLine,
         executable: this.launch?.executable,
         env:

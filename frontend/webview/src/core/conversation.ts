@@ -23,7 +23,7 @@ export function modelsForDevice(
   device?: Pick<HostInfo, "taskChat" | "codexOnly" | "models">,
   task = false,
 ) {
-  const base = device?.models?.length ? device.models : models;
+  const base = device?.models ?? models;
   if (device?.codexOnly) return base.filter((model) => model.backend === "codex");
   return task && !device?.taskChat ? [] : base;
 }

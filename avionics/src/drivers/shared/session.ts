@@ -50,6 +50,7 @@ interface Definition {
   readonly capabilities: DriverCapabilities;
   restore(state: SessionState): NativeBackend;
   commands(cwd: string, commands: readonly CommandDescriptor[]): void;
+  launch?(overrides: DriverLaunchOptions): Promise<DriverLaunchOptions>;
 }
 
 const opaqueState = z.object({
@@ -285,11 +286,13 @@ export class NativeSession implements Session {
         signal,
       });
       signal.throwIfAborted();
+      const launch = await (this.definition.launch?.(this.launch) ?? this.launch);
+      signal.throwIfAborted();
       this.backend.setLaunch({
-        ...this.launch,
+        ...launch,
         mcpServers: this.bridge.servers,
         startupTimeoutMs: 30_000,
-        runtimeEnv: spec.env,
+        runtimeEnv: { ...launch.runtimeEnv, ...spec.env },
       });
     })().catch((error: unknown) => {
       if (this.lifetime.signal === signal) this.preparing = undefined;

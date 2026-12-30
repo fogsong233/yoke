@@ -283,6 +283,10 @@ export class CodexSession extends EventEmitter {
     return JSON.stringify([
       this.codexEnv(),
       this.config.model ? codexContextWindow(this.config.model) : null,
+      this.launch?.executable,
+      this.launch?.args,
+      this.launch?.runtimeEnv,
+      this.launch?.proxy,
     ]);
   }
 
@@ -325,6 +329,7 @@ export class CodexSession extends EventEmitter {
       spawnAppServer({
         ...(this.config.task ? taskProcess(this.config.cwd, env) : { cwd: this.config.cwd, env }),
         executable: this.launch?.executable,
+        args: this.launch?.args && [...this.launch.args],
       });
     const client: AppServerClient = new AppServerClient(transport, {
       notification: (method, params) => {
@@ -1455,13 +1460,19 @@ function changeList(changes: Array<{ path: string; kind: { type: string } }>): s
 // short-lived app-server costs no quota. Null without a ChatGPT login.
 export async function readCodexRateLimits(
   env: NodeJS.ProcessEnv = process.env,
+  launch?: NativeLaunch,
 ): Promise<RateLimitSnapshot | null> {
   let client: AppServerClient | null = null;
   const timeout = new Promise<null>((resolve) => setTimeout(() => resolve(null), 15_000).unref());
   const read = async () => {
     const transport = CodexSession.hooks?.transport
       ? null
-      : spawnAppServer({ cwd: os.tmpdir(), env });
+      : spawnAppServer({
+          cwd: os.tmpdir(),
+          env: proxyEnv(launch?.proxy, { ...env, ...launch?.runtimeEnv }),
+          executable: launch?.executable,
+          args: launch?.args && [...launch.args],
+        });
     if (!transport) return null;
     client = new AppServerClient(transport, {
       notification: () => {},

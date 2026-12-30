@@ -1,4 +1,5 @@
 import type { ApprovalRequest } from "./acp/permissions";
+import type { HarnessSource, HarnessUnavailable } from "./harness/config";
 
 export type BuiltinDriverId = "claude" | "codex" | "cursor" | "agy" | "qoder";
 export type DriverId = BuiltinDriverId | (string & {});
@@ -59,6 +60,9 @@ export interface DriverProbe {
   readonly id: DriverId;
   readonly available: boolean;
   readonly version?: string;
+  readonly source?: HarnessSource;
+  readonly executable?: string;
+  readonly code?: HarnessUnavailable;
   readonly reason?: string;
   readonly capabilities: DriverCapabilities;
   readonly accounts?: readonly string[];

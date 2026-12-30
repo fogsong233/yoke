@@ -20,7 +20,8 @@ export function spawnJsonRpc(
   if (process.platform === "win32" && /\.(?:cmd|bat)$/i.test(command)) {
     throw new Error("Use an executable or Node.js with its script entrypoint for Windows stdio");
   }
-  const child = spawn(command, args, {
+  const script = process.platform === "win32" && /\.[cm]?js$/i.test(command);
+  const child = spawn(script ? process.execPath : command, script ? [command, ...args] : args, {
     cwd: options.cwd,
     env: options.env,
     windowsHide: true,

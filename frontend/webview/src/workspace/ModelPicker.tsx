@@ -12,6 +12,12 @@ export const BACKEND_GROUPS: Array<{
   { backend: "claude", label: "Claude", defaultFolded: true },
   { backend: "qoder", label: "Qoder CN", defaultFolded: true },
   { backend: "cursor", label: "Cursor", defaultFolded: true },
+  {
+    backend: "acp",
+    get label() {
+      return uiText("harnessAddAcpGroup");
+    },
+  },
 ];
 
 export function modelsForHost(
@@ -24,7 +30,7 @@ export function modelsForHost(
     : hosts.length === 1
       ? hosts[0]
       : undefined;
-  return host?.models?.length ? host.models : fallback;
+  return host?.models ?? fallback;
 }
 
 export function defaultModelId(models: ModelOption[]): string {
@@ -52,6 +58,7 @@ function initialFolded(): Record<ModelOption["backend"], boolean> {
     codex: false,
     claude: true,
     cursor: true,
+    acp: false,
   };
 }
 

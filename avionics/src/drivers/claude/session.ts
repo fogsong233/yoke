@@ -1858,9 +1858,13 @@ export class ClaudeSession extends EventEmitter {
     };
 
     const claudeExecutable =
-      this.launch?.executable ??
-      (process.env.YOKE_CLAUDE_EXECUTABLE ?? process.env.AGENT_TEAM_CLAUDE_EXECUTABLE)?.trim();
+      this.launch?.executable ?? environmentExecutable("claude") ?? systemExecutable("claude");
     if (claudeExecutable) opts.pathToClaudeCodeExecutable = claudeExecutable;
+    const args = this.launch?.args;
+    if (args?.length) {
+      opts.spawnClaudeCodeProcess = ({ command, args: base, cwd, env, signal }) =>
+        spawn(command, [...base, ...args], { cwd, env, signal, windowsHide: true });
+    }
 
     if (this.sessionId) {
       opts.resume = this.sessionId;
@@ -1977,3 +1981,5 @@ type SdkModule = {
 function withDuration(durationMs: number | undefined): { durationMs?: number } {
   return durationMs == null ? {} : { durationMs };
 }
+import { spawn } from "node:child_process";
+import { environmentExecutable, systemExecutable } from "../../harness/executables";

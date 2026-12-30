@@ -5,6 +5,7 @@ import * as path from "path";
 import TOML from "@iarna/toml";
 import { z } from "zod";
 import { shareId } from "yoke-wire/protocol/shares";
+import { harnessConfigs } from "yoke-wire/protocol/harness";
 import {
   liveBrowser,
   nodeProxy,
@@ -293,6 +294,9 @@ export function parseConfig(raw: string): AppConfig {
       ? { plugin_env_allowlist: z.array(envVarName).parse(n.plugin_env_allowlist) }
       : {}),
     ...(n?.debug !== undefined ? { debug: z.boolean().parse(n.debug) } : {}),
+    ...(n?.allow_remote_harness_config !== undefined
+      ? { allow_remote_harness_config: z.boolean().parse(n.allow_remote_harness_config) }
+      : {}),
     ...(n?.shares !== undefined ? { shares: configuredShares.parse(n.shares) } : {}),
     id: typeof n?.id === "string" ? n.id : "local",
     url: typeof n?.url === "string" ? n.url : "",
@@ -352,6 +356,9 @@ export function parseConfig(raw: string): AppConfig {
     cursor,
     projects,
     browser,
+    ...(parsed.harnesses === undefined
+      ? {}
+      : { harnesses: harnessConfigs.parse(parsed.harnesses) }),
     ...(parsed.harness_proxy === undefined
       ? {}
       : { harnessProxy: harnessProxyOptions(parsed.harness_proxy) }),

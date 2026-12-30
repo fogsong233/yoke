@@ -140,7 +140,7 @@ export class RemoteHost implements Host, RemoteDevice {
               .object({ model: z.string().optional(), effort: z.string().optional() })
               .parse(data.projects),
             quota: z.array(z.unknown()).parse(data.quota) as QuotaEntry[],
-            models: z.array(modelOption).max(500).safeParse(data.models).data,
+            models: z.array(modelOption).max(maxNodeModels).safeParse(data.models).data,
           };
           // Channel sends the settings ACK before dispatch. Restore only
           // after it, so a large project cannot fill the registration queue.
@@ -501,3 +501,4 @@ class RemoteSession extends EventEmitter implements HostSessionHandle {
     );
   }
 }
+import { maxNodeModels } from "yoke-wire/protocol/harness";

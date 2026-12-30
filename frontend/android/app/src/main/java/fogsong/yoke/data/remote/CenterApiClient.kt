@@ -339,11 +339,13 @@ internal class CenterApiClient(
     }
 
     suspend fun patchRemoteSettings(hostId: String?, version: String, changes: JSONArray): Result<RemoteSettingsSnapshot> =
+        patchSettings(hostId, JSONObject().put("version", version).put("changes", changes))
+
+    suspend fun patchSettings(hostId: String?, payload: JSONObject): Result<RemoteSettingsSnapshot> =
         withContext(Dispatchers.IO) {
             runCatching {
                 val target = address ?: error(UiText.center_address_not_configured)
                 val query = if (hostId.isNullOrBlank()) "" else "?host=${URLEncoder.encode(hostId, "UTF-8")}"
-                val payload = JSONObject().put("version", version).put("changes", changes)
                 val req = Request.Builder()
                     .url("${target.origin}/api/settings$query")
                     .header("Origin", target.origin)

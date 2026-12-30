@@ -19,3 +19,10 @@ export * from "./proxy";
 export * from "./update/slot-store";
 export * from "./update/smoke-probe";
 export * from "./drivers";
+export * from "./harness/config";
+export {
+  HarnessRuntime,
+  isBuiltinHarness,
+  acpCapabilities,
+  type HarnessLease,
+} from "./harness/runtime";

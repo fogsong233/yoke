@@ -20,6 +20,7 @@ internal data class AgentInfo(
     val account: String? = null,
     val context: ContextUsage? = null,
     val wake: AgentWake? = null,
+    val backend: String? = null,
 ) {
     companion object {
         fun parse(obj: JSONObject?): AgentInfo? {
@@ -43,6 +44,7 @@ internal data class AgentInfo(
                 account = obj.optStringOrNull("account"),
                 context = ContextUsage.parse(obj.optJSONObject("context")),
                 wake = AgentWake.parse(obj.optJSONObject("wake")),
+                backend = obj.optStringOrNull("backend"),
             )
         }
     }
@@ -488,6 +490,7 @@ internal data class ModelOption(
     val effortLevels: List<String> = emptyList(),
     val effort: String? = null,
     val defaultEffort: String? = null,
+    val harness: String? = null,
 ) {
     companion object {
         fun parse(obj: JSONObject?): ModelOption? {
@@ -500,6 +503,7 @@ internal data class ModelOption(
                 effortLevels = obj.optJSONArray("effortLevels")?.toStrings().orEmpty(),
                 effort = obj.optStringOrNull("effort"),
                 defaultEffort = obj.optStringOrNull("defaultEffort"),
+                harness = obj.optStringOrNull("harness"),
             )
         }
     }
@@ -552,9 +556,10 @@ internal data class HostInfo(
     val peerPool: Boolean = false,
     val peerMedia: Boolean = false,
     val shares: List<SharedFolder> = emptyList(),
+    val modelsAdvertised: Boolean = models.isNotEmpty(),
 ) {
     fun availableModels(globalModels: List<ModelOption>): List<ModelOption> {
-        val base = models.ifEmpty { globalModels }
+        val base = if (modelsAdvertised) models else globalModels
         return if (codexOnly) base.filter { it.backend == "codex" } else base
     }
 
@@ -563,6 +568,7 @@ internal data class HostInfo(
             obj ?: return null
             val id = obj.optStringOrNull("id") ?: return null
             return HostInfo(
+                modelsAdvertised = obj.optJSONArray("models") != null,
                 id = id,
                 label = obj.optString("label", id),
                 type = obj.optString("type", "remote"),

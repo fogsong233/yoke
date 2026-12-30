@@ -268,6 +268,7 @@ function makeWorkspace(model: string, effort: string | undefined) {
   };
   const ws = new Workspace("ws", "t", "p", "local", RECORD_CWD, registry, cb);
   const backend = backendForModel(model);
+  if (backend === "acp") throw Error("SDK recordings require a built-in harness");
   // The recording's agent stands in for the SDK, so no real key is read.
   const providerEnv = backend === "cursor" ? { CURSOR_API_KEY: "replay" } : undefined;
   ws.addAgent("A", model, "🤖", "#888", {

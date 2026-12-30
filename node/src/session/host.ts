@@ -4,6 +4,7 @@ import { Plugins } from "../plugins/runtime";
 import type { PluginProxyConfig } from "../plugins/runner";
 import { containsSecrets } from "../plugins/snapshot";
 import { createHash } from "node:crypto";
+import { isDeepStrictEqual } from "node:util";
 import { existsSync, mkdirSync, lstatSync, chmodSync } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
 import { taskConfig } from "yoke-wire/protocol/task";
@@ -12,16 +13,24 @@ import type { ModelOption } from "yoke-wire/presets";
 import type { SessionConfig, SessionState } from "yoke-wire/protocol/session";
 import {
   BUILTIN_CAPABILITIES,
+  acpCapabilities,
   bridgeMcpServers,
   createNativeHost,
   selectProxy,
   type McpBridge,
   type NativeHostSession,
+  type DriverLaunchOptions,
+  type HarnessRuntime,
+  type HarnessLease,
   type ProxyOptions,
 } from "avionics";
 import { panelSessions } from "./panel-sessions";
 
-type LocalSession = HostSessionHandle & Pick<NativeHostSession, "setLaunch" | "setIdleReapMs">;
+type LocalSession = HostSessionHandle &
+  Pick<
+    NativeHostSession,
+    "setLaunch" | "setIdleReapMs" | "stopped" | "ready" | "hasPendingWork" | "emit"
+  >;
 
 // Keep the original key casing on Windows: Node deduplicates Path/PATH on spawn.
 export function pythonPath(env: NodeJS.ProcessEnv) {
@@ -50,6 +59,7 @@ export class LocalHost implements Host {
   readonly connected = true;
   private sessions = new Map<string, LocalSession>();
   private pluginBridges = new Map<string, McpBridge>();
+  private leases = new Map<string, HarnessLease>();
   readonly plugins?: Plugins;
   onPluginEvent?: Host["onPluginEvent"];
 
@@ -63,8 +73,14 @@ export class LocalHost implements Host {
     private readonly proxyOptions?: () => ProxyOptions | undefined,
     private readonly pluginProxy?: () => PluginProxyConfig | undefined,
     private readonly envAllowlist?: () => readonly string[] | undefined,
+    private readonly harnesses?: HarnessRuntime,
   ) {
-    this.runtime = createNativeHost({ models, sessions: panelSessions, hostTasks: true });
+    this.runtime = createNativeHost({
+      models,
+      sessions: panelSessions,
+      hostTasks: true,
+      harnesses,
+    });
     this.plugins = base
       ? new Plugins(
           base,
@@ -117,15 +133,17 @@ export class LocalHost implements Host {
     const backend = config.backend ?? "claude";
     const proxy = options && selectProxy(options, backend);
     const runtimeEnv = pythonPath(process.env);
-    if (proxy !== undefined || runtimeEnv) {
-      const launch = { proxy, runtimeEnv };
-      session.setLaunch(launch);
-    }
+    const capabilities = backend === "acp" ? acpCapabilities : BUILTIN_CAPABILITIES[backend];
+    let launch: DriverLaunchOptions = { proxy, runtimeEnv };
+    let launched = false;
+    if (proxy !== undefined || runtimeEnv) session.setLaunch(launch);
+    const send = session.send.bind(session);
+    const abort = session.abort.bind(session);
+    let updateTools: (() => Promise<void>) | undefined;
     if (this.plugins && !config.task) {
       const plugins = this.plugins;
       let scope: PluginScope | undefined;
       let bound: { projectId: string; hash: string } | undefined;
-      const send = session.send.bind(session);
       session.setPluginScope = (next) => {
         scope = next;
         if (scope) {
@@ -136,7 +154,7 @@ export class LocalHost implements Host {
           }
         }
       };
-      session.send = async (message, images) => {
+      updateTools = async () => {
         const mcp = (() => {
           try {
             return scope ? plugins.project(scope).mcp() : undefined;
@@ -149,7 +167,7 @@ export class LocalHost implements Host {
         if (identity?.projectId !== bound?.projectId || identity?.hash !== bound?.hash) {
           const next =
             mcp && identity
-              ? await bridgeMcpServers(mcp.servers, [BUILTIN_CAPABILITIES[backend].mcp[0]], {
+              ? await bridgeMcpServers(mcp.servers, [capabilities.mcp[0]], {
                   filterReply: (reply) => {
                     if (
                       containsSecrets(JSON.stringify(reply) ?? "", undefined, this.envAllowlist?.())
@@ -166,12 +184,98 @@ export class LocalHost implements Host {
           const old = this.pluginBridges.get(id);
           if (next) this.pluginBridges.set(id, next);
           else this.pluginBridges.delete(id);
-          const launch = { proxy, runtimeEnv, mcpServers: next?.servers };
-          session.setLaunch(launch);
           bound = identity;
           await old?.close();
         }
-        return send(message, images);
+      };
+    }
+    if (updateTools || this.harnesses) {
+      let pending: symbol | undefined;
+      const nativeInterrupt = session.interrupt?.bind(session);
+      session.abort = (reason) => {
+        pending = undefined;
+        abort(reason);
+      };
+      session.interrupt = () => {
+        if (pending) {
+          session.abort("user");
+          session.emit("event", { kind: "result", content: "", interrupted: true });
+          return Promise.resolve(true);
+        }
+        return nativeInterrupt?.() ?? Promise.resolve(false);
+      };
+      session.send = async (message, images) => {
+        if (pending || session.isRunning) throw Error("Session is busy");
+        const turn = Symbol();
+        pending = turn;
+        const active = () => pending === turn && this.sessions.get(id) === session;
+        try {
+          await updateTools?.();
+          if (!active()) return;
+          const harness = this.harnesses;
+          const model = session.getState().config.model;
+          const route =
+            backend === "acp"
+              ? harness?.customModels().find((item) => item.id === model)?.driver
+              : backend;
+          const selected = harness && route ? await harness.launchForTurn(route) : undefined;
+          if (!active()) return;
+          const oldLease = this.leases.get(id);
+          const lease =
+            harness && route && selected
+              ? oldLease?.path === (selected.sdkEntrypoint ?? selected.executable)
+                ? oldLease
+                : harness.retain(
+                    route,
+                    selected,
+                    () => !session.isRunning && !session.hasPendingWork,
+                  )
+              : undefined;
+          if (lease) this.leases.set(id, lease);
+          else this.leases.delete(id);
+          const next = {
+            ...selected,
+            proxy: selected?.proxy ?? proxy,
+            runtimeEnv:
+              runtimeEnv || selected?.runtimeEnv
+                ? { ...runtimeEnv, ...selected?.runtimeEnv }
+                : undefined,
+            mcpServers: this.pluginBridges.get(id)?.servers,
+          };
+          if (!isDeepStrictEqual(launch, next)) {
+            if (launched) {
+              const { mcpServers: _current, ...oldRuntime } = launch;
+              const { mcpServers: _next, ...newRuntime } = next;
+              if (backend !== "acp" && !isDeepStrictEqual(oldRuntime, newRuntime)) {
+                abort("restart");
+                await session.stopped?.();
+                if (!active()) return;
+              }
+            }
+            launch = next;
+            session.setLaunch(next);
+          }
+          if (oldLease !== lease) await oldLease?.release();
+          if (!active()) return;
+          if (lease && session.ready) {
+            try {
+              await session.ready();
+            } catch (error) {
+              if (!active()) return;
+              await lease.report(error instanceof Error ? error : new Error(String(error)));
+              throw error;
+            }
+            if (active() && (!launched || lease !== oldLease)) await lease.report();
+          }
+          if (!active()) return;
+          launched = true;
+          pending = undefined;
+          return send(message, images);
+        } catch (error) {
+          if (active()) throw error;
+        } finally {
+          if (pending === turn) pending = undefined;
+        }
       };
     }
     this.sessions.set(id, session);
@@ -199,6 +303,12 @@ export class LocalHost implements Host {
       s.setIdleReapMs?.(0);
       s.abort();
       this.sessions.delete(agentId);
+      const lease = this.leases.get(agentId);
+      this.leases.delete(agentId);
+      if (lease)
+        void Promise.resolve(s.stopped?.())
+          .then(() => lease.release())
+          .catch(() => {});
       void this.pluginBridges.get(agentId)?.close();
       this.pluginBridges.delete(agentId);
     }

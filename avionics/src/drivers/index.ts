@@ -1,4 +1,3 @@
-import { accessSync } from "node:fs";
 import type { Driver, DriverLaunchOptions } from "../session";
 import type {
   BuiltinDriverId,
@@ -7,9 +6,7 @@ import type {
   QuotaSnapshot,
   SessionSpec,
 } from "../types";
-import { errorMessage } from "../transport/json-rpc";
-import { agyBinary } from "./agy/executable";
-import { codexBinary } from "./codex/executable";
+import { HarnessRuntime } from "../harness/runtime";
 import { readCodexRateLimits } from "./codex/session";
 import { readQoderUsage } from "./qoder/session";
 import { MODEL_OPTIONS } from "../models";
@@ -64,9 +61,11 @@ export const BUILTIN_CAPABILITIES = {
 
 function driver(
   id: BuiltinDriverId,
-  probe: () => unknown,
-  quota: () => Promise<readonly QuotaSnapshot[]> = () => Promise.resolve([]),
+  runtime?: HarnessRuntime,
+  quota: (launch: DriverLaunchOptions) => Promise<readonly QuotaSnapshot[]> = () =>
+    Promise.resolve([]),
 ): Driver {
+  const harnesses = runtime ?? new HarnessRuntime();
   const capabilities = BUILTIN_CAPABILITIES[id];
   const commandLists = new Map<string, readonly CommandDescriptor[]>();
   const definition = {
@@ -74,6 +73,16 @@ function driver(
     restore: (state: SessionState) => restoreNativeSession(id, state),
     commands: (cwd: string, list: readonly CommandDescriptor[]) => {
       commandLists.set(cwd, list);
+    },
+    async launch(overrides: DriverLaunchOptions) {
+      if (overrides.executable || overrides.sdkEntrypoint) return overrides;
+      const resolved = runtime ? await runtime.launchForTurn(id) : harnesses.launch(id);
+      return {
+        ...resolved,
+        ...overrides,
+        proxy: overrides.proxy ?? resolved?.proxy,
+        runtimeEnv: { ...resolved?.runtimeEnv, ...overrides.runtimeEnv },
+      };
     },
   };
   const open = (spec: SessionSpec, launch: DriverLaunchOptions = {}) => {
@@ -83,14 +92,7 @@ function driver(
   return {
     id,
     capabilities,
-    probe() {
-      try {
-        probe();
-        return Promise.resolve({ id, capabilities, available: true });
-      } catch (error) {
-        return Promise.resolve({ id, capabilities, available: false, reason: errorMessage(error) });
-      }
-    },
+    probe: async () => ({ ...harnesses.status(id), capabilities }),
     models: () =>
       Promise.resolve(
         MODEL_OPTIONS.filter((model) => model.backend === id).map((model) => ({
@@ -103,7 +105,10 @@ function driver(
           contextWindow: model.contextWindow,
         })),
       ),
-    quota,
+    quota: async () => {
+      const launch = harnesses.launch(id);
+      return launch ? quota(launch) : [];
+    },
     commands: (cwd) => Promise.resolve(commandLists.get(cwd) ?? []),
     open,
     resume(snapshot, launch = {}) {
@@ -114,23 +119,17 @@ function driver(
   };
 }
 
-export function createClaudeDriver(): Driver {
-  return driver("claude", () => {
-    require.resolve("@anthropic-ai/claude-agent-sdk");
-    const executable = (
-      process.env.YOKE_CLAUDE_EXECUTABLE ?? process.env.AGENT_TEAM_CLAUDE_EXECUTABLE
-    )?.trim();
-    if (executable) accessSync(executable);
-  });
+export function createClaudeDriver(runtime?: HarnessRuntime): Driver {
+  return driver("claude", runtime);
 }
 
 function quotaWindow(window: RateLimitWindow | null) {
   return window && { usedPercent: window.usedPercent, resetsAt: window.resetsAt ?? undefined };
 }
 
-export function createCodexDriver(): Driver {
-  return driver("codex", codexBinary, async () => {
-    const limits = await readCodexRateLimits();
+export function createCodexDriver(runtime?: HarnessRuntime): Driver {
+  return driver("codex", runtime, async (launch) => {
+    const limits = await readCodexRateLimits(process.env, launch);
     if (!limits) return [];
     const windows = [limits.primary, limits.secondary].filter((window) => Boolean(window));
     return [
@@ -150,40 +149,36 @@ export function createCodexDriver(): Driver {
   });
 }
 
-export function createCursorDriver(): Driver {
-  return driver("cursor", () => require.resolve("@cursor/sdk"));
+export function createCursorDriver(runtime?: HarnessRuntime): Driver {
+  return driver("cursor", runtime);
 }
 
-export function createAgyDriver(): Driver {
-  return driver("agy", agyBinary);
+export function createAgyDriver(runtime?: HarnessRuntime): Driver {
+  return driver("agy", runtime);
 }
 
-export function createQoderDriver(): Driver {
-  return driver(
-    "qoder",
-    () => require.resolve("@qodercn-ai/qodercn-agent-sdk"),
-    async () => {
-      const info = await readQoderUsage();
-      const credits = info?.userQuota;
-      return credits?.remaining !== undefined && credits.total !== undefined
-        ? [
-            {
-              driver: "qoder",
-              label: "Qoder CN",
-              credits: { remaining: credits.remaining, total: credits.total },
-            },
-          ]
-        : [];
-    },
-  );
+export function createQoderDriver(runtime?: HarnessRuntime): Driver {
+  return driver("qoder", runtime, async (launch) => {
+    const info = await readQoderUsage(launch);
+    const credits = info?.userQuota;
+    return credits?.remaining !== undefined && credits.total !== undefined
+      ? [
+          {
+            driver: "qoder",
+            label: "Qoder CN",
+            credits: { remaining: credits.remaining, total: credits.total },
+          },
+        ]
+      : [];
+  });
 }
 
-export function createBuiltinDrivers(): readonly Driver[] {
+export function createBuiltinDrivers(runtime?: HarnessRuntime): readonly Driver[] {
   return [
-    createClaudeDriver(),
-    createCodexDriver(),
-    createCursorDriver(),
-    createAgyDriver(),
-    createQoderDriver(),
+    createClaudeDriver(runtime),
+    createCodexDriver(runtime),
+    createCursorDriver(runtime),
+    createAgyDriver(runtime),
+    createQoderDriver(runtime),
   ];
 }

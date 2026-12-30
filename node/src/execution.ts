@@ -6,6 +6,9 @@ import fs from "node:fs";
 import http from "node:http";
 import https from "node:https";
 import path from "node:path";
+import { HarnessRuntime } from "avionics";
+import { harnessSettingsFailure } from "yoke-wire/protocol/harness";
+import { harnessModels } from "./harnesses";
 import { WebSocket } from "ws";
 import { z } from "zod";
 import { Channel } from "yoke-wire/protocol/channel";
@@ -67,6 +70,7 @@ export class ExecutionNode {
   onDesktopChanged?: (enabled: boolean) => void;
   private quota: QuotaMonitor;
   private modelDiscovery: ModelDiscovery;
+  private harnesses: HarnessRuntime;
   private host: Host;
   private portableHost?: Host;
   private system: ReturnType<DeviceServices["system"]>;
@@ -135,8 +139,16 @@ export class ExecutionNode {
     this.channel = this.newChannel();
     const pluginProxy = () => this.config.harnessProxy?.proxy ?? this.config.node.proxy;
     const envAllowlist = () => this.config.node.plugin_env_allowlist;
+    this.harnesses = new HarnessRuntime({
+      config: () => this.config.harnesses,
+      proxies: () => this.config.harnessProxy,
+      directory: path.join(base, "harnesses"),
+      onChange: () => this.modelDiscovery.applyMerged(),
+    });
     this.modelDiscovery = new ModelDiscovery({
       ...modelOptions,
+      decorate: (models) => harnessModels(this.harnesses, models),
+      harness: this.harnesses,
       getCodexHome:
         modelOptions?.getCodexHome ??
         (modelOptions?.codexHome !== undefined ? undefined : () => this.config.node.codex_home),
@@ -157,6 +169,7 @@ export class ExecutionNode {
         () => this.config.harnessProxy,
         pluginProxy,
         envAllowlist,
+        this.harnesses,
       );
     this.host.onPluginEvent = (scope, event) =>
       this.channel.call<boolean>("plugin_event", { scope, event }, 10_000);
@@ -177,6 +190,7 @@ export class ExecutionNode {
         if (common === false) return false;
         return common?.url ?? this.config.node.proxy;
       },
+      this.harnesses,
     );
     if (this.config.node.portable && openSource) {
       this.portableHost =
@@ -191,6 +205,7 @@ export class ExecutionNode {
               () => this.config.harnessProxy,
               pluginProxy,
               envAllowlist,
+              this.harnesses,
             )
           : this.host;
       this.source = openSource(
@@ -201,6 +216,7 @@ export class ExecutionNode {
       );
     }
     this.configureIdleReap();
+    this.harnesses.prepareManaged();
     this.watch(base);
     this.connect();
   }
@@ -273,6 +289,8 @@ export class ExecutionNode {
       if (move && !rotate) throw Error("Use separate credentials for each center");
       if (move || reroute) this.agent = nodeAgent(next.node);
       this.config = next;
+      this.harnesses.prepareManaged();
+      this.modelDiscovery.applyMerged();
       this.onDesktopChanged?.(this.desktopEnabled);
       this.configureIdleReap();
       this.shares.configure(next.node.shares, this.transferScope.signal);
@@ -386,10 +404,12 @@ export class ExecutionNode {
   }
   private applySessions() {
     if (this.account && !Object.hasOwn(this.config.accounts, this.account)) this.account = null;
-    for (const { s, account } of this.sessions.values())
+    for (const { s, account } of this.sessions.values()) {
+      const config = s.getState().config;
       s.setProviderEnv?.(
-        sessionEnvironment(this.config, this.account, s.getState().config.model ?? "", account),
+        sessionEnvironment(this.config, this.account, config.model ?? "", account, config.backend),
       );
+    }
     this.publish();
   }
   private disposeSessions() {
@@ -416,6 +436,7 @@ export class ExecutionNode {
     for (const host of new Set([this.host, this.portableHost])) host?.closePlugins?.();
     this.browser.close();
     this.modelDiscovery.close();
+    void this.harnesses.close();
   }
   private publishFrame(frame: Record<string, unknown>) {
     if (frame.type === "default_account") {
@@ -489,8 +510,13 @@ export class ExecutionNode {
         return this.source.request(data);
       case "settings": {
         const body = (data as { body?: unknown }).body;
-        const result = this.services.settings(this.base, body, this.modelDiscovery.models);
-        if (body !== undefined) this.reloadConfig(true);
+        const result = this.services.settings(this.base, body, this.modelDiscovery.models, {
+          editable: this.config.node.allow_remote_harness_config === true,
+          statuses: (config) => this.harnesses.statuses(config),
+          install: (id) => this.harnesses.install(id),
+        });
+        if (body !== undefined && !harnessSettingsFailure.safeParse(result).success)
+          this.reloadConfig(true);
         return result;
       }
       case "refresh_models":
@@ -633,6 +659,7 @@ export class ExecutionNode {
           this.account,
           state.config.model ?? "",
           account,
+          state.config.backend,
         );
         const s = this.host.restoreSession(id, state);
         const entry: Entry = { s, account, machine };
@@ -754,7 +781,15 @@ export class ExecutionNode {
           return;
         case K.AGENT_MODEL:
           s.setModel?.(String(v), (b as string) || undefined, !!c);
-          s.setProviderEnv?.(sessionEnvironment(this.config, this.account, String(v), account));
+          s.setProviderEnv?.(
+            sessionEnvironment(
+              this.config,
+              this.account,
+              String(v),
+              account,
+              s.getState().config.backend,
+            ),
+          );
           return;
         case K.AGENT_EFFORT:
           return s.setEffort?.(String(v));

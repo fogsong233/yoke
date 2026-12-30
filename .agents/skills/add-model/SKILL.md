@@ -9,14 +9,14 @@ description: Add or rename a Claude, Codex, Cursor or agy model in Yoke — pres
 
 ## Claude
 
-The server runs the SDK's bundled binary, **not** the pixi/system `claude`:
+Read the target node's Harness status first. Yoke can use the system `claude`, an explicit path, or a managed CLI. To inspect the matching development SDK's bundled binary:
 
 ```bash
 grep -hoaE "claude-(fable|opus|sonnet|haiku)-[0-9a-z-]+" \
   node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude | sort -u
 ```
 
-If the id is missing: `npm install -w avionics --save-exact @anthropic-ai/claude-agent-sdk@<version>`. CLI and SDK move in lockstep on the patch number (CLI 2.1.x ↔ SDK 0.3.x), so the system CLI's version hints what to bump _to_ — never what is supported now. The SDK is `external` in `scripts/build.mjs`, so the new version is picked up at runtime after a restart (deploy skill).
+Check the selected CLI version before changing a model. If the managed release needs a newer SDK, update the development and peer ranges in `avionics/package.json`, refresh the npm lockfile, and run `node avionics/scripts/sync-releases.mjs`. The runtime receives the JavaScript SDK through `scripts/build.mjs` and the corresponding managed CLI through Avionics.
 
 Smoke test through the same path the server uses:
 
@@ -28,10 +28,10 @@ Then the preset: id, label, `backend: "claude"`, `defaultEffort`, whether it `su
 
 ## Codex
 
-The server runs the native binary of the `@openai/codex` version pinned in `avionics/package.json` (`codexBinary()` in `avionics/src/drivers/codex/executable.ts`), never a `codex` on PATH: the app-server protocol is experimental and changes with the binary. A model the pinned binary does not know needs a bump there:
+Start by checking the executable the target node resolves. A system Codex CLI can use a different app-server protocol than the version pinned for managed installs. To advance the managed version, update the peer and development pins, refresh the lockfile, and regenerate the release catalog:
 
 ```bash
-npm install -w avionics --save-exact @openai/codex@<version>
+node avionics/scripts/sync-releases.mjs
 npm run smoke:codex -- <slug>                       # prints the binary and its version, then PONG
 ```
 
@@ -49,7 +49,7 @@ Preset fields for Codex: `codexModelId` strips the `[1m]` suffix; plain ids use 
 
 ## Cursor
 
-No binary: `@cursor/sdk` runs the agent loop in the server, and what a model takes comes from the account's catalog. Reading it is one API call, not a session (behind the proxy, `NODE_USE_ENV_PROXY=1`):
+`@cursor/sdk` runs the native driver and the account's catalog describes each model. In a development checkout, reading it takes one API call (behind the proxy, `NODE_USE_ENV_PROXY=1`):
 
 ```bash
 NODE_USE_ENV_PROXY=1 CURSOR_API_KEY="$(cat ~/.cursor/api_key.txt)" node --input-type=module -e '

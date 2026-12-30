@@ -4,6 +4,7 @@ import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { parseConfig } from "../local/config/config";
 import { scopedSettings, SettingsError } from "../local/config/settings";
+import { HarnessRuntime } from "avionics";
 import {
   resolveIceOptions,
   resolveServerHost,
@@ -12,6 +13,133 @@ import {
 } from "../local/runtime";
 
 const dirs: string[] = [];
+
+describe("Harness settings", () => {
+  it("preserves independent TOML, supports nested ACP config, and does not return secrets", () => {
+    const { dir, file } = makeBase(
+      [
+        "# local information",
+        "[node]",
+        "allow_remote_harness_config = true",
+        "[harnesses.agy]",
+        "enabled = false # keep this comment",
+        "[harnesses.fixture]",
+        'driver = "acp"',
+        `executable = ${JSON.stringify(process.execPath)}`,
+        'proxy = "https://someone:example@proxy.invalid"',
+        "[harnesses.fixture.env]",
+        'OLD = "secret-old"',
+        'KEEP = "secret-keep"',
+        "[[harnesses.fixture.models]]",
+        'id = "old"',
+        "",
+      ].join("\n"),
+    );
+    const runtime = new HarnessRuntime();
+    const access = {
+      editable: true,
+      statuses: runtime.statuses.bind(runtime),
+      install: () => false,
+    };
+    const first = scopedSettings(dir, "device", undefined, undefined, access);
+    const entry = first.harnesses?.entries.find(({ status }) => status.id === "fixture");
+    expect(entry).toMatchObject({
+      status: { source: "configured", available: true },
+      config: { proxy: true },
+      envKeys: ["OLD", "KEEP"],
+    });
+    expect(JSON.stringify(first)).not.toMatch(/secret-keep|someone:example/);
+    const body = {
+      harness: {
+        action: "save",
+        id: "fixture",
+        version: first.version,
+        config: {
+          driver: "acp",
+          executable: process.execPath,
+          args: ["with spaces", ""],
+          models: [{ id: "new", label: "New ACP" }],
+        },
+        env: { OLD: null, FRESH: "new secret" },
+      },
+    };
+    expect(() => scopedSettings(dir, "center", body, undefined, access)).toThrow(SettingsError);
+    expect(() =>
+      scopedSettings(dir, "device", body, undefined, { ...access, editable: false }),
+    ).toThrow(SettingsError);
+    const saved = scopedSettings(dir, "device", body, undefined, access);
+    const raw = fs.readFileSync(file, "utf8");
+    expect(raw).toContain("enabled = false # keep this comment");
+    expect(parseConfig(raw).harnesses?.fixture).toMatchObject({
+      args: ["with spaces", ""],
+      env: { KEEP: "secret-keep", FRESH: "new secret" },
+      proxy: "https://someone:example@proxy.invalid",
+      models: [{ id: "new", label: "New ACP" }],
+    });
+    expect(JSON.stringify(saved)).not.toMatch(/new secret|secret-keep|someone:example/);
+    expect(() => scopedSettings(dir, "device", body, undefined, access)).toThrow(/changed on disk/);
+    scopedSettings(
+      dir,
+      "device",
+      { harness: { action: "remove", id: "fixture", version: saved.version } },
+      undefined,
+      access,
+    );
+    expect(Object.keys(parseConfig(fs.readFileSync(file, "utf8")).harnesses ?? {})).toEqual([
+      "agy",
+    ]);
+  });
+
+  it("checks the version and permission for install requests", () => {
+    const { dir, file } = makeBase("[harnesses.cursor]\nmode = 'managed'\n");
+    const runtime = new HarnessRuntime();
+    const calls: string[] = [];
+    const access = {
+      editable: true,
+      statuses: runtime.statuses.bind(runtime),
+      install: (id: string) => (calls.push(id), true),
+    };
+    const current = scopedSettings(dir, "device", undefined, undefined, access);
+    const body = { harness: { action: "install", id: "cursor", version: current.version } };
+    expect(() =>
+      scopedSettings(dir, "device", body, undefined, { ...access, editable: false }),
+    ).toThrow();
+    scopedSettings(dir, "device", body, undefined, access);
+    expect(calls).toEqual(["cursor"]);
+    expect(fs.readFileSync(file, "utf8")).toBe("[harnesses.cursor]\nmode = 'managed'\n");
+  });
+
+  it("edits inline Harness tables without losing the neighboring entries", () => {
+    const { dir, file } = makeBase(
+      "harnesses = { claude = { mode = 'system' }, agy = { mode = 'auto' } }\n",
+    );
+    const runtime = new HarnessRuntime();
+    const access = {
+      editable: true,
+      statuses: runtime.statuses.bind(runtime),
+      install: () => false,
+    };
+    const snapshot = scopedSettings(dir, "device", undefined, undefined, access);
+    scopedSettings(
+      dir,
+      "device",
+      {
+        harness: {
+          action: "save",
+          version: snapshot.version,
+          id: "agy",
+          config: { enabled: false },
+        },
+      },
+      undefined,
+      access,
+    );
+    expect(parseConfig(fs.readFileSync(file, "utf8")).harnesses).toEqual({
+      claude: { mode: "system" },
+      agy: { enabled: false },
+    });
+  });
+});
 function makeBase(toml: string) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agent-team-settings-"));
   dirs.push(dir);

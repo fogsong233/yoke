@@ -15,12 +15,14 @@ import { createBuiltinDrivers } from "./drivers";
 import { MODEL_OPTIONS } from "./models";
 import type { ApprovalHandler, ApprovalRequest } from "./acp/permissions";
 import type { TurnState } from "./turn-state";
+import { HarnessRuntime } from "./harness/runtime";
+import type { HarnessConfigs } from "./harness/config";
 
 export type { DispatchOptions, SchedulingOptions } from "./scheduler";
 
 export interface ModelRoute {
   readonly driver: DriverId;
-  readonly model: string;
+  readonly model?: string;
 }
 
 export type OpenSpec =
@@ -57,11 +59,26 @@ export interface AvionicsOptions extends ProxyOptions {
   readonly routes?: Readonly<Record<string, ModelRoute>>;
   readonly updater?: HarnessUpdater;
   readonly scheduling?: SchedulingOptions;
+  readonly harnesses?: HarnessConfigs;
+  readonly harnessDirectory?: string;
 }
 
 export function createAvionics(options: AvionicsOptions = {}): Avionics {
   const registry = new Map<DriverId, Driver>();
-  for (const drv of options.drivers ?? createBuiltinDrivers()) {
+  const runtime =
+    options.harnesses || options.harnessDirectory
+      ? new HarnessRuntime({
+          config: () => options.harnesses,
+          directory: options.harnessDirectory,
+          proxies: () => options,
+        })
+      : undefined;
+  const custom =
+    runtime
+      ?.ids()
+      .map((id) => runtime.acp(id))
+      .filter((driver) => driver !== undefined) ?? [];
+  for (const drv of [...(options.drivers ?? createBuiltinDrivers(runtime)), ...custom]) {
     if (registry.has(drv.id)) {
       throw new Error(`Duplicate avionics driver: ${drv.id}`);
     }
@@ -84,9 +101,12 @@ export function createAvionics(options: AvionicsOptions = {}): Avionics {
   for (const { id, backend } of MODEL_OPTIONS) {
     if (registry.has(backend)) routes.set(id, { driver: backend, model: id });
   }
+  for (const model of runtime?.customModels() ?? [])
+    routes.set(model.id, { driver: model.driver, model: model.model });
   for (const [name, { driver, model }] of Object.entries(options.routes ?? {})) {
     getDriver(driver);
-    if (!name.trim() || !model.trim()) throw new Error("Model routes require a name and model");
+    if (!name.trim() || (model !== undefined && !model.trim()))
+      throw new Error("Model routes require a name and model");
     routes.set(name, { driver, model });
   }
 
@@ -180,6 +200,7 @@ export function createAvionics(options: AvionicsOptions = {}): Avionics {
       const sessions = [...active.keys()];
       active.clear();
       await Promise.allSettled(sessions.map((s) => s.close()));
+      await runtime?.close();
     },
   };
 }

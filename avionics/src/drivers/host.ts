@@ -8,6 +8,8 @@ import { QoderSession } from "./qoder/session";
 import type { NativeBackend } from "./shared/session";
 import type { BackgroundTask, SessionConfig, SessionState } from "./shared/session-state";
 import type { NativeToolset } from "./shared/tools";
+import { AcpNativeSession } from "../acp/native-session";
+import type { HarnessRuntime } from "../harness/runtime";
 
 type Models = () => readonly ModelOption[];
 
@@ -37,6 +39,7 @@ export interface NativeHostOptions {
   readonly models?: Models;
   readonly sessions?: Readonly<Partial<Record<BuiltinDriverId, NativeSessionClass>>>;
   readonly hostTasks?: boolean;
+  readonly harnesses?: HarnessRuntime;
 }
 
 function nativeSessionClass(id: BuiltinDriverId, options: NativeHostOptions) {
@@ -55,14 +58,19 @@ export function restoreNativeSession(
 
 /** Native event interface for hosts which already own scheduling and persistence. */
 export function createNativeHost(options: NativeHostOptions = {}) {
-  const backend = (config: SessionConfig) => config.backend ?? "claude";
+  function open(config: SessionConfig, state?: SessionState): NativeHostSession {
+    const backend = config.backend ?? "claude";
+    if (backend === "acp") {
+      if (!options.harnesses) throw new Error("Custom harness registry unavailable");
+      return new AcpNativeSession(config, options.harnesses, state);
+    }
+    const Engine = nativeSessionClass(backend, options);
+    return state
+      ? Engine.fromState(state, options.models, options.hostTasks ?? false)
+      : new Engine(config, options.models, options.hostTasks ?? false);
+  }
   return {
-    open(config: SessionConfig): NativeHostSession {
-      const Engine = nativeSessionClass(backend(config), options);
-      return new Engine(config, options.models, options.hostTasks ?? false);
-    },
-    resume(state: SessionState): NativeHostSession {
-      return restoreNativeSession(backend(state.config), state, options);
-    },
+    open: (config: SessionConfig) => open(config),
+    resume: (state: SessionState) => open(state.config, state),
   };
 }

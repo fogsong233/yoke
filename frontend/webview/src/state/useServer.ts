@@ -316,6 +316,7 @@ export interface AgentInfo {
   id: string;
   name: string;
   model: string;
+  backend?: "acp";
   avatar: string;
   color: string;
   isDefault: boolean;

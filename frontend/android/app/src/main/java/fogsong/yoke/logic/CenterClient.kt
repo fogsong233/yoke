@@ -1898,6 +1898,9 @@ internal class CenterClient(
     suspend fun patchRemoteSettings(hostId: String?, version: String, changes: JSONArray): Result<RemoteSettingsSnapshot> =
         api.patchRemoteSettings(hostId, version, changes)
 
+    suspend fun patchHarnessSettings(hostId: String?, payload: JSONObject): Result<RemoteSettingsSnapshot> =
+        api.patchSettings(hostId, payload)
+
     suspend fun listRegisteredNodes(): Result<List<RegisteredNode>?> =
         api.listRegisteredNodes()
 

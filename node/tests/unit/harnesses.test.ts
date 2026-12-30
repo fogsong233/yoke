@@ -1,0 +1,99 @@
+import { createHash } from "node:crypto";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { expect, it } from "vitest";
+import { HarnessRuntime, type HarnessConfigs } from "avionics";
+import type { ModelOption } from "yoke-wire/presets";
+import { harnessModels } from "../../src/harnesses";
+import { LocalHost } from "../../src/session/host";
+
+it("reserves space for custom ACP models without truncating smaller built-in catalogs", () => {
+  const config: HarnessConfigs = Object.fromEntries(
+    Array.from({ length: 4 }, (_, i) => [
+      `fixture${i}`,
+      {
+        driver: "acp",
+        executable: process.execPath,
+        models: Array.from({ length: 64 }, (_, j) => ({ id: `model${j}` })),
+      },
+    ]),
+  );
+  const runtime = new HarnessRuntime({ config: () => config });
+  const builtin: ModelOption[] = [
+    ...Array.from({ length: 300 }, (_, i) => ({
+      id: `codex-${i}`,
+      label: `Codex ${i}`,
+      backend: "codex" as const,
+    })),
+    { id: "claude", label: "Claude", backend: "claude" },
+    { id: "cursor/example", label: "Cursor", backend: "cursor" },
+  ];
+  const models = harnessModels(runtime, builtin);
+  expect(models).toHaveLength(500);
+  expect(models.filter((model) => model.backend === "acp")).toHaveLength(256);
+  expect(models).toEqual(expect.arrayContaining(builtin.slice(-2)));
+});
+
+it("stopping a pending managed session prevents sending its prompt after installation", async () => {
+  const root = mkdtempSync(join(tmpdir(), "yoke-harness-cancel-"));
+  const marker = join(root, "launched");
+  const executable = process.platform === "win32" ? "fixture.cjs" : "fixture";
+  const payload = `#!/usr/bin/env node\nrequire('node:fs').writeFileSync(${JSON.stringify(marker)}, 'unexpected spawn');\n`;
+  let start!: () => void;
+  const started = new Promise<void>((resolve) => {
+    start = resolve;
+  });
+  let unblock!: () => void;
+  const release = new Promise<void>((resolve) => {
+    unblock = resolve;
+  });
+  const runtime = new HarnessRuntime({
+    config: () => ({ codex: { mode: "managed" } }),
+    directory: join(root, "harnesses"),
+    releases: {
+      codex: {
+        latest: async () => ({
+          version: "1",
+          url: "https://unused.invalid",
+          entrypoint: executable,
+          sha256: createHash("sha256").update(payload).digest("hex"),
+        }),
+        async download(_, file) {
+          start();
+          await release;
+          await writeFile(file, payload);
+        },
+        smoke: async () => {},
+      },
+    },
+  });
+  const host = new LocalHost(
+    () => {},
+    "local",
+    "Local",
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    runtime,
+  );
+  try {
+    const session = host.createSession("agent", { backend: "codex", cwd: root });
+    const sending = session.send("discard this prompt");
+    await started;
+    expect(await session.interrupt?.()).toBe(true);
+    unblock();
+    await sending;
+    expect(runtime.status("codex").available).toBe(true);
+    expect(existsSync(marker)).toBe(false);
+  } finally {
+    unblock();
+    host.destroySession("agent");
+    await runtime.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+}, 15000);

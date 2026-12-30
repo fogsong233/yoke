@@ -310,8 +310,11 @@ function AgentModel({
   onEffort: (effort: string) => void;
 }) {
   useLocale();
-  const backend = backendOfModel(agent.model, models);
-  const choices = models.filter((model) => model.backend === backend);
+  const backend = agent.backend ?? backendOfModel(agent.model, models);
+  const harness = models.find((model) => model.id === agent.model)?.harness;
+  const choices = models.filter(
+    (model) => model.backend === backend && (backend !== "acp" || model.harness === harness),
+  );
   const selected = choices.find((model) => model.id === agent.model);
   const label = selected?.label ?? shortModel(agent.model);
   const canSwitch = editable && choices.some((model) => model.id !== agent.model);

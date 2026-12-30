@@ -69,6 +69,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\install-yoke.ps1"
 
 无头部署先在 `config.toml` 中配置运行角色，再执行 `yoke start`。参见[配置示例](config.example.toml)。用户级 `bootstrap.toml` 只保存配置文件的绝对路径 `config_path`。在 `config.toml` 的 `[storage]` 中指定 `install_dir` 和 `data_dir`，即可将主体程序和数据都放在其他磁盘。
 
+使用 `[harnesses.<id>]` 配置每台执行设备。Yoke 默认探测本机已登录的 Agent CLI，也可指定可执行路径、安装受管运行时或添加自定义 ACP。Web 和 Android 控制端可从**设置 → 节点**查看运行状态。[Harness 配置](docs/harnesses.md)
+
 新安装使用 `.yoke/` 保存历史、项目和日志。已有数据目录可继续沿用旧布局。需要升级时，先退出托盘和独立进程，再运行 `yoke upgrade --dry-run`。详见[状态目录升级](docs/install.md#状态目录升级)。
 
 ## 从源码构建
