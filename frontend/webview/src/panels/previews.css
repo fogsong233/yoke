@@ -327,7 +327,8 @@
 .yoke-root .yoke-source[data-picked="true"] :is(.code-view-inner, .diff-inner)::after {
   top: calc(6px + var(--yoke-first-line) * 18px);
   height: calc(var(--yoke-line-count) * 18px);
-  background: var(--bg-selection);
+  background: var(--info);
+  opacity: 0.16;
   content: "";
 }
 

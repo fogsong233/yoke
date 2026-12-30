@@ -890,12 +890,23 @@ for (const name of ["Edge", "Firefox"]) {
       ].sort((a, b) => b - a);
       return (a + 0.05) / (b + 0.05);
     };
+    const readableSelection = () => {
+      const layer = document.querySelector(
+        '.yoke-source[data-picked="true"] :is(.code-view-inner, .diff-inner)',
+      );
+      if (!layer) return false;
+      const overlay = getComputedStyle(layer, "::after");
+      const opacity = Number(overlay.opacity);
+      return parseFloat(overlay.height) > 0 && opacity > 0 && opacity <= 0.25;
+    };
     await click(browser, ".canvas-content .code-gutter");
     await until(browser, shown, ".yoke-quote-ask", "Ask in chat");
+    assert.ok(await evaluate(browser, readableSelection), "Dark highlight leaves text readable");
     assert.ok((await evaluate(browser, quoteContrast)) >= 7, "Quote button readable in Dark mode");
     await click(browser, '[aria-label="Light theme"]');
     await until(browser, () => document.documentElement.dataset.theme === "light");
     assert.ok((await evaluate(browser, quoteContrast)) >= 7, "Quote button readable in Light mode");
+    assert.ok(await evaluate(browser, readableSelection), "Light highlight leaves text readable");
     await click(browser, '[aria-label="Clear line selection"]');
     await click(browser, '[aria-label="Switch project"]');
     await until(browser, shown, ".index-link", "Yoke");
@@ -947,6 +958,10 @@ for (const name of ["Edge", "Firefox"]) {
     await arrange("View as list");
     await until(browser, shown, `${tree}[aria-label="Changes list"]`);
     await click(browser, `${tree} .tree-row`, "layout.ts");
+    await click(browser, ".canvas-content .diff-add .diff-gutter");
+    await until(browser, shown, ".yoke-quote-ask", "Ask in chat");
+    assert.ok(await evaluate(browser, readableSelection), "Diff highlight leaves text readable");
+    await click(browser, '[aria-label="Clear line selection"]');
     await click(browser, ".diff-mode button", "Split");
     await until(browser, shown, ".split-diff", "const side");
     await click(browser, '[aria-label="Open Operations"]');
