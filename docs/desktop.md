@@ -48,7 +48,7 @@ npm run test:desktop
 npm run smoke:desktop
 ```
 
-`scripts/desktop/build.mjs` 使用独立节点锁文件装配 SDK，核对各平台原生包，并调用 Qoder SDK 的安装器下载和校验 Worker 与进程模式所需的 CLI。正式打包前需在 `dist/node/bin` 中提供 `yoke-desktop-native` 和同级的 `ffmpeg`，Windows 文件名带 `.exe`。前端静态资源取自 `dist/server/webview`，桌面引导页只负责本机设置。Tauri 只管理子进程和窗口，设备身份、重连、传输和 Agent 回合由现有节点加载 `wire/rust` 生成的 Wasm 驱动。登录、授权和审计仍由中心负责。
+`scripts/desktop/build.mjs` 根据节点锁文件装配核心依赖、WebRTC 原生包和 Claude、Qoder 的 JavaScript 适配依赖。Agent CLI 和 Cursor SDK 按节点配置接入。正式打包前需在 `dist/node/bin` 中提供 `yoke-desktop-native` 和同级的 `ffmpeg`，Windows 文件名带 `.exe`。前端静态资源取自 `dist/server/webview`，桌面引导页负责本机设置。Tauri 管理子进程和窗口，设备身份、重连、传输和 Agent 回合由节点及 `wire/rust` 的 Wasm 驱动。登录、授权和审计由中心负责。[Harness 配置](harnesses.md)
 
 Windows 安装器默认位于 `frontend/desktop/src-tauri/target/release/bundle/nsis` 和 `bundle/msi`，Linux 位于 `bundle/appimage` 和 `bundle/deb`。如设置 `CARGO_TARGET_DIR`，以上路径从该目录的 `release` 起算。安装和卸载验收应使用独立测试账号，确认系统应用列表、托盘启动、关闭与重开、退出后进程回收，以及配置目录在升级后仍可读取。
 
