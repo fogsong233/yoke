@@ -33,7 +33,7 @@ function nativePackage(name: string, entrypoint: string | undefined): ReleaseSou
   const release = releases[name];
   if (!release || !entrypoint) return;
   return {
-    latest: async () => ({ ...release, entrypoint }),
+    latest: () => Promise.resolve({ ...release, entrypoint }),
     install: (_release, file, dest, signal) => unpack(file, dest, signal, 1),
     smoke: cliSmoke,
   };
@@ -45,7 +45,7 @@ function cursor(): ReleaseSource | undefined {
   const native = `${sdkPackages.cursor}-${platform}`;
   if (!sdk || !releases[native]) return;
   return {
-    latest: async () => ({ ...sdk, entrypoint: cursorEntry }),
+    latest: () => Promise.resolve({ ...sdk, entrypoint: cursorEntry }),
     async install(_release, file, dest, signal) {
       const packages = join(dest, "node_modules");
       await unpack(file, join(packages, sdkPackages.cursor), signal, 1);

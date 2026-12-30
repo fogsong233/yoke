@@ -53,8 +53,8 @@ export interface CursorAgent extends Pick<SDKAgent, "agentId" | typeof Symbol.as
 let proxied = false;
 async function loadSdk(override: CursorSdk | null, entrypoint?: string): Promise<CursorSdk> {
   if (override) return override;
-  const sdk: typeof import("@cursor/sdk") = entrypoint
-    ? await import(pathToFileURL(entrypoint).href)
+  const sdk = entrypoint
+    ? ((await import(pathToFileURL(entrypoint).href)) as typeof import("@cursor/sdk"))
     : await import("@cursor/sdk");
   if (!proxied && (process.env.HTTPS_PROXY || process.env.https_proxy)) {
     if (typeof http.setGlobalProxyFromEnv === "function") http.setGlobalProxyFromEnv();

@@ -76,12 +76,13 @@ it("stopping a pending managed session prevents sending its prompt after install
     directory: join(root, "harnesses"),
     releases: {
       codex: {
-        latest: async () => ({
-          version: "1",
-          url: "https://unused.invalid",
-          entrypoint: executable,
-          sha256: createHash("sha256").update(payload).digest("hex"),
-        }),
+        latest: () =>
+          Promise.resolve({
+            version: "1",
+            url: "https://unused.invalid",
+            entrypoint: executable,
+            sha256: createHash("sha256").update(payload).digest("hex"),
+          }),
         async download(_, file) {
           start();
           await release;

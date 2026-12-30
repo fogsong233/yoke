@@ -92,7 +92,7 @@ function driver(
   return {
     id,
     capabilities,
-    probe: async () => ({ ...harnesses.status(id), capabilities }),
+    probe: () => Promise.resolve({ ...harnesses.status(id), capabilities }),
     models: () =>
       Promise.resolve(
         MODEL_OPTIONS.filter((model) => model.backend === id).map((model) => ({

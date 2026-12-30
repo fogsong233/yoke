@@ -34,14 +34,14 @@ afterEach(() => {
 it("renders a node's ACP settings and submits a structured harness request", async () => {
   const fetch = vi
     .fn<typeof globalThis.fetch>()
-    .mockImplementation(async () => Response.json(harnessFixture));
+    .mockImplementation(() => Promise.resolve(Response.json(harnessFixture)));
   vi.stubGlobal("fetch", fetch);
   render(<SettingsDialog models={[]} selectedTab="Node" onClose={() => {}} />);
   await screen.findByText("Harnesses");
   expect(screen.getByText("EXISTING_TOKEN")).toBeDefined();
-  expect(
-    (screen.getByLabelText("Proxy URL", { selector: "input" }) as HTMLInputElement).value,
-  ).toBe("");
+  expect(screen.getByLabelText<HTMLInputElement>("Proxy URL", { selector: "input" }).value).toBe(
+    "",
+  );
   fireEvent.change(screen.getByLabelText("Arguments (JSON array of strings)"), {
     target: { value: '["acp", "new arg"]' },
   });
@@ -51,7 +51,9 @@ it("renders a node's ACP settings and submits a structured harness request", asy
         screen.getByText("Harnesses").parentElement!.parentElement!,
     ).getByRole("button", { name: "Save" }),
   );
-  expect(JSON.parse(String(fetch.mock.lastCall?.[1]?.body))).toMatchObject({
+  const body = fetch.mock.lastCall?.[1]?.body;
+  if (typeof body !== "string") throw new Error("Expected a serialized Harness request");
+  expect(JSON.parse(body)).toMatchObject({
     harness: {
       action: "save",
       id: "sample",

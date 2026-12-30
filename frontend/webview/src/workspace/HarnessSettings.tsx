@@ -48,6 +48,8 @@ type FieldLabel =
   "harnessId" | "harnessLabel" | "harnessExecutable" | "harnessArgs" | "harnessModels" | "proxyUrl";
 type EditorError = "harnessInvalidFields" | "couldNotLoadSettings" | "saveFailedReloadAndTryAgain";
 
+const parseJson = (text: string): unknown => JSON.parse(text);
+
 export function HarnessSettings({ settings, version, disabled, refresh, apply }: Props) {
   const [selection, setSelection] = useState<string>(settings.entries[0]?.status.id ?? "");
   const [creating, setCreating] = useState(false);
@@ -161,8 +163,8 @@ function HarnessEditor({
                     enabled,
                     executable:
                       !cursor && mode !== "managed" ? executable.trim() || undefined : undefined,
-                    args: !cursor ? JSON.parse(args || "[]") : undefined,
-                    models: custom ? JSON.parse(models || "[]") : undefined,
+                    args: !cursor ? parseJson(args || "[]") : undefined,
+                    models: custom ? parseJson(models || "[]") : undefined,
                     proxy:
                       proxyMode === "direct"
                         ? false
@@ -172,7 +174,7 @@ function HarnessEditor({
                     auto_update: autoUpdate,
                   },
                   clearProxy: proxyMode === "inherit",
-                  env: env.trim() ? JSON.parse(env) : undefined,
+                  env: env.trim() ? parseJson(env) : undefined,
                 }
               : { action, version, id: target },
         });

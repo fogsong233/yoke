@@ -83,12 +83,13 @@ describe("harness sources", () => {
       started = resolve;
     });
     const source: ReleaseSource = {
-      latest: async () => ({
-        version,
-        url: "https://unused.invalid",
-        sha256: version === "2" ? "0".repeat(64) : SHA256,
-        entrypoint: exe("codex"),
-      }),
+      latest: () =>
+        Promise.resolve({
+          version,
+          url: "https://unused.invalid",
+          sha256: version === "2" ? "0".repeat(64) : SHA256,
+          entrypoint: exe("codex"),
+        }),
       async download(_, file) {
         writes++;
         started();
@@ -151,12 +152,13 @@ describe("harness sources", () => {
     let version = "1";
     const sources = {
       codex: {
-        latest: async () => ({
-          version,
-          url: "https://unused.invalid",
-          sha256: createHash("sha256").update(payload).digest("hex"),
-          entrypoint: exe("codex"),
-        }),
+        latest: () =>
+          Promise.resolve({
+            version,
+            url: "https://unused.invalid",
+            sha256: createHash("sha256").update(payload).digest("hex"),
+            entrypoint: exe("codex"),
+          }),
         download: async (_release, file) => writeFile(file, payload),
         smoke: async () => {},
       } satisfies ReleaseSource,
