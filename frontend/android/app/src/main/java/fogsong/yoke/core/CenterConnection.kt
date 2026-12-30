@@ -26,7 +26,7 @@ import okhttp3.WebSocketListener
 import okio.ByteString
 import org.json.JSONObject
 
-internal const val RECOMMENDED_CENTER = "https://agent-team-center.fogsong233.workers.dev"
+internal const val RECOMMENDED_CENTER = "https://yoke.example.com"
 
 internal data class CenterAddress(val url: String, val origin: String) {
     val nodeUrl get() = origin.replaceFirst("http", "ws") + DeviceKernel.NODE_PATH
