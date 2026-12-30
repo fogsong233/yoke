@@ -45,6 +45,10 @@
 
 `avionics` 和 `wire` 各自独立。Node 使用 `avionics`、`avionics/compat` 和 Wire。两个中心和 Web 都依赖 Wire。Wire 通过 Web API、Zod 和内置 Wasm 在多个环境运行，宿主负责套接字和 WebRTC 实现。跨包组装在 `scripts/` 完成，独立中心和执行节点在各自入口检查角色配置。
 
+新应用统一通过 `createAvionics()` 按模型打开或恢复会话，使用 `session.dispatch()` 派发回合。ACP 服务端也使用该入口。调度器管理排队和名额，驱动提供后台任务、唤醒及用量，回合句柄按调用 ID 和子 Agent 层级维护工具状态。ACP 和独立 agy 共享交互审批，审批结果只对当前请求有效。项目工具授权仍由中心判断。
+
+Node 的 `LocalHost` 通过 `createNativeHost()` 复用同一套原生驱动注册和恢复逻辑。`node/src/session/panel-sessions.ts` 提供项目特有的展示、任务和模型适配。原生宿主保留图片、动态工具和唤醒事件，由中心统一排队。独立应用消费的原始工具数据只在库内传递，不进入面板的 Wire 事件。新增后端先在 Avionics 声明能力并实现适配，调用方无需复制创建和恢复分支。
+
 两个中心共用 [ServerCore](../server/core/center.ts)，负责初始状态、设备资料库合并、断线恢复和远端 Git 扫描。`remote.ts` 代理远端会话，`libraries.ts` 路由设备资料库请求。本地适配器提供 Git、文件监听和 TOML 存储，Cloudflare 适配器保存项目数据并把仓库请求交给目标节点。
 
 ## Studio 的状态边界

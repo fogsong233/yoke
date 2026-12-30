@@ -263,6 +263,73 @@ function fleet(scheduling?: SchedulingOptions, cleanup = Promise.resolve()) {
 }
 
 describe("multi-agent dispatch", () => {
+  it("projects queued and running work without storing it in the resume snapshot", async () => {
+    const { avionics, open, finish, turns } = fleet({ concurrency: 1 });
+    const session = open();
+    const first = await session.dispatch({ text: "one" });
+    const second = session.dispatch({ text: "two" });
+    turns
+      .get("one")!
+      .emit({ kind: "tool_use", toolUseId: "read", toolName: "Read", content: "read" });
+    expect(session.state()).toMatchObject({
+      queued: 1,
+      closed: false,
+      pendingApprovals: [],
+      turns: [first.state()],
+    });
+    expect(session.snapshot()).not.toHaveProperty("turns");
+    finish("one");
+    const next = await second;
+    expect(session.state()).toMatchObject({ queued: 0, turns: [next.state()] });
+    expect(first.state().tools[0].status).toBe("incomplete");
+    await avionics.dispose();
+    expect(session.state()).toMatchObject({ closed: true, queued: 0, turns: [] });
+    await expect(session.dispatch({ text: "after" })).rejects.toThrow(/closed/);
+  });
+
+  it.each([true, false])(
+    "holds the slot until a late interrupt settles (accepted: %s) and leaves the next turn alone",
+    async (accepted) => {
+      const driver = makeFakeDriver("slow", []);
+      let complete!: (accepted: boolean) => void;
+      const cleanup = new Promise<boolean>((resolve) => {
+        complete = resolve;
+      });
+      const abort = vi.fn(() => Promise.resolve());
+      const one = new BaseTurnHandle("one");
+      const two = new BaseTurnHandle("two");
+      const app = createAvionics({
+        scheduling: { concurrency: 1 },
+        drivers: [
+          {
+            ...driver,
+            open: (spec) => ({
+              ...driver.open(spec),
+              interrupt: () => cleanup,
+              abort,
+              send: (input) => (input.text === "one" ? one : two),
+            }),
+          },
+        ],
+      });
+      const session = app.open({ driver: "slow", cwd: process.cwd() });
+      const peer = app.open({ driver: "slow", cwd: process.cwd() });
+      const stop = new AbortController();
+      await session.dispatch({ text: "one" }, { signal: stop.signal, cancellation: "interrupt" });
+      const next = session.dispatch({ text: "two" });
+      stop.abort();
+      one.finish({ content: "one", interrupted: accepted });
+      await setImmediate();
+      expect(session.state()).toMatchObject({ queued: 1, turns: [] });
+      expect(() => peer.send({ text: "peer" })).toThrow(/concurrency/);
+      complete(accepted);
+      expect(await next).toBe(two);
+      expect(abort).not.toHaveBeenCalled();
+      two.finish({ content: "two", interrupted: false });
+      await app.dispose();
+    },
+  );
+
   it("shares slots with send, rotates ready sessions and does not block unrelated drivers", async () => {
     const { avionics, open, calls, finish } = fleet({ concurrency: 2, perDriver: { a: 1 } });
     const a = open();

@@ -2,6 +2,7 @@ import { launchDaemon } from "./daemon";
 import { IdleReaper } from "../shared/idle-reaper";
 import type { SessionConfig, SessionState, StreamEvent } from "../shared/session-state";
 import { EventEmitter } from "node:events";
+import { emitTool, type ToolDetails } from "../shared/tool-event";
 import type { SDKMessage } from "@qodercn-ai/qodercn-agent-sdk";
 import { formatToolUse, extractToolInput, toolResultText } from "../shared/events";
 import { toolContent, type NativeToolset } from "../shared/tools";
@@ -247,16 +248,25 @@ export class QoderSession extends EventEmitter {
     const send = (event: StreamEvent) => this.emit("event", event);
     let terminal: StreamEvent = { kind: "error", content: "Qoder CN closed without a result" };
     const pending = new Map<string, number>();
-    const finishTool = (toolUseId: string | undefined, content: string, isError?: boolean) => {
+    const finishTool = (
+      toolUseId: string | undefined,
+      content: string,
+      isError: boolean | undefined,
+      details: ToolDetails,
+    ) => {
       const startTime = toolUseId ? pending.get(toolUseId) : undefined;
       if (toolUseId) pending.delete(toolUseId);
-      send({
-        kind: "tool_result",
-        toolUseId,
-        content,
-        isError,
-        durationMs: startTime === undefined ? undefined : Date.now() - startTime,
-      });
+      emitTool(
+        this,
+        {
+          kind: "tool_result",
+          toolUseId,
+          content,
+          isError,
+          durationMs: startTime === undefined ? undefined : Date.now() - startTime,
+        },
+        details,
+      );
     };
     let streamed = false;
     let step = 0;
@@ -295,18 +305,24 @@ export class QoderSession extends EventEmitter {
                   : b;
               const startedAt = Date.now();
               if (b.id) pending.set(b.id, startedAt);
-              send({
-                kind: "tool_use",
-                toolUseId: b.id,
-                toolName: call.name,
-                content: this.formatToolUse(call),
-                toolInput: extractToolInput(call),
-                startedAt,
-                step: ++step,
-              });
+              emitTool(
+                this,
+                {
+                  kind: "tool_use",
+                  toolUseId: b.id,
+                  toolName: call.name,
+                  content: this.formatToolUse(call),
+                  toolInput: extractToolInput(call),
+                  startedAt,
+                  step: ++step,
+                },
+                { rawInput: call.input, sourceName: call.name },
+              );
             }
             if (b.type === "tool_result")
-              finishTool(b.tool_use_id, toolResultText(b.content), b.is_error);
+              finishTool(b.tool_use_id, toolResultText(b.content), b.is_error, {
+                rawOutput: b.content,
+              });
           }
         }
         if (f.type === "result") {
@@ -330,6 +346,7 @@ export class QoderSession extends EventEmitter {
           id,
           controller.signal.aborted ? "Interrupted" : "Qoder CN closed without a tool result",
           true,
+          { status: controller.signal.aborted ? "cancelled" : "incomplete" },
         );
       this.active = null;
       this.reaper.refresh();

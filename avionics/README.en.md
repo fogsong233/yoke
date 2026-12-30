@@ -19,13 +19,13 @@ const app = createAvionics({
 });
 try {
   const session = app.open({ model: "reviewer", cwd: process.cwd() });
-  const turn = await app.dispatch(session, { text: "Summarize this project." });
+  const turn = await session.dispatch({ text: "Summarize this project." });
   for await (const event of turn) {
     if (event.kind === "text_delta") process.stdout.write(event.content);
   }
   const result = await turn.result;
   if (result.error) throw new Error(result.error);
-  console.log(turn.metrics, session.state().usage);
+  console.log(turn.state().tools, turn.metrics, session.state().usage);
 } finally {
   await app.dispose();
 }
@@ -37,6 +37,22 @@ try {
 - `open({ model, cwd })` resolves exact names in the built-in catalog or your `routes`. A route takes precedence. Unknown names fail before a process starts. Use `open({ driver, model, cwd })` to pass a driver-specific model ID directly. A custom driver requires a route or an explicit driver.
 - Configure per-session `effort`, `fast`, environment, MCP servers and proxies. Use the driver’s model ID for `session.configure()`. To change drivers, open a new session. `app.resume(session.snapshot(), { mcpServers })` keeps the resolved driver and model. Protect snapshots as private data. They can contain environment settings. Restore proxies and MCP bindings through launch options.
 - `dispatch` queues work fairly across sessions and drivers. `session.send` starts immediately or fails if no slot is available. Use `dispatch(session, input, { signal })` to cancel an individual request.
+
+### Turns, tools and approvals
+
+Use `session.dispatch(input, { signal, cancellation: "interrupt" })` for a cooperative interruption with an abort fallback. This can preserve a connection to an ACP agent without session loading. Cancellation defaults to `"abort"`. A queued request is withdrawn before launch in either mode.
+
+`turn.on(listener)` replays buffered events synchronously and then delivers live events in order. Call the returned function to unsubscribe. Async iteration remains available. Skip full text and thinking blocks marked `streamed: true` when appending chunks. Use `turn.result` for the final answer. Custom drivers should return `BaseTurnHandle` or implement the full `TurnHandle` including `state()` and `on()`.
+
+`turn.state()` exposes the turn status, tools and nested agents. Calls are keyed by `toolUseId` within each agent. Unidentified calls remain in the event stream. Use `isToolActive(call)` to detect unfinished work. An `incomplete` call had no observed terminal result. Treat optional `rawInput` and `rawOutput` as sensitive read-only data. A display label (`toolName`) or a provider identifier (`sourceName`) alone cannot authorize a call. `session.state()` tracks the queue depth, dispatched turns, pending approvals, usage, background tasks and wake schedule. A resume snapshot excludes the queue, tool events and approval handlers.
+
+Use `defineTool({ name, description, shape: { id: z.string() }, call: ({ id }, signal) => lookup(id, signal), maxResultBytes: 2048 })` with Zod 4 and a host-provided lookup. Pass the resulting tool to an in-process MCP server. The same schema drives publication and strict validation. The optional byte limit applies to returned UTF-8 text, including a truncation marker. Omit it when clients need the complete response.
+
+Generic ACP and standalone agy declare `capabilities.approval === "prompt"`. Set `approve(request, signal)` in `createAvionics` or the launch options for `open` and `resume`. Return an offered member of `request.options` or cancel with `null`. Missing handlers, invalid options, exceptions, changed inputs and finished or interrupted calls cancel pending decisions. Dismiss the prompt when the signal aborts. This covers requests the harness actually sends. The host remains responsible for execution isolation and access control.
+
+### Serving ACP
+
+Use `createAcpServer(transport, { avionics: app, spec })` with a trusted, authenticated, bidirectional JSON-RPC transport supplied by the host. This adapter supports initialization, new sessions, text prompts, streaming updates, cancellation and close. The peer must request the exact absolute `spec.cwd` and an empty list of MCP servers. The host controls the model and tools. Keep local approvals unless a trusted peer should decide via `forwardPermissions: true`. The default `maxSessions` is 32 per connection. Call `await server.close()` and dispose the application separately. The server does not offer history loading, image prompts, filesystem access or terminal methods.
 
 ### Measuring cost
 

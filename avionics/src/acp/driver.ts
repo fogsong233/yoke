@@ -1,4 +1,6 @@
 import { AcpConnection, ACP_PROTOCOL_VERSION } from "./connection";
+import { AcpPermissions, answerClientRequest } from "./permissions";
+import { isToolActive } from "../turn-state";
 import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { extname } from "node:path";
@@ -100,6 +102,7 @@ interface RunningTurn {
   startedAt: number;
   interrupted: boolean;
   prompting: boolean;
+  permissions?: AcpPermissions;
   controller: AbortController;
   timer?: NodeJS.Timeout;
 }
@@ -107,7 +110,6 @@ interface RunningTurn {
 class AcpSession implements Session {
   private readonly localId = randomUUID();
   private readonly events = new Set<(event: AvionicsEvent) => void>();
-  private readonly tools = new Map<string, number>();
   private process?: Transport;
   private rpc?: AcpConnection;
   private bridge?: McpBridge;
@@ -174,16 +176,17 @@ class AcpSession implements Session {
     signal.throwIfAborted();
     this.startupCommands = undefined;
     const transport = this.start(spec);
-    const rpc = new AcpConnection(transport, {
+    const rpc: AcpConnection = new AcpConnection(transport, {
       notification: (method, params) => {
         if (this.rpc === rpc && method === "session/update") this.update(params);
       },
-      request: (method) => {
-        if (method === "session/request_permission") {
-          return Promise.resolve({ outcome: { outcome: "cancelled" } });
-        }
-        return Promise.reject(new Error(`Unsupported ACP client method ${method}`));
-      },
+      request: (method, params, connection) =>
+        answerClientRequest(
+          method,
+          params,
+          connection,
+          this.rpc === rpc ? this.turn?.permissions : undefined,
+        ),
       close: () => {
         queueMicrotask(() => {
           if (this.rpc === rpc) void this.disconnect();
@@ -331,7 +334,6 @@ class AcpSession implements Session {
   }
 
   private async prompt(input: TurnInput, turn: RunningTurn): Promise<void> {
-    this.tools.clear();
     let event: AvionicsEvent;
     try {
       await this.ready();
@@ -353,6 +355,24 @@ class AcpSession implements Session {
       ];
       signal.throwIfAborted();
       turn.prompting = true;
+      if (this.launch.approve) {
+        turn.permissions = new AcpPermissions(
+          this.driver,
+          this.sessionId,
+          this.launch.approve,
+          (id) => {
+            const tool = turn.handle.tool(id);
+            return (
+              tool && {
+                done: !isToolActive(tool),
+                sourceName: tool.sourceName,
+                title: tool.toolName,
+                rawInput: tool.rawInput,
+              }
+            );
+          },
+        );
+      }
       const result = await this.rpc!.request<{
         stopReason?: string;
         usage?: Record<string, unknown>;
@@ -378,16 +398,20 @@ class AcpSession implements Session {
         : { kind: "error", content: errorMessage(error) };
     }
     clearTimeout(turn.timer);
-    for (const [toolUseId, startedAt] of this.tools) {
+    turn.prompting = false;
+    turn.permissions?.close();
+    const cancelled = event.kind === "result" && event.interrupted;
+    for (const tool of turn.handle.state().tools) {
+      if (!isToolActive(tool)) continue;
       this.emit({
         kind: "tool_result",
-        toolUseId,
-        content: turn.interrupted ? "Interrupted" : "Tool did not finish",
+        toolUseId: tool.toolUseId,
+        content: cancelled ? "Interrupted" : "Tool did not finish",
+        status: cancelled ? "cancelled" : "incomplete",
         isError: true,
-        durationMs: Date.now() - startedAt,
+        durationMs: tool.startedAt !== undefined ? Date.now() - tool.startedAt : undefined,
       });
     }
-    this.tools.clear();
     this.usage = {
       ...this.usage,
       turns: this.usage.turns + 1,
@@ -443,38 +467,72 @@ class AcpSession implements Session {
       this.context = { tokens: update.used, window: update.size };
     }
     if (update.sessionUpdate === "tool_call" || update.sessionUpdate === "tool_call_update")
-      this.tool(update);
+      this.tool(this.turn, update);
   }
 
-  private tool(update: Record<string, unknown>): void {
+  private tool(turn: RunningTurn, update: Record<string, unknown>): void {
     const toolUseId = update.toolCallId;
-    if (typeof toolUseId !== "string") return;
-    if (update.sessionUpdate === "tool_call" && !this.tools.has(toolUseId)) {
-      const title = typeof update.title === "string" ? update.title : "Tool";
-      const startedAt = Date.now();
-      this.tools.set(toolUseId, startedAt);
-      this.emit({ kind: "tool_use", toolUseId, toolName: title, content: title, startedAt });
+    if (typeof toolUseId !== "string" || !toolUseId) return;
+    const previous = turn.handle.tool(toolUseId);
+    if (previous && !isToolActive(previous)) return;
+    const title = typeof update.title === "string" ? update.title : undefined;
+    const name = typeof update.name === "string" ? update.name : undefined;
+    const rawInput = update.rawInput ?? undefined;
+    const status = update.status;
+    const finished = status === "completed" || status === "failed" || status === "cancelled";
+    if (finished) turn.permissions?.finish(toolUseId);
+    else turn.permissions?.update(toolUseId, { sourceName: name, title, rawInput });
+    const starting = !previous && update.sessionUpdate === "tool_call";
+    if (!previous && !starting && !finished) return;
+    const rawOutput = update.rawOutput ?? undefined;
+    let startedAt = previous?.startedAt;
+    if (starting) {
+      startedAt = Date.now();
+      const toolName = title ?? name ?? "Tool";
+      this.emit({
+        kind: "tool_use",
+        toolUseId,
+        toolName,
+        sourceName: name,
+        content: toolName,
+        rawInput,
+        status: status === "in_progress" ? "in_progress" : "pending",
+        startedAt,
+      });
     }
-    const startedAt = this.tools.get(toolUseId);
-    if (startedAt === undefined || (update.status !== "completed" && update.status !== "failed"))
+    const content = Array.isArray(update.content)
+      ? update.content
+          .map((value) => asRecord(asRecord(value).content).text)
+          .filter((value): value is string => typeof value === "string")
+          .join("\n")
+      : undefined;
+    if (!finished) {
+      if (previous || content !== undefined || rawOutput !== undefined) {
+        this.emit({
+          kind: "tool_progress",
+          toolUseId,
+          toolName: title,
+          sourceName: name,
+          content: content ?? title,
+          rawInput,
+          rawOutput,
+          status: status === "in_progress" || status === "pending" ? status : undefined,
+        });
+      }
       return;
-    this.tools.delete(toolUseId);
-    const content = (Array.isArray(update.content) ? update.content : [])
-      .map((value) => asRecord(asRecord(value).content).text)
-      .filter((value): value is string => typeof value === "string")
-      .join("\n");
+    }
+    const output = rawOutput ?? previous?.rawOutput;
     this.emit({
       kind: "tool_result",
       toolUseId,
-      content:
-        content ||
-        (update.rawOutput === undefined
-          ? ""
-          : typeof update.rawOutput === "string"
-            ? update.rawOutput
-            : JSON.stringify(update.rawOutput)),
-      isError: update.status === "failed",
-      durationMs: Date.now() - startedAt,
+      toolName: title,
+      sourceName: name,
+      status,
+      rawInput,
+      rawOutput: output,
+      content: content || (typeof output === "string" ? output : ""),
+      isError: status !== "completed",
+      durationMs: startedAt === undefined ? undefined : Date.now() - startedAt,
     });
   }
 
@@ -491,6 +549,7 @@ class AcpSession implements Session {
     const turn = this.turn;
     if (!turn || turn.interrupted) return Promise.resolve(false);
     turn.interrupted = true;
+    turn.permissions?.close();
     if (turn.prompting && this.sessionId) {
       this.rpc?.cancel(this.sessionId);
       turn.timer = setTimeout(() => {
@@ -506,6 +565,7 @@ class AcpSession implements Session {
     const turn = this.turn;
     if (turn) {
       turn.interrupted = true;
+      turn.permissions?.close();
       turn.controller.abort(new Error("ACP turn aborted"));
     }
     await this.disconnect();
@@ -553,6 +613,7 @@ class AcpSession implements Session {
       context: this.context ?? null,
       usage: this.usage,
       backgroundTasks: [],
+      pendingApprovals: this.turn?.permissions?.requests ?? [],
       wake: null,
       driverVersion: this.version,
     };
@@ -576,7 +637,8 @@ class AcpSession implements Session {
 }
 
 export function createAcpDriver(definition: AcpDriverSpec): Driver {
-  const { id, capabilities } = definition;
+  const { id } = definition;
+  const capabilities = { ...definition.capabilities, approval: "prompt" as const };
   const open = (
     spec: SessionSpec,
     launch: DriverLaunchOptions = {},
@@ -584,7 +646,7 @@ export function createAcpDriver(definition: AcpDriverSpec): Driver {
   ) => {
     if (spec.driver !== id || (snapshot && snapshot.driver !== id))
       throw new Error("ACP driver mismatch");
-    return new AcpSession(definition, spec, launch, snapshot);
+    return new AcpSession({ ...definition, capabilities }, spec, launch, snapshot);
   };
   return {
     id,

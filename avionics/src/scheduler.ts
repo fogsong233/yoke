@@ -8,6 +8,11 @@ export interface SchedulingOptions {
   readonly maxQueued?: number;
 }
 
+export interface DispatchOptions {
+  readonly signal?: AbortSignal;
+  readonly cancellation?: "abort" | "interrupt";
+}
+
 interface Request {
   start(): void;
   cancel(error: Error): void;
@@ -20,6 +25,7 @@ interface DriverQueue {
 }
 
 interface SessionQueue {
+  turns: Set<TurnHandle>;
   driver: DriverQueue;
   session: Session;
   running: number;
@@ -62,19 +68,33 @@ export class TurnScheduler {
       driver = { limit: this.concurrency, running: 0, ready: new Set() };
       this.drivers.set(session.driver, driver);
     }
-    const queue: SessionQueue = { session, driver, running: 0, pending: new Set() };
+    const queue: SessionQueue = {
+      session,
+      driver,
+      running: 0,
+      pending: new Set(),
+      turns: new Set(),
+    };
     let closing: Promise<void> | undefined;
     const cancelAll = () => {
       for (const request of queue.pending) request.cancel(cancelled());
     };
     return {
+      state: () => ({
+        closed: !!closing,
+        queued: queue.pending.size,
+        turns: Array.from(queue.turns, (turn) => turn.state()),
+      }),
       send: (input: TurnInput) => {
         if (closing) throw new Error("Session is closed");
         if (queue.dispatched || queue.pending.size || queue.stopping)
           throw new Error("Session is busy");
         return this.start(queue, input, false);
       },
-      dispatch: (input: TurnInput, signal?: AbortSignal) => this.dispatch(queue, input, signal),
+      dispatch: (input: TurnInput, options?: DispatchOptions) =>
+        closing
+          ? Promise.reject(new Error("Session is closed"))
+          : this.dispatch(queue, input, options),
       abort: (reason?: AbortReason) => {
         cancelAll();
         return this.abort(queue, reason);
@@ -103,7 +123,13 @@ export class TurnScheduler {
     return stopping;
   }
 
-  private start(queue: SessionQueue, input: TurnInput, dispatched: boolean, signal?: AbortSignal) {
+  private start(
+    queue: SessionQueue,
+    input: TurnInput,
+    dispatched: boolean,
+    options?: DispatchOptions,
+  ) {
+    const signal = options?.signal;
     if (!this.capacity(queue.driver)) throw new Error("Turn concurrency limit reached");
     this.running++;
     queue.driver.running++;
@@ -117,14 +143,27 @@ export class TurnScheduler {
       queue.dispatched = false;
       this.refresh(queue);
     };
-    const abort = () => void this.abort(queue, "user").catch(() => {});
-    const finish = () => {
-      signal?.removeEventListener("abort", abort);
-      if (queue.stopping) void queue.stopping.then(release, release);
-      else release();
-    };
     try {
       const turn = queue.session.send(input);
+      queue.turns.add(turn);
+      const cancel = async () => {
+        if (options?.cancellation === "interrupt") {
+          const accepted = await queue.session.interrupt().catch(() => false);
+          if (accepted || !queue.turns.has(turn)) return;
+        }
+        await this.abort(queue, "user");
+      };
+      let cancellation: Promise<void> | undefined;
+      const abort = () => {
+        cancellation = cancel().catch(() => {});
+      };
+      const finish = async () => {
+        queue.turns.delete(turn);
+        signal?.removeEventListener("abort", abort);
+        if (cancellation || queue.stopping)
+          await Promise.allSettled([cancellation, queue.stopping]);
+        release();
+      };
       void turn.result.then(finish, finish);
       if (signal?.aborted) abort();
       else signal?.addEventListener("abort", abort, { once: true });
@@ -138,12 +177,13 @@ export class TurnScheduler {
   private dispatch(
     queue: SessionQueue,
     input: TurnInput,
-    signal?: AbortSignal,
+    options: DispatchOptions = {},
   ): Promise<TurnHandle> {
+    const { signal } = options;
     return new Promise<TurnHandle>((resolve, reject) => {
       if (signal?.aborted) throw cancelled(signal);
       if (!queue.running && !queue.stopping && !queue.pending.size && this.capacity(queue.driver)) {
-        resolve(this.start(queue, input, true, signal));
+        resolve(this.start(queue, input, true, options));
         return;
       }
       if (this.queued >= this.maxQueued) throw new Error("Turn queue is full");
@@ -158,7 +198,7 @@ export class TurnScheduler {
         start: AsyncLocalStorage.bind(() => {
           remove();
           try {
-            resolve(this.start(queue, input, true, signal));
+            resolve(this.start(queue, input, true, options));
           } catch (error) {
             reject(error instanceof Error ? error : new Error(String(error)));
           }

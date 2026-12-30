@@ -20,6 +20,7 @@ import type {
 } from "../../types";
 import type { SessionConfig, SessionState, StreamEvent, SubAgentInfo } from "./session-state";
 import type { NativeLaunch } from "./launch";
+import { nativeToolEvent, type ToolDetails } from "./tool-event";
 
 export interface NativeBackend extends EventEmitter {
   sessionId: string | null;
@@ -32,6 +33,7 @@ export interface NativeBackend extends EventEmitter {
   readonly effectiveEffort?: string | null;
   readonly canSteer?: boolean;
   readonly interruptPending?: boolean;
+  readonly pendingApprovals?: ReturnType<Session["state"]>["pendingApprovals"];
   send(text: string): Promise<void>;
   steer?(text: string, inputId: string): Promise<boolean>;
   interrupt?(): Promise<boolean>;
@@ -106,18 +108,18 @@ function nativeConfig(spec: SessionSpec, panelInstructions?: string): SessionCon
   };
 }
 
-function subAgent({ _innerEvent, ...subagent }: SubAgentInfo) {
-  return { ...subagent, innerEvent: _innerEvent && publicEvent(_innerEvent) };
+function subAgent({ _innerEvent, ...subagent }: SubAgentInfo, details?: ToolDetails) {
+  return { ...subagent, innerEvent: _innerEvent && publicEvent(_innerEvent, details) };
 }
 
-function publicEvent(event: StreamEvent): AvionicsEvent | undefined {
+function publicEvent(event: StreamEvent, details?: ToolDetails): AvionicsEvent | undefined {
   const { kind, content, toolUseId, durationMs } = event;
   switch (kind) {
     case "subagent_start":
-      return event.subagent && { kind, toolUseId, subagent: subAgent(event.subagent) };
+      return event.subagent && { kind, toolUseId, subagent: subAgent(event.subagent, details) };
     case "subagent_progress":
     case "subagent_done":
-      return event.subagent && { kind, subagent: subAgent(event.subagent) };
+      return event.subagent && { kind, subagent: subAgent(event.subagent, details) };
     case "notice":
       return { kind, content, level: event.level ?? "notice" };
     case "tool_use": {
@@ -127,6 +129,8 @@ function publicEvent(event: StreamEvent): AvionicsEvent | undefined {
         content,
         toolUseId,
         toolName: event.toolName ?? "Tool",
+        ...(details?.sourceName !== undefined && { sourceName: details.sourceName }),
+        ...(details?.rawInput !== undefined && { rawInput: details.rawInput }),
         startedAt: event.startedAt,
         toolInput: input && {
           tool: input.tool,
@@ -146,6 +150,7 @@ function publicEvent(event: StreamEvent): AvionicsEvent | undefined {
         durationMs,
         isError: event.isError,
         isMarkdown: event.isMarkdown,
+        ...details,
       };
     case "thinking_tokens":
       return event.tokens === undefined ? undefined : { kind, tokens: event.tokens };
@@ -224,13 +229,26 @@ export class NativeSession implements Session {
 
   private restore(state: SessionState): NativeBackend {
     const engine = this.definition.restore(state);
-    engine.on("event", (raw: StreamEvent) => {
+    const deltas = new Set<"text" | "thinking">();
+    const receive = (raw: StreamEvent, details?: ToolDetails) => {
       if (engine !== this.backend || this.closed) return;
-      const event = publicEvent(raw);
+      const event = publicEvent(raw, details);
       if (!event) return;
       if (event.kind === "result" && event.context) this.context = event.context;
+      if (event.kind === "result" || event.kind === "error") deltas.clear();
+      if (event.kind === "text_delta" && event.content) deltas.add("text");
+      if (event.kind === "thinking_delta") {
+        if (event.content) deltas.add("thinking");
+        else deltas.delete("thinking");
+      }
+      if ((event.kind === "text" || event.kind === "thinking") && deltas.delete(event.kind)) {
+        this.emit({ ...event, streamed: true });
+        return;
+      }
       this.emit(event);
-    });
+    };
+    engine.on("event", receive);
+    engine.on(nativeToolEvent, receive);
     engine.on("commands", (cmds: CommandDescriptor[]) =>
       this.definition.commands(this.spec.cwd, cmds),
     );
@@ -396,6 +414,7 @@ export class NativeSession implements Session {
       isRunning: !!this.turn || backend.isRunning,
       canSteer: backend.canSteer ?? false,
       interruptPending: backend.interruptPending ?? false,
+      pendingApprovals: backend.pendingApprovals ?? [],
       effectiveEffort: backend.effectiveEffort ?? this.spec.effort ?? null,
       context: this.context,
       usage: usage(backend.getState().usage),

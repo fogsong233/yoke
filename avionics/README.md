@@ -24,10 +24,10 @@ const app = createAvionics({
 });
 try {
   const session = app.open({ model: "reviewer", cwd: process.cwd() });
-  const turn = await app.dispatch(session, { text: "概括项目的模块边界。" });
+  const turn = await session.dispatch({ text: "概括项目的模块边界。" });
   const result = await turn.result;
   if (result.error) throw new Error(result.error);
-  console.log(result.content, turn.metrics, session.state().usage);
+  console.log(result.content, turn.state().tools, turn.metrics, session.state().usage);
 } finally {
   await app.dispose();
 }
@@ -36,6 +36,33 @@ try {
 `createAvionics()` 默认注册内置驱动。显式传入 `drivers` 可只启用需要的驱动或接入自定义驱动。`open({ model, cwd })` 按完整名称查找已注册后端的内置模型，自定义 `routes` 优先。找不到时直接报错。显式传入 `driver` 可以使用驱动自己的模型标识，跳过别名解析。快照保存解析后的驱动和模型，别名改动不会把旧会话转到其他驱动。快照可能包含环境变量，须按敏感数据保管。
 
 同一会话调用 `configure` 时使用驱动实际模型名。更换驱动需新开会话。可通过 `app.driver(id).capabilities` 和 `await app.driver(id).models()` 查询驱动能力与声明的模型。
+
+## 工具、回合和会话
+
+新应用从 `createAvionics().open()` 或 `resume()` 获得 `AvionicsSession`，调用 `session.dispatch(input, options)` 即可使用实例的调度器。需要马上取得句柄时用 `session.send(input)`。自定义驱动可以返回 `BaseTurnHandle`，或实现包含 `state()` 和 `on()` 的 `TurnHandle`。
+
+- `turn.on(listener)` 同步回放缓冲事件，再按到达顺序通知。返回值用于取消订阅。也可用 `for await` 异步消费。接收过增量的完整文本和思考块会带 `streamed: true`，追加显示时跳过这些汇总块。只取最终答案可直接等 `turn.result`。
+- `turn.state()` 返回本轮状态、`tools` 和递归的 `agents`。工具以每个 Agent 内的 `toolUseId` 关联开始、进度和结束，缺失 ID 的事件仅供回放。`isToolActive(call)` 判断工具是否尚未结束。`incomplete` 表示本轮没有观察到终态。跨回合任务以会话的 `backgroundTasks` 为准。
+- `toolName` 供界面展示，`sourceName`、`rawInput`、`rawOutput` 取决于上游提供的结构化信息。原始对象按只读、敏感数据处理。工具名或展示内容都不能独立作为授权依据。
+- `session.state()` 提供运行状态、等待调度的数量 `queued`、已派发的 `turns`、待审批的 `pendingApprovals`、用量、后台任务和唤醒时间。`session.snapshot()` 只用于恢复驱动，排队项、工具原始数据和审批回调不会随之恢复。
+
+用 `defineTool` 从一份 Zod 4 定义生成声明并严格校验参数。可选的 `maxResultBytes` 限制该工具返回的 UTF-8 文本字节数，包括截断标记。它不计算模型 token，也不会限制其他服务或内置工具。需要完整返回值时省略上限。
+
+```ts
+import { defineTool } from "avionics";
+import { z } from "zod";
+
+const lookup = defineTool({
+  name: "lookup",
+  description: "查询项目条目",
+  shape: { id: z.string().min(1) },
+  maxResultBytes: 2048,
+  call: ({ id }, signal) => project.lookup(id, signal),
+});
+await session.setMcpServers({ project: { transport: "in_process", tools: [lookup] } });
+```
+
+示例中的 `project.lookup` 由宿主实现，负责校验当前用户对该条目的访问权限，并返回文本。
 
 ## 性能与用量
 
@@ -47,7 +74,8 @@ try {
 
 - `src/drivers/` 按 Harness 存放 SDK 或 CLI 适配、会话和续传实现，通用的工具事件格式及会话转换放在 `drivers/shared/`。
 - `src/scheduler.ts` 在同一 Avionics 实例内分配运行名额，协调多个驱动和会话的排队与取消。
-- `src/acp/` 实现 ACP 握手和通用驱动。JSON-RPC 请求管理位于 `src/transport/`。
+- `src/turn-state.ts` 在收到事件时更新工具和子 Agent 状态。会话状态由驱动和调度器提供。
+- `src/acp/` 实现 ACP 握手、通用驱动、审批和服务端适配。JSON-RPC 请求管理位于 `src/transport/`。
 - `src/mcp/` 管理上游 MCP、回环和 socket 入口，以及会话期间的桥接生命周期。
 - `src/platform/` 封装子进程、进程组和 IPC 路径的跨平台差异。各 Harness 自己定位可执行文件。
 - `src/update/` 管理发布源、槽位、探针和会话切换。`src/compat/` 提供面板迁移所需的兼容接口，项目工具权限和呈现细节由 `node/` 注入。
@@ -111,6 +139,12 @@ try {
 调用 `stop.abort()` 只影响传入该信号的请求。排队时取消会拒绝对应的 `dispatch`，已经开始时会中止该轮并等待驱动清理。调用 `session.abort()` 或 `session.close()` 也会取消该会话的等待项。`team.dispose()` 关闭实例跟踪的全部会话。队列仅存于内存，实际执行时沿用目标会话的工具和权限配置。
 
 ## ACP 与 MCP
+
+`session.capabilities.approval === "prompt"` 表示驱动可转交交互审批。通用 ACP 和独立 agy 使用同一套审批接口。在 `createAvionics({ approve })` 配置默认处理器，或在 `open`、`resume` 的第二个参数中单独提供。处理器接收 `(request, signal)`，从 `request.options` 选择并返回一个选项，或返回 `null` 取消。未配置、选项无效、回调出错、工具结束、参数变化或回合取消都会取消审批。界面应在信号中止时关闭提示。审批只覆盖驱动主动提出的请求，文件、网络和命令隔离仍由宿主和驱动负责。
+
+`createAcpServer(transport, { avionics: app, spec })` 把同一实例挂到已解析的双向 JSON-RPC 连接。宿主负责传输、身份认证和访问控制。支持初始化、新建会话、文本提示、流式文本与工具更新、取消和关闭。客户端必须使用 `spec.cwd` 的绝对路径，传入空的 `mcpServers`。模型和工具都由宿主指定。默认保留本地审批，仅对可信对端设置 `forwardPermissions: true`。每条连接默认最多 32 个会话，可用 `maxSessions` 调整。结束时调用 `await server.close()`，实例另行释放。服务端暂不提供加载历史、文件系统、终端或图像提示。
+
+传入 `session.dispatch(input, { signal, cancellation: "interrupt" })` 可以在运行中优先中断本轮，驱动拒绝后才终止，便于复用不支持加载历史的 ACP 连接。默认取消方式为 `"abort"`。
 
 `createAcpDriver(spec)` 接收命令、参数和能力声明，运行 ACP v1 初始化、创建或恢复会话、流式输出以及取消。agy 与通用驱动复用同一个 JSON-RPC 进程传输和 ACP 握手。 [ACP 会话协议](https://agentclientprotocol.com/protocol/v1/session-setup)
 

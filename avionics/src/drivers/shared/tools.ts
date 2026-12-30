@@ -20,7 +20,10 @@ export interface NativeToolset {
 
 // Use exactly the same declaration for the native panel and its MCP bridge.
 // Runtime authorization and validation always use the current NativeTool.
-export function toolDefinition(tool: NativeTool, shape = z.object(tool.shape)) {
+export function toolDefinition(
+  tool: Pick<NativeTool, "name" | "description" | "shape">,
+  shape: z.ZodObject = z.object(tool.shape),
+) {
   const { $schema: _, ...inputSchema } = z.toJSONSchema(shape);
   return { name: tool.name, description: tool.description, inputSchema };
 }

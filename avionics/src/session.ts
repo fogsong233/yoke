@@ -18,10 +18,15 @@ import type {
   AvionicsEvent,
 } from "./types";
 import type { ProxySetting } from "./proxy";
+import type { ApprovalHandler } from "./acp/permissions";
+import { TurnActivity, type ToolCall, type TurnState } from "./turn-state";
 
 export interface TurnHandle extends AsyncIterable<AvionicsEvent> {
   readonly id: string;
   readonly result: Promise<TurnResult>;
+  state(): TurnState;
+  /** Replays the buffered events synchronously, then delivers each new event in emission order. */
+  on(listener: (event: AvionicsEvent) => void): () => void;
   /** Snapshot of elapsed times observed so far, when supported by the driver. */
   readonly metrics?: TurnMetrics;
 }
@@ -49,6 +54,7 @@ export interface Session {
 }
 
 export interface DriverLaunchOptions {
+  readonly approve?: ApprovalHandler;
   readonly executable?: string;
   readonly mcpServers?: Readonly<Record<string, McpServerSpec>>;
   readonly proxy?: ProxySetting;
@@ -71,8 +77,9 @@ export class BaseTurnHandle implements TurnHandle {
   private readonly startedAt = performance.now();
   private readonly times: Partial<Record<keyof TurnMetrics, number>> = {};
   private readonly buffer: AvionicsEvent[] = [];
+  private listeners?: Set<(event: AvionicsEvent) => void>;
   private readonly waiters = new Set<() => void>();
-  private closed = false;
+  private readonly activity = new TurnActivity();
   private resolveResult!: (res: TurnResult) => void;
   private textParts: string[] = [];
 
@@ -87,9 +94,26 @@ export class BaseTurnHandle implements TurnHandle {
     return { ...this.times };
   }
 
+  state(): TurnState {
+    return this.activity.snapshot(this.id);
+  }
+
+  tool(toolUseId: string): ToolCall | undefined {
+    return this.activity.tool(toolUseId);
+  }
+
+  on(listener: (event: AvionicsEvent) => void) {
+    for (const event of this.buffer) listener(event);
+    if (!this.activity.done) (this.listeners ??= new Set()).add(listener);
+    return () => {
+      this.listeners?.delete(listener);
+    };
+  }
+
   emit(event: AvionicsEvent): void {
-    if (this.closed) return;
-    const isText = event.kind === "text_delta" || event.kind === "text";
+    if (this.activity.done) return;
+    this.activity.observe(event);
+    const isText = event.kind === "text_delta" || (event.kind === "text" && !event.streamed);
     const firstText = isText && this.times.firstTextMs === undefined && event.content.trim() !== "";
     const firstTool = event.kind === "tool_use" && this.times.firstToolMs === undefined;
     if (this.times.firstEventMs === undefined || firstText || firstTool) {
@@ -101,6 +125,7 @@ export class BaseTurnHandle implements TurnHandle {
     if (isText) this.textParts.push(event.content);
     this.buffer.push(event);
     this.wakeAll();
+    const listeners = this.listeners;
     if (event.kind === "result") {
       this.finish({
         content: event.content || this.textParts.join(""),
@@ -116,11 +141,15 @@ export class BaseTurnHandle implements TurnHandle {
         error: event.content,
       });
     }
+    if (listeners) {
+      for (const listener of [...listeners]) listener(event);
+    }
   }
 
   finish(result: TurnResult): void {
-    if (this.closed) return;
-    this.closed = true;
+    if (this.activity.done) return;
+    this.activity.finish(result);
+    this.listeners = undefined;
     this.times.durationMs = performance.now() - this.startedAt;
     this.textParts.length = 0;
     this.resolveResult(result);
@@ -141,7 +170,7 @@ export class BaseTurnHandle implements TurnHandle {
           if (index < this.buffer.length) {
             return { value: this.buffer[index++], done: false };
           }
-          if (this.closed) {
+          if (this.activity.done) {
             return { value: undefined, done: true };
           }
           await new Promise<void>((resolve) => {

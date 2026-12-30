@@ -22,6 +22,7 @@ import type {
   SessionState,
 } from "../shared/session-state";
 import { EventEmitter } from "events";
+import { emitTool } from "../shared/tool-event";
 import { claudeContextWindow, supportsAdaptiveThinking } from "../../models";
 import { toolContent, type NativeToolset } from "../shared/tools";
 import { proxyEnv } from "../../proxy";
@@ -1384,15 +1385,19 @@ export class ClaudeSession extends EventEmitter {
         this.noteCommand(toolId, b);
         const startedAt = Date.now();
         this.toolStartedAt.set(toolId, startedAt);
-        this.emit("event", {
-          kind: "tool_use",
-          content: this.formatToolUse(b),
-          toolName: b.name as string,
-          toolInput,
-          toolUseId: toolId,
-          step,
-          startedAt,
-        });
+        emitTool(
+          this,
+          {
+            kind: "tool_use",
+            content: this.formatToolUse(b),
+            toolName: b.name as string,
+            toolInput,
+            toolUseId: toolId,
+            step,
+            startedAt,
+          },
+          { rawInput: b.input, sourceName: b.name as string },
+        );
         if (b.name === "ScheduleWakeup") {
           this.scheduleCalls.set(toolId, (b.input as Record<string, unknown>) ?? {});
         }
@@ -1400,13 +1405,17 @@ export class ClaudeSession extends EventEmitter {
         const resultContent = toolResultText(b.content);
         const durationMs = this.elapsed(this.toolStartedAt, b.tool_use_id as string | undefined);
         if (resultContent) {
-          this.emit("event", {
-            kind: "tool_result",
-            content: resultContent,
-            toolUseId: b.tool_use_id as string | undefined,
-            step,
-            ...withDuration(durationMs),
-          });
+          emitTool(
+            this,
+            {
+              kind: "tool_result",
+              content: resultContent,
+              toolUseId: b.tool_use_id as string | undefined,
+              step,
+              ...withDuration(durationMs),
+            },
+            { rawOutput: b.content },
+          );
         }
         this.forgetToolUse(b.tool_use_id as string | undefined);
       }
@@ -1483,14 +1492,18 @@ export class ClaudeSession extends EventEmitter {
         const isSubagentResult = toolUseId
           ? this.subagentToolMap.has(toolUseId) || this.agentToolUseIds.has(toolUseId)
           : false;
-        this.emit("event", {
-          kind: "tool_result",
-          content: text,
-          toolUseId,
-          ...withDuration(durationMs),
-          ...(isSubagentResult && { isMarkdown: true }),
-          ...(b.is_error === true && { isError: true }),
-        });
+        emitTool(
+          this,
+          {
+            kind: "tool_result",
+            content: text,
+            toolUseId,
+            ...withDuration(durationMs),
+            ...(isSubagentResult && { isMarkdown: true }),
+            ...(b.is_error === true && { isError: true }),
+          },
+          { rawOutput: b.content },
+        );
       }
       const schedule =
         !parentToolUseId && toolUseId ? this.scheduleCalls.get(toolUseId) : undefined;

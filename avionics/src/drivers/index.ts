@@ -10,14 +10,14 @@ import type {
 import { errorMessage } from "../transport/json-rpc";
 import { agyBinary } from "./agy/executable";
 import { codexBinary } from "./codex/executable";
-import { AgySession } from "./agy/session";
-import { ClaudeSession } from "./claude/session";
-import { CodexSession, readCodexRateLimits } from "./codex/session";
-import { CursorSession } from "./cursor/session";
-import { QoderSession, readQoderUsage } from "./qoder/session";
+import { readCodexRateLimits } from "./codex/session";
+import { readQoderUsage } from "./qoder/session";
 import { MODEL_OPTIONS } from "../models";
-import { NativeSession, type NativeBackend } from "./shared/session";
+import { NativeSession } from "./shared/session";
+import { restoreNativeSession } from "./host";
 import type { RateLimitWindow, SessionState } from "./shared/session-state";
+
+export { createNativeHost, type NativeHostOptions, type NativeHostSession } from "./host";
 
 const defaults = {
   steer: "queue",
@@ -53,6 +53,7 @@ export const BUILTIN_CAPABILITIES = {
   },
   agy: {
     ...defaults,
+    approval: "prompt",
     effort: ["low", "medium", "high"],
     mcp: ["stdio"],
     backgroundTasks: true,
@@ -63,7 +64,6 @@ export const BUILTIN_CAPABILITIES = {
 
 function driver(
   id: BuiltinDriverId,
-  restore: (snapshot: SessionState) => NativeBackend,
   probe: () => unknown,
   quota: () => Promise<readonly QuotaSnapshot[]> = () => Promise.resolve([]),
 ): Driver {
@@ -71,7 +71,7 @@ function driver(
   const commandLists = new Map<string, readonly CommandDescriptor[]>();
   const definition = {
     capabilities,
-    restore,
+    restore: (state: SessionState) => restoreNativeSession(id, state),
     commands: (cwd: string, list: readonly CommandDescriptor[]) => {
       commandLists.set(cwd, list);
     },
@@ -115,15 +115,11 @@ function driver(
 }
 
 export function createClaudeDriver(): Driver {
-  return driver(
-    "claude",
-    (state) => ClaudeSession.fromState(state),
-    () => {
-      require.resolve("@anthropic-ai/claude-agent-sdk");
-      const executable = process.env.AGENT_TEAM_CLAUDE_EXECUTABLE?.trim();
-      if (executable) accessSync(executable);
-    },
-  );
+  return driver("claude", () => {
+    require.resolve("@anthropic-ai/claude-agent-sdk");
+    const executable = process.env.AGENT_TEAM_CLAUDE_EXECUTABLE?.trim();
+    if (executable) accessSync(executable);
+  });
 }
 
 function quotaWindow(window: RateLimitWindow | null) {
@@ -131,48 +127,38 @@ function quotaWindow(window: RateLimitWindow | null) {
 }
 
 export function createCodexDriver(): Driver {
-  return driver(
-    "codex",
-    (state) => CodexSession.fromState(state),
-    codexBinary,
-    async () => {
-      const limits = await readCodexRateLimits();
-      if (!limits) return [];
-      const windows = [limits.primary, limits.secondary].filter((window) => Boolean(window));
-      return [
-        {
-          driver: "codex",
-          label: limits.planType ?? "Codex",
-          fiveHour:
-            quotaWindow(
-              windows.find((window) => (window?.windowDurationMins ?? 0) <= 24 * 60) ?? null,
-            ) ?? undefined,
-          sevenDay:
-            quotaWindow(
-              windows.find((window) => (window?.windowDurationMins ?? 0) > 24 * 60) ?? null,
-            ) ?? undefined,
-        },
-      ];
-    },
-  );
+  return driver("codex", codexBinary, async () => {
+    const limits = await readCodexRateLimits();
+    if (!limits) return [];
+    const windows = [limits.primary, limits.secondary].filter((window) => Boolean(window));
+    return [
+      {
+        driver: "codex",
+        label: limits.planType ?? "Codex",
+        fiveHour:
+          quotaWindow(
+            windows.find((window) => (window?.windowDurationMins ?? 0) <= 24 * 60) ?? null,
+          ) ?? undefined,
+        sevenDay:
+          quotaWindow(
+            windows.find((window) => (window?.windowDurationMins ?? 0) > 24 * 60) ?? null,
+          ) ?? undefined,
+      },
+    ];
+  });
 }
 
 export function createCursorDriver(): Driver {
-  return driver(
-    "cursor",
-    (state) => CursorSession.fromState(state),
-    () => require.resolve("@cursor/sdk"),
-  );
+  return driver("cursor", () => require.resolve("@cursor/sdk"));
 }
 
 export function createAgyDriver(): Driver {
-  return driver("agy", (state) => AgySession.fromState(state, undefined, false), agyBinary);
+  return driver("agy", agyBinary);
 }
 
 export function createQoderDriver(): Driver {
   return driver(
     "qoder",
-    (state) => QoderSession.fromState(state),
     () => require.resolve("@qodercn-ai/qodercn-agent-sdk"),
     async () => {
       const info = await readQoderUsage();

@@ -8,20 +8,19 @@ import { delimiter, isAbsolute, join } from "node:path";
 import { taskConfig } from "agent-team-wire/protocol/task";
 import type { Host, HostInfo, HostSessionHandle } from "agent-team-wire/protocol/host";
 import type { ModelOption } from "agent-team-wire/presets";
-import { ClaudeSession } from "./claude";
 import type { SessionConfig, SessionState } from "agent-team-wire/protocol/session";
-import { bridgeMcpServers, selectProxy, type McpBridge, type ProxyOptions } from "avionics";
-import type { DriverLaunchOptions } from "avionics";
-import { CodexSession } from "./codex";
-import { CursorSession } from "./cursor";
-import { AgySession } from "./agy";
+import {
+  BUILTIN_CAPABILITIES,
+  bridgeMcpServers,
+  createNativeHost,
+  selectProxy,
+  type McpBridge,
+  type NativeHostSession,
+  type ProxyOptions,
+} from "avionics";
+import { panelSessions } from "./panel-sessions";
 
-import { QoderSession } from "./qoder";
-
-type LocalSession = HostSessionHandle & {
-  setLaunch(options: DriverLaunchOptions): void;
-  setIdleReapMs?(ms: number): void;
-};
+type LocalSession = HostSessionHandle & Pick<NativeHostSession, "setLaunch" | "setIdleReapMs">;
 
 // Keep the original key casing on Windows: Node deduplicates Path/PATH on spawn.
 export function pythonPath(env: NodeJS.ProcessEnv) {
@@ -42,6 +41,7 @@ export function pythonPath(env: NodeJS.ProcessEnv) {
 }
 
 export class LocalHost implements Host {
+  private readonly runtime: ReturnType<typeof createNativeHost>;
   private idleReapMs = 0;
   readonly id: string;
   readonly label: string;
@@ -63,6 +63,7 @@ export class LocalHost implements Host {
     private readonly pluginProxy?: () => PluginProxyConfig | undefined,
     private readonly envAllowlist?: () => readonly string[] | undefined,
   ) {
+    this.runtime = createNativeHost({ models, sessions: panelSessions, hostTasks: true });
     this.plugins = base
       ? new Plugins(
           base,
@@ -101,22 +102,19 @@ export class LocalHost implements Host {
 
   createSession(agentId: string, config: SessionConfig): HostSessionHandle {
     if (config.task) config = this.withTaskDirectory(agentId, config);
-    const session =
-      config.backend === "codex"
-        ? new CodexSession(config, this.models)
-        : config.backend === "cursor"
-          ? new CursorSession(config)
-          : config.backend === "agy"
-            ? new AgySession(config, this.models)
-            : config.backend === "qoder"
-              ? new QoderSession(config)
-              : new ClaudeSession(config);
-    return this.attach(agentId, session, config);
+    return this.attach(agentId, this.runtime.open(config), config);
+  }
+
+  restoreSession(agentId: string, state: SessionState): HostSessionHandle {
+    if (state.config.task)
+      state = { ...state, config: this.withTaskDirectory(agentId, state.config) };
+    return this.attach(agentId, this.runtime.resume(state), state.config);
   }
 
   private attach(id: string, session: LocalSession, config: SessionConfig): LocalSession {
     const options = this.proxyOptions?.();
-    const proxy = options && selectProxy(options, config.backend ?? "claude");
+    const backend = config.backend ?? "claude";
+    const proxy = options && selectProxy(options, backend);
     const runtimeEnv = pythonPath(process.env);
     if (proxy !== undefined || runtimeEnv) {
       const launch = { proxy, runtimeEnv };
@@ -125,7 +123,7 @@ export class LocalHost implements Host {
     if (this.plugins && !config.task) {
       const plugins = this.plugins;
       let scope: PluginScope | undefined;
-      let hash: string | undefined;
+      let bound: { projectId: string; hash: string } | undefined;
       const send = session.send.bind(session);
       session.setPluginScope = (next) => {
         scope = next;
@@ -145,27 +143,20 @@ export class LocalHost implements Host {
             return undefined;
           }
         })();
-        const identity = mcp?.hash && scope && scope.projectId + ":" + mcp.hash;
-        if (identity !== hash) {
+        const identity =
+          mcp?.hash && scope ? { projectId: scope.projectId, hash: mcp.hash } : undefined;
+        if (identity?.projectId !== bound?.projectId || identity?.hash !== bound?.hash) {
           const next =
             mcp && identity
-              ? await bridgeMcpServers(
-                  mcp.servers,
-                  config.backend === "codex" || config.backend === "agy" ? ["stdio"] : ["http"],
-                  {
-                    filterReply: (reply) => {
-                      if (
-                        containsSecrets(
-                          JSON.stringify(reply) ?? "",
-                          undefined,
-                          this.envAllowlist?.(),
-                        )
-                      )
-                        throw Error("MCP output contains an environment secret");
-                      return reply;
-                    },
+              ? await bridgeMcpServers(mcp.servers, [BUILTIN_CAPABILITIES[backend].mcp[0]], {
+                  filterReply: (reply) => {
+                    if (
+                      containsSecrets(JSON.stringify(reply) ?? "", undefined, this.envAllowlist?.())
+                    )
+                      throw Error("MCP output contains an environment secret");
+                    return reply;
                   },
-                )
+                })
               : undefined;
           if (this.sessions.get(id) !== session) {
             await next?.close();
@@ -176,7 +167,7 @@ export class LocalHost implements Host {
           else this.pluginBridges.delete(id);
           const launch = { proxy, runtimeEnv, mcpServers: next?.servers };
           session.setLaunch(launch);
-          hash = identity;
+          bound = identity;
           await old?.close();
         }
         return send(message, images);
@@ -212,22 +203,6 @@ export class LocalHost implements Host {
       void this.pluginBridges.get(agentId)?.close();
       this.pluginBridges.delete(agentId);
     }
-  }
-
-  restoreSession(agentId: string, state: SessionState): HostSessionHandle {
-    if (state.config.task)
-      state = { ...state, config: this.withTaskDirectory(agentId, state.config) };
-    const session =
-      state.config.backend === "codex"
-        ? CodexSession.fromState(state, this.models)
-        : state.config.backend === "cursor"
-          ? CursorSession.fromState(state)
-          : state.config.backend === "agy"
-            ? AgySession.fromState(state, this.models)
-            : state.config.backend === "qoder"
-              ? QoderSession.fromState(state)
-              : ClaudeSession.fromState(state);
-    return this.attach(agentId, session, state.config);
   }
 
   setIdleReapSeconds(seconds: number): void {

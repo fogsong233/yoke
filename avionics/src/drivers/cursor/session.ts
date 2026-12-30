@@ -1,5 +1,6 @@
 import { createHash } from "crypto";
 import { EventEmitter } from "events";
+import { emitTool } from "../shared/tool-event";
 import * as http from "http";
 import { z } from "zod";
 import type {
@@ -488,13 +489,17 @@ export class CursorSession extends EventEmitter {
     }
     this.tasks.clear();
     for (const [callId, at] of this.openCalls) {
-      this.emit("event", {
-        kind: "tool_result",
-        content: closed,
-        toolUseId: callId,
-        isError: true,
-        durationMs: Date.now() - at,
-      });
+      emitTool(
+        this,
+        {
+          kind: "tool_result",
+          content: closed,
+          toolUseId: callId,
+          isError: true,
+          durationMs: Date.now() - at,
+        },
+        { status: this.interruptRequested ? "cancelled" : "incomplete" },
+      );
     }
     this.openCalls.clear();
     this.endHiddenWait(closed);
@@ -586,11 +591,15 @@ export class CursorSession extends EventEmitter {
         this.openCalls.set(callId, startedAt);
         this.callsListed++;
         this.afterText = false;
-        this.emit("event", {
-          ...toolUse(call, this.panelToolNames(), this.formatToolUse),
-          toolUseId: callId,
-          startedAt,
-        });
+        emitTool(
+          this,
+          {
+            ...toolUse(call, this.panelToolNames(), this.formatToolUse),
+            toolUseId: callId,
+            startedAt,
+          },
+          { rawInput: call.args, sourceName: text(call.type) || undefined },
+        );
         if (call.type === "task") this.startTask(callId, obj(call.args));
         break;
       }
@@ -609,11 +618,15 @@ export class CursorSession extends EventEmitter {
         const task = this.tasks.get(callId);
         if (task) this.endTask(callId, task, call, Date.now() - at);
         else {
-          this.emit("event", {
-            ...toolResult(call),
-            toolUseId: callId,
-            durationMs: Date.now() - at,
-          });
+          emitTool(
+            this,
+            {
+              ...toolResult(call),
+              toolUseId: callId,
+              durationMs: Date.now() - at,
+            },
+            { rawOutput: call.result },
+          );
         }
         this.awaitHidden();
         break;

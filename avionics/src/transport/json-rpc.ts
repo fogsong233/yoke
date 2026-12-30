@@ -68,8 +68,19 @@ export class JsonRpcClient {
     handlers: RpcHandlers = {},
   ) {
     let transportClosed = false;
+    const connected = () =>
+      !transportClosed && (this.closed === null || handlers.replyWhileClosing);
+    const reply = (message: RpcMessage) => {
+      if (!connected()) return;
+      try {
+        transport.write(message);
+      } catch (error) {
+        this.end(errorMessage(error));
+        transport.close();
+      }
+    };
     transport.onMessage((message) => {
-      if (transportClosed || (this.closed !== null && !handlers.replyWhileClosing)) return;
+      if (!connected()) return;
       const { id, method } = message;
       if (typeof method === "string") {
         const params = asRecord(message.params);
@@ -79,16 +90,17 @@ export class JsonRpcClient {
         } else {
           const request = handlers.request;
           if (!request) {
-            transport.write({ id, error: { code: -32601, message: "Method not found" } });
+            reply({ id, error: { code: -32601, message: "Method not found" } });
             return;
           }
           this.incoming++;
           const handle = async () => {
             try {
               const result = await request(method, params, this.controller.signal);
-              transport.write({ id, result });
+              reply({ id, result });
             } catch (error) {
-              transport.write({ id, error: { code: -32603, message: errorMessage(error) } });
+              const code = error instanceof RpcRequestError ? error.error.code : undefined;
+              reply({ id, error: { code: code ?? -32603, message: errorMessage(error) } });
             } finally {
               this.incoming--;
               handlers.activity?.();

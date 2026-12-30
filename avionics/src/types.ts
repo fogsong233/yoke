@@ -1,3 +1,5 @@
+import type { ApprovalRequest } from "./acp/permissions";
+
 export type BuiltinDriverId = "claude" | "codex" | "cursor" | "agy" | "qoder";
 export type DriverId = BuiltinDriverId | (string & {});
 
@@ -15,6 +17,8 @@ export interface DriverCapabilities {
   readonly backgroundTasks: boolean;
   readonly scheduledWake: boolean;
   readonly autoUpdate: boolean;
+  /** The harness can forward interactive permission requests to the application. */
+  readonly approval?: "prompt";
 }
 
 export interface ModelDescriptor {
@@ -190,27 +194,46 @@ export type NoticeLevel = "info" | "notice" | "warning" | "error" | "schedule" |
 
 export type AvionicsEvent =
   | { readonly kind: "text_delta"; readonly content: string }
-  | { readonly kind: "text"; readonly content: string }
+  | { readonly kind: "text"; readonly content: string; readonly streamed?: boolean }
   | { readonly kind: "thinking_delta"; readonly content: string }
   | {
       readonly kind: "thinking";
       readonly content: string;
+      readonly streamed?: boolean;
       readonly durationMs?: number;
       readonly tokens?: number;
     }
   | { readonly kind: "thinking_tokens"; readonly tokens: number }
   | {
       readonly kind: "tool_use";
+      readonly sourceName?: string;
       readonly toolUseId?: string;
       readonly toolName: string;
       readonly content: string;
       readonly toolInput?: ToolInputPreview;
+      readonly rawInput?: unknown;
+      readonly status?: "pending" | "in_progress";
       readonly startedAt?: number;
     }
   | {
+      readonly kind: "tool_progress";
+      readonly sourceName?: string;
+      readonly toolUseId: string;
+      readonly toolName?: string;
+      readonly content?: string;
+      readonly rawInput?: unknown;
+      readonly rawOutput?: unknown;
+      readonly status?: "pending" | "in_progress";
+    }
+  | {
       readonly kind: "tool_result";
+      readonly sourceName?: string;
       readonly toolUseId?: string;
+      readonly toolName?: string;
       readonly content: string;
+      readonly rawInput?: unknown;
+      readonly rawOutput?: unknown;
+      readonly status?: "completed" | "failed" | "cancelled" | "incomplete";
       readonly isMarkdown?: boolean;
       readonly isError?: boolean;
       readonly durationMs?: number;
@@ -273,6 +296,7 @@ export interface ConfigureResult {
 }
 
 export interface SessionRuntimeState {
+  readonly pendingApprovals?: readonly ApprovalRequest[];
   readonly runState: RunState;
   readonly isRunning: boolean;
   readonly canSteer: boolean;

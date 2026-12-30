@@ -1,5 +1,6 @@
 import { randomBytes } from "crypto";
 import { EventEmitter } from "events";
+import { emitTool } from "../shared/tool-event";
 import { IdleReaper } from "../shared/idle-reaper";
 import * as fs from "fs";
 import * as os from "os";
@@ -17,6 +18,12 @@ import type {
   TaskEnd,
 } from "../shared/session-state";
 import { AcpConnection } from "../../acp/connection";
+import {
+  AcpPermissions,
+  answerClientRequest,
+  type ApprovalHandler,
+  type ApprovalTool,
+} from "../../acp/permissions";
 import { RpcRequestError, type Transport } from "../../transport/json-rpc";
 import { proxyEnv } from "../../proxy";
 import { acpStdioServers, type NativeLaunch } from "../shared/launch";
@@ -59,6 +66,8 @@ import {
 type Obj = Record<string, unknown>;
 const obj = (v: unknown): Obj => (v && typeof v === "object" ? (v as Obj) : {});
 const str = (v: unknown): string => (typeof v === "string" ? v : "");
+const approveHostTool: ApprovalHandler = ({ options }) =>
+  options.find(({ kind }) => kind === "allow_once");
 
 // agy's answer to a resume it cannot do: "Failed to read session <id>;
 // retry, or load it with session/load" (-32603). Since 1.5.20, session/load
@@ -166,6 +175,7 @@ interface Child {
 interface Call {
   startedAt: number;
   name: string;
+  approval?: ApprovalTool;
   command?: string;
   // Path of a read_file call, kept in case the completing tool_call_update omits args.
   readPath?: string;
@@ -260,6 +270,7 @@ export class AgySession extends EventEmitter {
   } | null = null;
 
   private client: AcpConnection | null = null;
+  private permissions?: AcpPermissions;
   private drainLog: (() => void) | null = null;
   private drainingStaleLog = false;
   private connecting: Promise<AcpConnection> | null = null;
@@ -374,7 +385,7 @@ export class AgySession extends EventEmitter {
       !this.waking,
     () => {
       this.idleResume = true;
-      this.closeProcess(true);
+      this.closeProcess("idle");
       return this.exit;
     },
   );
@@ -457,6 +468,10 @@ export class AgySession extends EventEmitter {
 
   get interruptPending(): boolean {
     return this.interruptRequested;
+  }
+
+  get pendingApprovals() {
+    return this.permissions?.requests ?? [];
   }
 
   // Model and thought level are config options of agy's session, set before
@@ -600,10 +615,13 @@ export class AgySession extends EventEmitter {
       notification: (method, params) => {
         if (rpc === this.client) this.onNotification(method, params);
       },
-      request: (method, params) =>
-        rpc === this.client
-          ? this.onRequest(method, params)
-          : Promise.reject(new Error("This session's agy is shutting down.")),
+      request: (method, params, signal) =>
+        answerClientRequest(
+          method,
+          params,
+          signal,
+          rpc === this.client ? this.permissions : undefined,
+        ),
       close: (reason) => this.onClose(rpc, reason),
       activity: this.reaper.refresh,
     });
@@ -773,8 +791,10 @@ export class AgySession extends EventEmitter {
 
   // The panel's tasks outlive the process; a `run` call waiting on its
   // command ends with agy's.
-  private closeProcess(graceful = false): void {
+  private closeProcess(reason: "idle" | "restart" | "user" = "restart"): void {
     const client = this.client;
+    this.permissions?.close();
+    this.permissions = undefined;
     if (client?.exited) this.exit = client.exited;
     this.client = null;
     this.unfollowedChild = false;
@@ -792,10 +812,10 @@ export class AgySession extends EventEmitter {
     this.cancelHeld();
     this.cancelQuiet();
     for (const shell of this.waiting.keys()) shell.stop();
-    this.stopCalls();
+    this.stopCalls(reason === "user" ? "cancelled" : "incomplete");
     this.calls.clear();
     this.answers = [];
-    client?.close(graceful);
+    client?.close(reason === "idle");
     this.reaper.refresh();
   }
 
@@ -808,22 +828,6 @@ export class AgySession extends EventEmitter {
     }
     this.closeProcess();
     if (busy) this.endTurn({ kind: "error", content: `[agy error] ${reason}` });
-  }
-
-  // Every tool runs unasked (--dangerously-skip-permissions); a request that
-  // still comes is allowed once. The client has no file system or terminal
-  // of its own to lend.
-  private onRequest(method: string, params: Obj): Promise<unknown> {
-    if (method === "session/request_permission") {
-      const options = Array.isArray(params.options) ? params.options.map(obj) : [];
-      const allow = options.find((o) => o.kind === "allow_once") ?? options[0];
-      return Promise.resolve(
-        allow
-          ? { outcome: { outcome: "selected", optionId: allow.optionId } }
-          : { outcome: { outcome: "cancelled" } },
-      );
-    }
-    return Promise.reject(new Error(`agent-team does not answer ${method}`));
   }
 
   noteToolAnswer(tool: string, args: unknown, text: string, isError: boolean): void {
@@ -930,6 +934,13 @@ export class AgySession extends EventEmitter {
       // agy ends the prompt it holds as this one goes in.
       this.heldPrompt = 0;
       this.prompting = true;
+      const approve = this.hostTasks ? approveHostTool : this.launch?.approve;
+      if (approve) {
+        this.permissions = new AcpPermissions("agy", this.sessionId, approve, (id) => {
+          const call = this.calls.get(id);
+          return call && { done: call.done, ...call.approval };
+        });
+      }
       this.streamed = false;
       this.inFlightNotes = [...(waking ?? []), ...notes];
       sent = true;
@@ -1031,6 +1042,7 @@ export class AgySession extends EventEmitter {
   interrupt(): Promise<boolean> {
     if (!this.busy) return Promise.resolve(false);
     this.interruptRequested = true;
+    this.permissions?.close();
     // Ends agy has yet to hear of wait for the next message, not wake it.
     this.notes = this.notes.map((n) => ({ ...n, wake: false }));
     const open = new Set([...this.calls.values()].filter((c) => !c.done).map((c) => c.key));
@@ -1054,7 +1066,7 @@ export class AgySession extends EventEmitter {
   // next message.
   abort(by: "user" | "restart" = "user"): void {
     this.generation++;
-    this.closeProcess();
+    this.closeProcess(by);
     this.stopTasks(by === "restart");
     if (this.busy) this.endTurn();
   }
@@ -1304,6 +1316,8 @@ export class AgySession extends EventEmitter {
   // busy clears before the terminal event: the workspace moves its queue on
   // it and checks isRunning (and wakeDue).
   private endTurn(terminal?: StreamEvent): void {
+    this.permissions?.close();
+    this.permissions = undefined;
     this.cancelHeld();
     this.cancelQuiet();
     this.openAtCallEnd = [];
@@ -1486,10 +1500,23 @@ export class AgySession extends EventEmitter {
         done: false,
       };
       this.calls.set(u.toolCallId, call);
-      this.emit("event", { ...use, toolUseId: u.toolCallId, startedAt: call.startedAt });
+      emitTool(
+        this,
+        { ...use, toolUseId: u.toolCallId, startedAt: call.startedAt },
+        { rawInput: u.rawInput ?? u.args, sourceName: u.name },
+      );
       if (u.name === "invoke_subagent" && u.status !== "failed") {
         this.startChild(u, call.startedAt);
       }
+    }
+    if (!this.hostTasks && this.launch?.approve && !call.done) {
+      const rawInput = u.rawInput ?? u.args;
+      this.permissions?.update(u.toolCallId, { sourceName: u.name, title: u.title, rawInput });
+      call.approval = {
+        sourceName: u.name ?? call.approval?.sourceName,
+        title: u.title ?? call.approval?.title,
+        rawInput: rawInput ?? call.approval?.rawInput,
+      };
     }
     // agy waits on a question until the next prompt, which it reads as the
     // answer: the call is over for the panel once shown.
@@ -1535,6 +1562,8 @@ export class AgySession extends EventEmitter {
 
   private finish(u: ToolCall, call: Call): void {
     call.done = true;
+    this.permissions?.finish(u.toolCallId);
+    call.approval = undefined;
     const child = this.children.get(u.toolCallId);
     if (child && !child.done && u.status === "failed") this.endChild(u.toolCallId, child, "failed");
     // The latest: agy's update follows its call's answer, while a
@@ -1550,7 +1579,16 @@ export class AgySession extends EventEmitter {
       ? { kind: "tool_result", content: "Interrupted", isError: true }
       : resolveToolResult(u, answer);
     const durationMs = Date.now() - call.startedAt;
-    this.emit("event", { ...result, toolUseId: u.toolCallId, durationMs });
+    emitTool(
+      this,
+      { ...result, toolUseId: u.toolCallId, durationMs },
+      {
+        rawInput: u.rawInput ?? u.args,
+        sourceName: u.name,
+        rawOutput: u.rawOutput,
+        ...(stopped && { status: "cancelled" }),
+      },
+    );
     const readPath =
       (u.name === "read_file" ? str(obj(u.args ?? u.rawInput).Path) : "") || call.readPath;
     if (readPath && u.status === "completed" && !result.isError) {
@@ -1632,19 +1670,24 @@ export class AgySession extends EventEmitter {
     for (const [id, call] of this.calls) {
       if (call.done || call.background || call.timer?.set) continue;
       call.done = true;
-      this.emit("event", {
-        kind: "tool_result",
-        content,
-        toolUseId: id,
-        ...(isError && { isError: true }),
-        durationMs: Date.now() - call.startedAt,
-      });
+      call.approval = undefined;
+      emitTool(
+        this,
+        {
+          kind: "tool_result",
+          content,
+          toolUseId: id,
+          ...(isError && { isError: true }),
+          durationMs: Date.now() - call.startedAt,
+        },
+        { status: this.interruptRequested ? "cancelled" : "incomplete" },
+      );
     }
   }
 
   // The process is gone, and every call it still ran with it, its
   // background commands and subagents too.
-  private stopCalls(): void {
+  private stopCalls(status: "cancelled" | "incomplete"): void {
     let changed = false;
     for (const [id, call] of this.calls) {
       if (call.done) continue;
@@ -1654,13 +1697,17 @@ export class AgySession extends EventEmitter {
         continue;
       }
       if (!call.background) {
-        this.emit("event", {
-          kind: "tool_result",
-          content: "(stopped)",
-          toolUseId: id,
-          isError: true,
-          durationMs: Date.now() - call.startedAt,
-        });
+        emitTool(
+          this,
+          {
+            kind: "tool_result",
+            content: "(stopped)",
+            toolUseId: id,
+            isError: true,
+            durationMs: Date.now() - call.startedAt,
+          },
+          { status },
+        );
         continue;
       }
       changed = true;

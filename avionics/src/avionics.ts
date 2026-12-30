@@ -1,13 +1,22 @@
 import type { Driver, DriverLaunchOptions, Session, TurnHandle } from "./session";
-import { TurnScheduler, type SchedulingOptions } from "./scheduler";
+import { TurnScheduler, type DispatchOptions, type SchedulingOptions } from "./scheduler";
 import { BackgroundUpdater, NoopUpdater, type HarnessUpdater } from "./update/updater";
-import type { DriverId, DriverProbe, SessionSnapshot, SessionSpec, TurnInput } from "./types";
+import type {
+  DriverId,
+  DriverProbe,
+  SessionRuntimeState,
+  SessionSnapshot,
+  SessionSpec,
+  TurnInput,
+} from "./types";
 import { ManagedSession } from "./update/managed-session";
 import { selectProxy, type ProxyOptions } from "./proxy";
 import { createBuiltinDrivers } from "./drivers";
 import { MODEL_OPTIONS } from "./models";
+import type { ApprovalHandler, ApprovalRequest } from "./acp/permissions";
+import type { TurnState } from "./turn-state";
 
-export type { SchedulingOptions } from "./scheduler";
+export type { DispatchOptions, SchedulingOptions } from "./scheduler";
 
 export interface ModelRoute {
   readonly driver: DriverId;
@@ -18,22 +27,31 @@ export type OpenSpec =
   | SessionSpec
   | (Omit<SessionSpec, "driver" | "model"> & { readonly driver?: never; readonly model: string });
 
+export interface AvionicsSessionState extends SessionRuntimeState {
+  readonly closed: boolean;
+  readonly queued: number;
+  readonly turns: readonly TurnState[];
+  readonly pendingApprovals: readonly ApprovalRequest[];
+}
+
+export interface AvionicsSession extends Session {
+  state(): AvionicsSessionState;
+  dispatch(input: TurnInput, options?: DispatchOptions): Promise<TurnHandle>;
+}
+
 export interface Avionics {
   drivers(): readonly DriverId[];
   driver(id: DriverId): Driver;
   probe(id?: DriverId): Promise<readonly DriverProbe[]>;
-  open(spec: OpenSpec, launch?: DriverLaunchOptions): Session;
-  resume(snapshot: SessionSnapshot, launch?: DriverLaunchOptions): Session;
-  dispatch(
-    session: Session,
-    input: TurnInput,
-    options?: { signal?: AbortSignal },
-  ): Promise<TurnHandle>;
+  open(spec: OpenSpec, launch?: DriverLaunchOptions): AvionicsSession;
+  resume(snapshot: SessionSnapshot, launch?: DriverLaunchOptions): AvionicsSession;
+  dispatch(session: Session, input: TurnInput, options?: DispatchOptions): Promise<TurnHandle>;
   readonly updater: HarnessUpdater;
   dispose(): Promise<void>;
 }
 
 export interface AvionicsOptions extends ProxyOptions {
+  readonly approve?: ApprovalHandler;
   readonly drivers?: readonly Driver[];
   /** Exact model names for open(). Explicit driver requests and snapshots are already resolved. */
   readonly routes?: Readonly<Record<string, ModelRoute>>;
@@ -80,9 +98,9 @@ export function createAvionics(options: AvionicsOptions = {}): Avionics {
     return { ...spec, ...route };
   };
 
-  const track = (session: Session): Session => {
+  const track = (session: Session): AvionicsSession => {
     const turns = scheduler.attach(session);
-    const wrapped: Session = {
+    const wrapped: AvionicsSession = {
       get id() {
         return session.id;
       },
@@ -99,6 +117,7 @@ export function createAvionics(options: AvionicsOptions = {}): Avionics {
         return session.hasPendingWork;
       },
       send: turns.send,
+      dispatch: turns.dispatch,
       steer: (input) => session.steer(input),
       interrupt: () => session.interrupt(),
       abort: turns.abort,
@@ -110,7 +129,10 @@ export function createAvionics(options: AvionicsOptions = {}): Avionics {
       setMcpServers: (servers) => session.setMcpServers(servers),
       stopTask: (taskId) => session.stopTask(taskId),
       cancelWake: () => session.cancelWake(),
-      state: () => session.state(),
+      state: () => {
+        const state = session.state();
+        return { ...state, ...turns.state(), pendingApprovals: state.pendingApprovals ?? [] };
+      },
       snapshot: () => session.snapshot(),
       on: (listener) => session.on(listener),
       ...(session.ready && { ready: () => session.ready!() }),
@@ -127,6 +149,7 @@ export function createAvionics(options: AvionicsOptions = {}): Avionics {
     const driver = getDriver(spec.driver);
     const launch = {
       ...optionsForLaunch,
+      approve: optionsForLaunch?.approve ?? options.approve,
       proxy: optionsForLaunch?.proxy ?? selectProxy(options, spec.driver),
     };
     const inner =
@@ -150,7 +173,7 @@ export function createAvionics(options: AvionicsOptions = {}): Avionics {
     open: (spec, launch) => create(resolve(spec), launch),
     resume: (snapshot, launch) => create(snapshot.spec, launch, snapshot),
     dispatch: (session, input, options) =>
-      active.get(session)?.dispatch(input, options?.signal) ??
+      active.get(session)?.dispatch(input, options) ??
       Promise.reject(new Error("Session is closed or belongs to another Avionics instance")),
     updater,
     dispose: async () => {

@@ -108,8 +108,57 @@ function managed() {
 it("includes startup in managed turn timings and counts a complete text event", async () => {
   const session = managed();
   const turn = session.send({ text: "hello" });
+  expect(session.state()).toMatchObject({ isRunning: true, runState: "working" });
   expect((await turn.result).content).toBe("answer");
+  expect(session.state()).toMatchObject({ isRunning: false, runState: "idle" });
   expect(turn.metrics).toEqual({ firstEventMs: 35, firstTextMs: 35, durationMs: 35 });
+  await session.close();
+});
+
+it("updates the managed turn before a session observer reads it", async () => {
+  const updater = new BackgroundUpdater({
+    store: new SlotStore("/unused"),
+    policy: { enabled: false },
+    harnesses: {},
+  });
+  vi.spyOn(updater, "current").mockReturnValue(undefined);
+  const driver = createCodexDriver();
+  const spec = { driver: driver.id, cwd: process.cwd() };
+  const inner = driver.open(spec);
+  const source = new BaseTurnHandle("source");
+  let notify!: (event: AvionicsEvent) => void;
+  inner.on = (listener) => {
+    notify = listener;
+    return () => {};
+  };
+  inner.ready = () => Promise.resolve();
+  inner.send = () => {
+    queueMicrotask(() => {
+      const events: AvionicsEvent[] = [
+        { kind: "tool_use", toolUseId: "id", toolName: "Read", content: "Read" },
+        { kind: "tool_result", toolUseId: "id", content: "read" },
+        { kind: "result", content: "ok" },
+      ];
+      for (const event of events) {
+        source.emit(event);
+        notify(event);
+      }
+    });
+    return source;
+  };
+  const session = new ManagedSession({ ...driver, open: () => inner }, updater, spec, {});
+  const observed: string[][] = [];
+  const turn = session.send({ text: "run" });
+  session.on((event) => {
+    const state = turn.state();
+    observed.push([event.kind, state.status, state.tools[0]?.status]);
+  });
+  await turn.result;
+  expect(observed).toEqual([
+    ["tool_use", "running", "in_progress"],
+    ["tool_result", "running", "completed"],
+    ["result", "completed", "completed"],
+  ]);
   await session.close();
 });
 

@@ -11,6 +11,7 @@ import type {
 } from "../shared/session-state";
 import { createHash } from "crypto";
 import { EventEmitter } from "events";
+import { emitTool, type ToolDetails } from "../shared/tool-event";
 import { IdleReaper } from "../shared/idle-reaper";
 import * as os from "os";
 import { z } from "zod";
@@ -810,9 +811,9 @@ export class CodexSession extends EventEmitter {
 
   // Calls the turn left without a completion: an interrupted command gets
   // no item/completed (codex/interrupt).
-  private closeTools(content: string): void {
+  private closeTools(content: string, status: ToolDetails["status"] = "incomplete"): void {
     for (const id of this.openTools) {
-      this.emit("event", { kind: "tool_result", content, toolUseId: id, isError: true });
+      emitTool(this, { kind: "tool_result", content, toolUseId: id, isError: true }, { status });
     }
     this.openTools.clear();
   }
@@ -838,7 +839,7 @@ export class CodexSession extends EventEmitter {
   private completeTurn(turn: CodexTurn): void {
     if (!this.busy || (this.turnId && turn.id !== this.turnId)) return;
     if (turn.status === "interrupted") {
-      this.closeTools("(interrupted)");
+      this.closeTools("(interrupted)", "cancelled");
       this.endTurn(this.resultEvent(true));
       return;
     }
@@ -1051,14 +1052,21 @@ export class CodexSession extends EventEmitter {
     this.openTools.add(item.id);
     const startedAt = Date.now();
     this.itemStartedAt.set(item.id, startedAt);
-    this.emit("event", {
-      kind: "tool_use",
-      toolName,
-      content,
-      ...(toolInput && { toolInput }),
-      toolUseId: item.id,
-      startedAt,
-    });
+    emitTool(
+      this,
+      {
+        kind: "tool_use",
+        toolName,
+        content,
+        ...(toolInput && { toolInput }),
+        toolUseId: item.id,
+        startedAt,
+      },
+      {
+        sourceName: "tool" in item ? item.tool : item.type,
+        rawInput: "arguments" in item ? item.arguments : toolInput,
+      },
+    );
   }
 
   private toolResult(
@@ -1066,16 +1074,21 @@ export class CodexSession extends EventEmitter {
     content: string,
     isError = false,
     durationMs?: number | null,
+    details: ToolDetails = {},
   ): void {
     if (!this.openTools.delete(item.id)) return;
     const started = this.itemStartedAt.get(item.id);
-    this.emit("event", {
-      kind: "tool_result",
-      content,
-      toolUseId: item.id,
-      ...(isError && { isError: true }),
-      durationMs: durationMs ?? (started !== undefined ? Date.now() - started : undefined),
-    });
+    emitTool(
+      this,
+      {
+        kind: "tool_result",
+        content,
+        toolUseId: item.id,
+        ...(isError && { isError: true }),
+        durationMs: durationMs ?? (started !== undefined ? Date.now() - started : undefined),
+      },
+      details,
+    );
   }
 
   private itemStarted(item: ThreadItem): void {
@@ -1099,12 +1112,7 @@ export class CodexSession extends EventEmitter {
         break;
       case "commandExecution": {
         const command = commandText(item);
-        this.toolUse(
-          item,
-          "Bash",
-          `**Bash**\n${fenced(command, "bash")}`,
-          command.trim() ? { tool: "Bash", command } : undefined,
-        );
+        this.toolUse(item, "Bash", `**Bash**\n${fenced(command, "bash")}`, commandInput(command));
         break;
       }
       case "fileChange": {
@@ -1185,6 +1193,7 @@ export class CodexSession extends EventEmitter {
           `${output || (status ? "" : "(no output)")}${status}`,
           false,
           item.durationMs,
+          commandResultDetails(item),
         );
         break;
       }
@@ -1203,6 +1212,7 @@ export class CodexSession extends EventEmitter {
             item.error?.message ?? content?.map((c) => c.text).join("\n") ?? "",
             !!item.error || item.status === "failed",
             item.durationMs,
+            { rawOutput: item.error ?? item.result },
           );
           break;
         }
@@ -1213,11 +1223,17 @@ export class CodexSession extends EventEmitter {
             : JSON.stringify(item.result?.structuredContent ?? item.result?.content ?? "done"),
           !!item.error,
           item.durationMs,
+          {
+            rawOutput: item.error ?? item.result,
+            ...(item.status === "failed" && { status: "failed" }),
+          },
         );
         break;
       case "dynamicToolCall": {
         const text = (item.contentItems ?? []).map((c) => c.text ?? "").join("\n");
-        this.toolResult(item, text, item.success === false, item.durationMs);
+        this.toolResult(item, text, item.success === false, item.durationMs, {
+          rawOutput: item.contentItems,
+        });
         break;
       }
       case "webSearch":
@@ -1275,32 +1291,42 @@ export class CodexSession extends EventEmitter {
   ): void {
     const card = this.subagents.get(threadId);
     if (!card) return;
-    const inner = (event: StreamEvent) =>
-      this.emit("event", {
+    const inner = (event: StreamEvent, details?: ToolDetails) => {
+      const progress: StreamEvent = {
         kind: "subagent_progress",
         content: "",
         subagent: { taskId: threadId, description: "", _innerEvent: event },
-      });
+      };
+      if (details) emitTool(this, progress, details);
+      else this.emit("event", progress);
+    };
     const item = params.item as ThreadItem | undefined;
     if (method === "item/completed" && item?.type === "agentMessage" && item.text.trim()) {
       card.lastText = item.text.trim();
       inner({ kind: "text", content: card.lastText });
     } else if (method === "item/started" && item?.type === "commandExecution") {
       const command = commandText(item);
-      inner({
-        kind: "tool_use",
-        toolName: "Bash",
-        content: `**Bash**\n${fenced(command, "bash")}`,
-        ...(command.trim() && { toolInput: { tool: "Bash", command } }),
-        toolUseId: item.id,
-        startedAt: Date.now(),
-      });
+      const toolInput = commandInput(command);
+      inner(
+        {
+          kind: "tool_use",
+          toolName: "Bash",
+          content: `**Bash**\n${fenced(command, "bash")}`,
+          ...(toolInput && { toolInput }),
+          toolUseId: item.id,
+          startedAt: Date.now(),
+        },
+        { sourceName: item.type, rawInput: toolInput },
+      );
     } else if (method === "item/completed" && item?.type === "commandExecution") {
-      inner({
-        kind: "tool_result",
-        content: item.aggregatedOutput || "(no output)",
-        toolUseId: item.id,
-      });
+      inner(
+        {
+          kind: "tool_result",
+          content: item.aggregatedOutput || "(no output)",
+          toolUseId: item.id,
+        },
+        commandResultDetails(item),
+      );
     }
   }
 
@@ -1394,6 +1420,22 @@ function errorText(message: string | undefined): string {
 // The panel's limit types: a window of up to a day is the short one.
 function windowType(w: RateLimitWindow): "five_hour" | "seven_day" {
   return (w.windowDurationMins ?? 0) <= 24 * 60 ? "five_hour" : "seven_day";
+}
+
+function commandInput(command: string): ToolInput | undefined {
+  return command.trim() ? { tool: "Bash", command } : undefined;
+}
+
+function commandResultDetails(
+  item: Extract<ThreadItem, { type: "commandExecution" }>,
+): ToolDetails {
+  const failed =
+    (item.exitCode ?? 0) !== 0 || item.status === "failed" || item.status === "declined";
+  return {
+    rawOutput: { output: item.aggregatedOutput, exitCode: item.exitCode },
+    ...(item.durationMs != null && { durationMs: item.durationMs }),
+    ...(failed && { status: "failed" }),
+  };
 }
 
 // What the model ran, without the shell codex wraps it in.

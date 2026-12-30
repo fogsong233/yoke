@@ -123,14 +123,16 @@ export class ManagedSession implements Session, UpdateSession {
         await this.ready();
         if (turn.cancelled) return;
         const actual = inner.send(turn.input);
-        for await (const event of actual) {
-          if (event.kind !== "result" && event.kind !== "error") turn.handle.emit(event);
-          else {
-            if (this.active === turn) this.active = undefined;
-            turn.handle.emit(event);
-          }
+        const unsubscribe = actual.on((event) => {
+          if ((event.kind === "result" || event.kind === "error") && this.active === turn)
+            this.active = undefined;
+          turn.handle.emit(event);
+        });
+        try {
+          turn.handle.finish(await actual.result);
+        } finally {
+          unsubscribe();
         }
-        turn.handle.finish(await actual.result);
       } catch (error) {
         if (this.active === turn) this.active = undefined;
         if (!turn.cancelled) {
@@ -345,7 +347,13 @@ export class ManagedSession implements Session, UpdateSession {
   }
   state() {
     const state = this.inner.state();
-    return { ...state, driverVersion: this.slot?.version ?? state.driverVersion };
+    const running = !!this.active || !!this.queued;
+    return {
+      ...state,
+      isRunning: running || state.isRunning,
+      runState: running ? ("working" as const) : state.runState,
+      driverVersion: this.slot?.version ?? state.driverVersion,
+    };
   }
 
   on(listener: (event: AvionicsEvent) => void): () => void {

@@ -8,7 +8,7 @@ interface InitializeResult {
   agentCapabilities?: {
     loadSession?: boolean;
     mcpCapabilities?: { http?: boolean };
-    sessionCapabilities?: { resume?: object };
+    sessionCapabilities?: { resume?: object; close?: object };
     promptCapabilities?: { image?: boolean };
   };
 }
