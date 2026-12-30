@@ -62,7 +62,7 @@ function cursor(): ReleaseSource | undefined {
       }
     },
     async smoke({ executable, cwd, env, signal }) {
-      const code = `const sdk=await import(${JSON.stringify(pathToFileURL(executable).href)}); if (!sdk.Agent || !sdk.Cursor) process.exitCode=1;`;
+      const code = `const { Agent, Cursor } = await import(${JSON.stringify(pathToFileURL(executable).href)}); process.exit(typeof Agent === "function" && typeof Cursor === "function" ? 0 : 1);`;
       await run(process.execPath, ["--input-type=module", "--eval", code], {
         cwd,
         env,

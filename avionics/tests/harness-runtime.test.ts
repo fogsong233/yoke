@@ -183,7 +183,7 @@ describe("harness sources", () => {
       await Promise.all([one.stop(), two.stop()]);
     }
   }, 15000);
-}, 15000);
+});
 
 it("opens a configured ACP route using the model and environment supplied by the node", async () => {
   const root = workspace();
@@ -231,4 +231,4 @@ it("opens a configured ACP route using the model and environment supplied by the
   } finally {
     await avionics.dispose();
   }
-});
+}, 15000);

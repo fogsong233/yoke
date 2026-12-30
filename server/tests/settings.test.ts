@@ -3,7 +3,11 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { parseConfig } from "../local/config/config";
-import { scopedSettings, SettingsError } from "../local/config/settings";
+import {
+  scopedSettings,
+  SettingsError,
+  type HarnessSettingsAccess,
+} from "../local/config/settings";
 import { HarnessRuntime } from "avionics";
 import {
   resolveIceOptions,
@@ -36,9 +40,9 @@ describe("Harness settings", () => {
       ].join("\n"),
     );
     const runtime = new HarnessRuntime();
-    const access = {
+    const access: HarnessSettingsAccess = {
       editable: true,
-      statuses: runtime.statuses.bind(runtime),
+      statuses: (config) => (config?.fixture ? [runtime.status("fixture", config.fixture)] : []),
       install: () => false,
     };
     const first = scopedSettings(dir, "device", undefined, undefined, access);

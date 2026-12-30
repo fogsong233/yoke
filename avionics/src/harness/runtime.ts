@@ -69,6 +69,8 @@ export class HarnessRuntime {
         store: this.store,
         harnesses: this.sources,
         stageTimeoutMs: 10 * 60_000,
+        // The first SDK import can load multiple native and JavaScript modules on a cold disk.
+        smokeTimeoutMs: 120_000,
         policy: { enabled: true, background: "idle" },
         backgroundCheck: (id) => {
           const cfg = this.config(id);
