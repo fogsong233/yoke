@@ -1,5 +1,5 @@
 param(
-    [Parameter(Mandatory)][ValidateSet('Switch', 'AddPath', 'RemovePath','Shortcut','RemoveShortcut')][string]$Action,
+    [Parameter(Mandatory)][ValidateSet('Switch', 'AddPath', 'RemovePath','Shortcut','RemoveShortcut','RemoveAutostart')][string]$Action,
     [Parameter(Mandatory)][string]$Path,
     [string]$Target
 )
@@ -46,6 +46,38 @@ public static class YokeJunction {
 }
 
 $mock = $env:YOKE_INSTALL_PROFILE
+if ($Action -eq 'RemoveAutostart') {
+    if (![IO.Path]::IsPathRooted($Path) -or $Path -match '["\r\n]') { throw 'Invalid startup executable path' }
+    $command = '"' + $Path + '" --background'
+    if ($mock) {
+        $runFile = Join-Path $mock 'YokeDesktop.Run'
+        $ownerFile = Join-Path $mock 'YokeDesktop.Owner'
+        if ((Test-Path -LiteralPath $runFile -PathType Leaf) -and
+            (Test-Path -LiteralPath $ownerFile -PathType Leaf) -and
+            [IO.File]::ReadAllText($runFile) -ceq $command -and
+            [IO.File]::ReadAllText($ownerFile) -ceq $command) {
+            Remove-Item -LiteralPath $runFile, $ownerFile
+        }
+        return
+    }
+    $run = $owner = $null
+    try {
+        $run = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Microsoft\Windows\CurrentVersion\Run', $true)
+        $owner = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Yoke\Desktop', $true)
+        $plain = [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames
+        if ($run -and $owner -and
+            $run.GetValue('YokeDesktop', $null, $plain) -ceq $command -and
+            $owner.GetValue('AutostartCommand', $null, $plain) -ceq $command -and
+            $run.GetValueKind('YokeDesktop') -eq [Microsoft.Win32.RegistryValueKind]::String) {
+            $run.DeleteValue('YokeDesktop', $false)
+            $owner.DeleteValue('AutostartCommand', $false)
+        }
+    } finally {
+        if ($run) { $run.Close() }
+        if ($owner) { $owner.Close() }
+    }
+    return
+}
 if ($Action -in @('Shortcut','RemoveShortcut')) {
     $programs = if ($mock) { $mock } else { [Environment]::GetFolderPath('Programs') }
     $link = Join-Path $programs 'Yoke Desktop (portable).lnk'

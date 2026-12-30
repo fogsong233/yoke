@@ -4786,6 +4786,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
+ "winreg",
 ]
 
 [[package]]

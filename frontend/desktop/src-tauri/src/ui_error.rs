@@ -35,14 +35,16 @@ pub enum UiError {
     ReadInstallFailed,
     InstalledUpdaterRequired,
     InstallerFailed,
-    #[cfg_attr(target_os = "linux", allow(dead_code))]
-    LinuxServiceOnly,
+    #[cfg_attr(any(target_os = "linux", target_os = "windows"), allow(dead_code))]
+    UnsupportedServicePlatform,
     Utf8PathRequired,
     PlainPathRequired,
+    #[cfg_attr(target_os = "windows", allow(dead_code))]
     UserConfigMissing,
     ServiceExists,
     ConfigureServiceFailed,
     AppMissing,
     UpdateTrayFailed,
+    #[cfg_attr(target_os = "windows", allow(dead_code))]
     ServiceFileFailed,
 }

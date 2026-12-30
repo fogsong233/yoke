@@ -27,7 +27,7 @@ Windows 可使用当前用户 EXE 安装器或 MSI。缺少 WebView2 时，安�
 
 引导文件只保存 `config_path`。安装位置和数据目录由配置文件中的 `[storage]` 管理。可用 `yoke data show` 查看当前路径。在 Windows 原生安装目录也可运行 `.\runtime\node.exe .\runtime\cli.cjs data show`。命令行的 `--config`、`--data-dir` 及环境变量 `YOKE_CONFIG`、`YOKE_DATA_DIR`、`AGENT_TEAM_BASE_DIR` 优先于引导文件。同一数据目录一次只允许一个运行实例，切换到托盘前请停止对应终端进程。通过 CLI 迁移或切换目录后，在托盘中重新启动服务会读取当前生效路径。
 
-Linux 桌面可在状态页启用 `yoke-desktop.service`，它在下次启动 systemd 用户图形会话时以 `--background` 运行。脚本安装的版本在运行 `yoke uninstall` 时会清理自身的启动服务。移动或删除独立 AppImage 前请先关闭此选项。没有托盘扩展的桌面可再次启动应用，唤回状态窗口。图形文件选择需要桌面门户服务，也可直接输入完整路径。
+Windows 和 Linux 桌面可在状态页启用登录自启。Windows 使用当前用户的启动项，Linux 使用 systemd 用户图形会话，应用以 `--background` 进入托盘。脚本安装的版本在执行 `yoke uninstall` 时清理本实例的启动项。移动或删除独立应用前可关闭此选项。没有托盘扩展的 Linux 桌面可再次启动应用，唤回状态窗口。图形文件选择需要桌面门户服务，也可直接输入完整路径。
 
 **无头部署**继续使用 [CLI 角色配置](distributed-hosts.md#启动角色)。`dist/node`、`dist/server` 和合并包均可独立使用，不要求 Tauri、WebView 或图形会话。
 

@@ -31,10 +31,10 @@ fn trusted(window: &WebviewWindow) -> Result<&AppHandle, UiError> {
 }
 
 fn state(app: &AppHandle) -> Status {
-    app.state::<State>()
-        .lock()
-        .unwrap()
-        .status(app.package_info().version.to_string(), service::enabled())
+    let runtime = app.state::<State>();
+    let mut runtime = runtime.lock().unwrap();
+    let service = service::enabled(runtime.location.managed_root().as_deref());
+    runtime.status(app.package_info().version.to_string(), service)
 }
 
 fn show(window: WebviewWindow) {
@@ -232,7 +232,7 @@ fn main() {
         .plugin(tauri_plugin_single_instance::init(|app, args, _| {
             if args.iter().any(|arg| arg == "--quit") {
                 app.exit(0);
-            } else {
+            } else if !args.iter().any(|arg| arg == "--background") {
                 settings(app);
             }
         }))
@@ -273,9 +273,8 @@ fn main() {
                 app.path().resource_dir()?.join("runtime")
             };
             let runtime = Runtime::new(resources);
-            let background = runtime.location.configured
-                && runtime.location.bound
-                && std::env::args().any(|arg| arg == "--background");
+            let background = std::env::args().any(|arg| arg == "--background");
+            let configured = runtime.location.configured && runtime.location.bound;
             app.manage(Mutex::new(runtime));
             WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?
                 .on_navigation(|url| {
@@ -287,7 +286,7 @@ fn main() {
                 .on_new_window(|_, _| NewWindowResponse::Deny)
                 .build()?;
             if smoke {
-                if !background {
+                if !background || !configured {
                     app.handle().exit(1);
                 } else {
                     app.state::<State>().lock().unwrap().location.register()?;

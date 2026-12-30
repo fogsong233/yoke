@@ -563,6 +563,10 @@ function update(args) {
   ]);
 }
 function removeAutostart(root) {
+  if (windows) {
+    platform("RemoveAutostart", join(root, "current", shell));
+    return;
+  }
   if (process.platform !== "linux") return;
   const config = process.env.XDG_CONFIG_HOME;
   const directory = join(

@@ -473,6 +473,30 @@ if (!windows) {
   });
 }
 
+if (windows) {
+  test("uninstall removes only this installation's managed Windows Run entry", (t) => {
+    const f = workspace(t);
+    const run = join(f.home, "YokeDesktop.Run");
+    const owner = join(f.home, "YokeDesktop.Owner");
+    const current = `"${join(f.root, "current", "yoke-desktop.exe")}" --background`;
+    const other = `"${join(f.home, "Another Yoke", "current", "yoke-desktop.exe")}" --background`;
+    for (const [value, marker, removed] of [
+      [other, other, false],
+      [current, null, false],
+      [current, current, true],
+    ]) {
+      f.invoke([...f.argsFor(f.packageDir), ...f.paths]);
+      writeFileSync(run, value);
+      if (marker) writeFileSync(owner, marker);
+      else rmSync(owner, { force: true });
+      f.run(["uninstall"]);
+      assert.equal(existsSync(run), !removed);
+      assert.equal(existsSync(owner), !removed && marker !== null);
+      if (!removed) assert.equal(readFileSync(run, "utf8"), value);
+    }
+  });
+}
+
 if (!windows)
   test("a running tray is asked to quit and only its updated executable restarts", async (t) => {
     const f = workspace(t);
