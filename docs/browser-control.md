@@ -2,9 +2,9 @@
 
 用户在工作台选中浏览器并明确委派时，请使用 [设备控制工具](device-workbench.md) `use_surface`。下文介绍的 CLI 仅用于另行配置和授权的浏览器。不要用它另建连接接管已委派的标签页。
 
-`agent-team` bundles `chrome-devtools-mcp` (and its `chrome-devtools` CLI) together with the [`browser-control`](../skills/browser-control/SKILL.md) skill. Agents call the CLI only when a task actually involves the browser — no permanent MCP tool schemas in every turn, and all backends (Claude, Codex, Cursor, agy) share the same path and single Chrome remote-debugging approval via the CLI's background daemon.
+`yoke` bundles `chrome-devtools-mcp` (and its `chrome-devtools` CLI) together with the [`browser-control`](../skills/browser-control/SKILL.md) skill. Agents call the CLI only when a task actually involves the browser — no permanent MCP tool schemas in every turn, and all backends (Claude, Codex, Cursor, agy) share the same path and single Chrome remote-debugging approval via the CLI's background daemon.
 
-When `agent-team` starts:
+When `yoke` starts:
 
 1. Prepends `<repo>/node_modules/.bin` to `PATH` so `chrome-devtools` is available in every workspace shell.
 2. Symlinks `skills/browser-control` into `~/.claude/skills/`, `~/.codex/skills/`, and `~/.gemini/config/skills/` (covering Claude, Codex, Cursor, and agy without overwriting user-managed directories).
@@ -28,9 +28,9 @@ Add an empty `[browser]` section to `config.toml`:
 [browser]
 ```
 
-On WSL2, `agent-team` automatically locates `/mnt/c/Users/<user>/AppData/Local/Google/Chrome/User Data` and writes `autoConnect: true` + `userDataDir` to `~/.config/cd4a/config.json`. Set `user_data_dir` explicitly if you have multiple Windows users or a non-default profile location.
+On WSL2, `yoke` automatically locates `/mnt/c/Users/<user>/AppData/Local/Google/Chrome/User Data` and writes `autoConnect: true` + `userDataDir` to `~/.config/cd4a/config.json`. Set `user_data_dir` explicitly if you have multiple Windows users or a non-default profile location.
 
-## Topology 2: Remote Linux `agent-team` ← SSH `-R` ← macOS Chrome
+## Topology 2: Remote Linux `yoke` ← SSH `-R` ← macOS Chrome
 
 Chrome's `chrome://inspect/#remote-debugging` is WebSocket-only (`GET /json/version` returns `404`) and rotates a random `/devtools/browser/<uuid>` path in `DevToolsActivePort` on every Chrome restart. Plain `ssh -R 9222:127.0.0.1:9222` therefore cannot connect directly.
 
@@ -38,17 +38,17 @@ Copy the standalone zero-dependency script [`scripts/browser-bridge.mjs`](../scr
 
 ### Option A: Unix Socket Reverse Forwarding (Recommended on Multi-User Linux)
 
-A Unix socket inside a `0700` directory gives kernel-level isolation from other Linux users on the same server. `agent-team` bridges that socket locally behind a per-boot 256-bit Bearer token stored only in `0600` `~/.config/cd4a/config.json` (never on CLI command lines / `ps aux`).
+A Unix socket inside a `0700` directory gives kernel-level isolation from other Linux users on the same server. `yoke` bridges that socket locally behind a per-boot 256-bit Bearer token stored only in `0600` `~/.config/cd4a/config.json` (never on CLI command lines / `ps aux`).
 
 1. On **macOS**:
    ```bash
-   node browser-bridge.mjs --ssh <linux-host> --remote-socket ~/.cache/agent-team/cdp.sock
+   node browser-bridge.mjs --ssh <linux-host> --remote-socket ~/.cache/yoke/cdp.sock
    ```
    Before each connect/reconnect, the script cleans up any stale remote socket so default `StreamLocalBindUnlink no` on corporate `sshd` does not block reconnection after Mac sleep.
 2. On **Linux** (`config.toml`):
    ```toml
    [browser]
-   socket = "~/.cache/agent-team/cdp.sock"
+   socket = "~/.cache/yoke/cdp.sock"
    ```
 
 ### Option B: Loopback TCP + Bearer Token (Fallback)
@@ -58,7 +58,7 @@ Use this if corporate `sshd` sets `AllowStreamLocalForwarding no`. The Mac bridg
 1. Generate a shared secret once (`openssl rand -hex 24`).
 2. On **macOS**:
    ```bash
-   export AGENT_TEAM_BROWSER_TOKEN="<secret>"
+   export YOKE_BROWSER_TOKEN="<secret>"
    node browser-bridge.mjs --ssh <linux-host> --remote-port 19222
    ```
    _(Or run `node browser-bridge.mjs --port 19222` standalone with your own `~/.ssh/config` `RemoteForward` / `autossh`.)_

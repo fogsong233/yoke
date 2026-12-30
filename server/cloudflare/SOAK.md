@@ -1,6 +1,6 @@
 # 本地中心稳定性验证
 
-在独立副本的仓库根目录运行，使用 Node.js 26、根目录依赖和项目指定的 Wrangler 4.173.1。先确认 `.agent-team/cloudflare/webview/` 有本地构建产物，供 Wrangler 绑定静态资源。脚本只测 WebSocket 和消息历史，不测试页面。以下命令使用已缓存的 Wrangler，缺少依赖会退出。
+在独立副本的仓库根目录运行，使用 Node.js 26、根目录依赖和项目指定的 Wrangler 4.173.1。先确认 `.yoke/cloudflare/webview/` 有本地构建产物，供 Wrangler 绑定静态资源。脚本只测 WebSocket 和消息历史，不测试页面。以下命令使用已缓存的 Wrangler，缺少依赖会退出。
 
 短测默认 30 秒，每轮后间隔 5 秒。
 

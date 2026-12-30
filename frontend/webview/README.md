@@ -52,6 +52,6 @@ npm run build:frontend
 node --import tsx --test frontend/webview/tests/web-ui-browser.mjs frontend/webview/tests/sandbox-browser.mjs
 ```
 
-The browser checks use isolated headless Edge and Firefox profiles and loopback fixtures. Set `YOKE_EDGE` and `YOKE_FIREFOX` for custom installations. The Studio checks exercise both themes, desktop and phone layouts, following, panel arrangements, tab groups and Usage. They delay file and Git responses and observe the DOM for removed rows, lost selection or scroll jumps. Screenshots go to `.agent-team/web-ui-review` by default. Set `YOKE_UI_SCREENSHOTS` to choose another folder.
+The browser checks use isolated headless Edge and Firefox profiles and loopback fixtures. Set `YOKE_EDGE` and `YOKE_FIREFOX` for custom installations. The Studio checks exercise both themes, desktop and phone layouts, following, panel arrangements, tab groups and Usage. They delay file and Git responses and observe the DOM for removed rows, lost selection or scroll jumps. Screenshots go to `.yoke/web-ui-review` by default. Set `YOKE_UI_SCREENSHOTS` to choose another folder.
 
 For a live check, [run a separate local instance](../../README.md#development) with its own loopback port and data directory. Use test devices to verify OS permission prompts, screen takeover and return, and interrupted transfers over WebRTC and relay connections.

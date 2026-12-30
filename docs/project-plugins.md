@@ -1,10 +1,10 @@
 # 项目插件
 
-每个目录项目可以在主目录的 `.agent-team/plugin.toml` 定义一个插件。添加其他设备或目录不会部署第二份插件，也不会把主机的 MCP 配置和登录凭据复制到其他设备。示例目录包含 `/status`、原生计数器、沙箱仪表盘、本地 MCP、门控触发器和角色问询。[完整示例](../node/tests/fixtures/project-plugin/)
+每个目录项目可以在主目录的 `.yoke/plugin.toml` 定义一个插件。已有插件目录继续由原路径读写，项目中两种状态目录同时存在时需先整理为一份。添加其他设备或目录不会部署第二份插件，也不会把主机的 MCP 配置和登录凭据复制到其他设备。示例目录包含 `/status`、原生计数器、沙箱仪表盘、本地 MCP、门控触发器和角色问询。[完整示例](../node/tests/fixtures/project-plugin/)
 
 ## 部署与审批
 
-1. 将示例目录中的 `plugin.toml`、`scripts/`、`mcp/` 和 `widgets/` 放入项目的 `.agent-team/`。Leader 可以直接编辑仓库文件，也可以用 `plugin_stage_write` 原子暂存一组插件文件。暂存内容由执行节点保管，并优先于同路径的工作树文件。
+1. 将示例目录中的 `plugin.toml`、`scripts/`、`mcp/` 和 `widgets/` 放入项目的 `.yoke/`。Leader 可以直接编辑仓库文件，也可以用 `plugin_stage_write` 原子暂存一组插件文件。暂存内容由执行节点保管，并优先于同路径的工作树文件。
 2. 让 Leader 调用 `plugin_validate` 校验候选快照，再用 `plugin_preview` 查看静态视图或静态命令。用 `post = true` 可在 Lead 对话发出带 PREVIEW 标记的卡片。
 3. 用 `plugin_apply` 提交校验结果，可传入校验得到的 `hash` 锁定候选版本。执行代码、MCP、环境映射、探针、触发器和 `widgets/` 的改动需要登录客户端批准。审批卡包含候选 SHA-256、基础 SHA-256、逐文件哈希和可显示的文本差异。Approve 切换到审批卡锁定的快照，Reject 保留当前版本。`plugin_rollback` 切回上一份已批准快照。
 4. 用 `plugin_bind_workspace` 将已批准的视图绑定到工作区，或创建一个纯视图工作区。待处理的审批与触发器控制显示在 Project Lead 工作区。审批完成后，卡片从顶部移除。
@@ -46,7 +46,7 @@
 
 `[[mcp]]` 可注册多个本地 stdio MCP 服务，分别以 `plugin:<name>` 接入项目会话。`[[probes]]` 支持 `http`、`tcp` 和 `command`；命令探针以脚本退出码判定服务状态。状态灯支持立即检查。
 
-`[env_refs]` 将插件内的变量名映射到节点上的变量名。节点进程的 `ARTEAM_PLUGIN_ENV_ALLOWLIST` 用逗号分隔允许引用的变量名。清单只保存引用名。节点为插件子进程单独构建环境，并拒绝返回包含白名单密钥原值的脚本、MCP 和差异输出。`plugin_inspect` 只显示允许引用的变量名称。
+`[env_refs]` 将插件内的变量名映射到节点上的变量名。节点进程的 `YOKE_PLUGIN_ENV_ALLOWLIST` 用逗号分隔允许引用的变量名。清单只保存引用名。节点为插件子进程单独构建环境，并拒绝返回包含白名单密钥原值的脚本、MCP 和差异输出。`plugin_inspect` 只显示允许引用的变量名称。
 
 审批决定和高危操作需要人类客户端的登录凭据。插件脚本由项目管理员审批后运行。Node 的权限模型为已信任的脚本限制文件和子进程访问，其保护范围参见 [Node.js Permissions](https://nodejs.org/api/permissions.html)。
 
@@ -63,7 +63,7 @@ actions = ["set-count"]
 allow_origins = ["https://api.example.com"]
 ```
 
-`entry` 指向 `.agent-team/widgets/<name>/` 下的 HTML。`actions` 列出应用可调用的 `[[actions]]` ID。可选的 `allow_origins` 声明允许应用经由主机代发请求的精确公网 `https://` origin 白名单（禁止通配符、明文 `http://`、路径、凭据以及回环/私网/元数据地址），任何增删改都会触发 SHA-256 用户审批并在审批原因与差异中明确提示。在审批、回滚或重新绑定后，Center 根据已批准哈希为当前工作区发放入口所属目录的资产包。
+`entry` 指向 `.yoke/widgets/<name>/` 下的 HTML。`actions` 列出应用可调用的 `[[actions]]` ID。可选的 `allow_origins` 声明允许应用经由主机代发请求的精确公网 `https://` origin 白名单（禁止通配符、明文 `http://`、路径、凭据以及回环/私网/元数据地址），任何增删改都会触发 SHA-256 用户审批并在审批原因与差异中明确提示。在审批、回滚或重新绑定后，Center 根据已批准哈希为当前工作区发放入口所属目录的资产包。
 
 单个资产限 512 KiB，插件快照总大小限 4 MiB。支持 HTML、JavaScript、CSS、JSON、纯文本、SVG、PNG、JPEG、GIF、WebP、AVIF、ICO 和字体。入口通过相对路径引用本目录的脚本、样式表和图片。脚本使用普通 JavaScript 或预先打包的 classic bundle。样式表用本地 `<link rel="stylesheet">` 引入，CSS 的 `url()` 可指向本地图片或字体。应用用 `fetch("./data.json")` 读取已批准的资产。校验会拒绝外链、CSS `@import` 和内联 `on*` 属性。
 

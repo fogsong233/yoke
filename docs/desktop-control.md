@@ -85,7 +85,7 @@ sudo apt-get install gstreamer1.0-plugins-base gstreamer1.0-pipewire xdg-desktop
 根目录下运行以下检查。离屏示例使用 Rust 生成的动态图案，拒绝输入，不访问桌面。它与发布的辅助程序共用视频协商、编码、取消和收发代码。
 
 ```sh
-npm run test -w agent-team-node -- tests/unit/desktop-driver.test.ts tests/unit/desktop-video.test.ts
+npm run test -w yoke-node -- tests/unit/desktop-driver.test.ts tests/unit/desktop-video.test.ts
 cargo test --workspace --locked --manifest-path node/desktop-native/Cargo.toml
 cargo build --locked --example offscreen --manifest-path node/desktop-native/Cargo.toml
 ```

@@ -33,7 +33,7 @@ npm ci
 npm run deploy:cf -- --dry-run
 ```
 
-单独执行 `npm run build:cf` 会检查类型，在 `.agent-team/cloudflare/webview` 生成 CF 模式的静态资源，并用固定版本的 Wrangler 在 `.agent-team/cloudflare/worker` 打包 Worker。`npm run deploy:cf -- --dry-run` 等同于 `npm run cf:verify`，构建后用随机临时凭据、假执行器和本地回环连接验证。全程无需云账号，不推送标签。不要把真实凭据写入测试或 Wrangler 配置。
+单独执行 `npm run build:cf` 会检查类型，在 `.yoke/cloudflare/webview` 生成 CF 模式的静态资源，并用固定版本的 Wrangler 在 `.yoke/cloudflare/worker` 打包 Worker。`npm run deploy:cf -- --dry-run` 等同于 `npm run cf:verify`，构建后用随机临时凭据、假执行器和本地回环连接验证。全程无需云账号，不推送标签。不要把真实凭据写入测试或 Wrangler 配置。
 
 ## 准备独立的测试站点
 
@@ -59,3 +59,5 @@ token = "<设备令牌>"
 ```
 
 发布前确认目标账号、Worker 名称与域名，避免覆盖同名服务。只用 HTTPS 和 WSS。缺少密钥时入口返回 503。部署配置位于 `server/cloudflare/wrangler.jsonc`，静态资源必须先用 `npm run build:cf` 生成。
+
+生产部署使用 `deploy cloudflare` 的手动工作流。选择已经合入 `main`、且版本与仓库一致的 `v<版本>` 标签。桌面发布工作流不会触发 Worker 更新。

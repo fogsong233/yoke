@@ -54,7 +54,9 @@ Windows 安装器默认位于 `frontend/desktop/src-tauri/target/release/bundle/
 
 正式构建会校验 `native-manifest.json` 中的平台、版本、发布模式以及两个文件的 SHA-256，完成后在 `bundle/SHA256SUMS` 写入安装包摘要。在 `bundle` 下运行 `sha256sum -c SHA256SUMS`，或用 PowerShell 的 `Get-FileHash` 逐个核对。摘要用于检查文件完整性，发布更新还需要独立的签名。
 
-仅验证 Node.js 运行包时，执行 `npm run build:desktop -- --stage`，随后运行 `npm run smoke:desktop`。此模式不需要原生辅助程序、Rust 编译器或 GUI。运行 `node --test scripts/desktop/preview.mjs` 可用隔离的无头 Edge 验证打包后的设置页，模拟数据截图写到 `.agent-team/desktop/screenshots`。
+GitHub Releases 采用不含空格的平台安装包名，并按发布文件名生成对应的摘要清单。正式桌面包在 `runtime/bin/` 中附带 FFmpeg 的上游许可、说明、构建选项和具体发行来源。[FFmpeg 上游构建与来源](https://github.com/eugeneware/ffmpeg-static/releases/tag/b6.1.1)。
+
+仅验证 Node.js 运行包时，执行 `npm run build:desktop -- --stage`，随后运行 `npm run smoke:desktop`。此模式不需要原生辅助程序、Rust 编译器或 GUI。运行 `node --test scripts/desktop/preview.mjs` 可用隔离的无头 Edge 验证打包后的设置页，模拟数据截图写到 `.yoke/desktop/screenshots`。
 
 烟测仅使用临时用户目录、随机令牌和回环端口。测试清空外部 PATH，检查原生 SDK 文件、独立配置路径、目录预检、进程互斥和关闭桌面授权的回执，并验证配置损坏时能报告保存失败。随后登录本地中心，连接便携设备并重连，创建远端工作区，使用仓库内已有的 Codex 录制回放，检查任务回执和中心收到的消息。它不会调用线上模型，也不请求屏幕或摄像头权限。
 

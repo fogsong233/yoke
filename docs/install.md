@@ -4,7 +4,7 @@
 
 ## 在线安装
 
-将 `release` 设为你信任的 HTTPS 发布目录。以下命令使用发布时已写入下载地址的安装脚本。若使用源码里的脚本，可传入 `--source`、`-Source` 或设置 `YOKE_RELEASES`。系统需有 tar，在线下载还需 curl。
+GitHub Releases 的默认下载目录为 `https://github.com/fogsong233/yoke/releases/latest/download`。将下文的 `release` 设为该地址或可信的 HTTPS 镜像。以下命令使用发布时已写入下载地址的安装脚本。若使用源码里的脚本，可传入 `--source`、`-Source` 或设置 `YOKE_RELEASES`。系统需有 tar，在线下载还需 curl。
 
 Linux 可指定任意可写安装目录和已有配置目录，两个参数均使用绝对路径。
 
@@ -17,7 +17,7 @@ Windows PowerShell 可任选一条命令。最后一条同时指定安装位置�
 ```powershell
 irm "$release/install.ps1" | iex
 curl.exe -fsSL "$release/install.ps1" | powershell -NoProfile -ExecutionPolicy Bypass -
-& ([scriptblock]::Create((irm "$release/install.ps1"))) -InstallDir 'D:\apps\yoke' -DataDir 'D:\yoke-data' -Version '0.1.0'
+& ([scriptblock]::Create((irm "$release/install.ps1"))) -InstallDir 'D:\apps\yoke' -DataDir 'D:\yoke-data' -Version '2.0.0'
 ```
 
 默认安装桌面和 CLI。仅部署服务器时，Linux 追加 `--cli-only`，Windows 追加 `-CliOnly`。指定版本用 `--version` 或 `-Version`，省略时下载 `LATEST` 指定的版本。
@@ -58,15 +58,31 @@ data_dir = 'D:\yoke-data'
 - `yoke start --config <文件>` 或 `yoke start --data-dir <目录>` 可为本次运行指定配置。`YOKE_CONFIG`、`YOKE_DATA_DIR`、`AGENT_TEAM_BASE_DIR` 也优先于固定引导文件。若路径与预期不符，请检查终端中的旧环境变量。
 - 请勿把数据或配置放入程序专用的 `versions`、`current` 或 `bin`。Windows 的安装位置需要支持目录联接的本地卷。
 
+## 状态目录升级
+
+新的数据目录使用 `.yoke/`。历史位于 `.yoke/cache/history.db`，项目、任务、插件运行状态、日志和独立节点管理记录分别位于 `projects/`、`tasks/`、`plugin-runtime/`、`logs/` 和 `yoke-node/`。只有 `.agent-team/` 的现有目录自动沿用原处。两者同时存在时，服务拒绝启动，需先确认并保留正确的一份数据。
+
+升级前，备份数据目录，退出托盘并停止独立中心及节点。升级需要在数据目录所在磁盘暂存完整的状态副本。显式指定 `--config <文件>` 或 `--data-dir <含配置文件的目录>` 可选择配置。默认使用当前已绑定的配置。
+
+```sh
+yoke upgrade --dry-run
+yoke upgrade
+yoke data show
+```
+
+预检和迁移都获取运行实例的同一把锁，校验 SQLite，并验证项目及会话的结构化元数据。迁移更新指向旧状态目录的本地工作区路径，保留历史原文和外部设备路径。预检不会切换目录。重复运行会报告目录已经升级。若进程在切换阶段异常退出，再次运行 `yoke upgrade` 可恢复后继续。升级前后的配置、上传和用户档案沿用原位置。项目工作树中的插件和收件箱各自识别原有根目录，单独管理。
+
 ## 升级和卸载
 
 运行 `yoke update` 复用安装源、安装位置和包类型。更换离线目录可用 `yoke update --source <目录>`，指定版本可加 `--version <版本号>`。重跑安装脚本时如不指定安装位置，会沿用配置中的 `install_dir`。
+
+指定已发布的旧版本时，同时将 `--source` 指向该版本的固定发布目录，例如 `https://github.com/fogsong233/yoke/releases/download/v2.0.0`。GitHub 的 `latest/download` 只提供当前桌面发行版的附件。
 
 新版本先在 `versions` 下准备并检查，安装完成后通过 Linux 链接重命名或 Windows 目录联接更新切换 `current`。同一版本的不同构建可以并存。切换失败时尝试恢复原版本，意外中断后可重跑脚本。更新器只请求本次安装中正在运行的托盘退出，等待退出后再切换并以后台模式重启。独立运行的 CLI 进程请先手动停止。
 
 `yoke uninstall` 清理本次安装管理的程序版本、快捷方式、PATH 项和 Linux 登录自启动服务，保留配置、引导文件与数据以便重装。也可执行 `sh scripts/uninstall.sh` 或 `.\scripts\uninstall.ps1 -InstallDir 'D:\apps\yoke'`。安装与卸载使用引导目录中 `install.lock.sqlite` 的系统排他锁，进程退出后锁自动释放。无需手动删除该文件。
 
-**删除数据前先备份。** 仅显式执行 `yoke uninstall --purge-data`（PowerShell 脚本参数为 `-PurgeData`）才会请求删除当前已绑定的配置、引导文件及数据目录下的 `.agent-team`、`uploads` 和 `profiles`。
+**删除数据前先备份。** 仅显式执行 `yoke uninstall --purge-data`（PowerShell 脚本参数为 `-PurgeData`）才会请求删除当前已绑定的配置、引导文件及数据目录下的当前状态目录、`uploads` 和 `profiles`。
 
 ## 制作发布目录
 
