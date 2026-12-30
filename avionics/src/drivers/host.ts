@@ -15,6 +15,7 @@ type Models = () => readonly ModelOption[];
 
 export interface NativeHostSession extends NativeBackend {
   usage: SessionState["usage"];
+  readonly usesInjectedRuntime?: boolean;
   readonly backgroundTaskList?: BackgroundTask[];
   send(message: string, images?: string[]): Promise<void>;
   steer?(message: string, inputId: string, images?: string[]): Promise<boolean>;

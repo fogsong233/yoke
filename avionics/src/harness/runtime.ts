@@ -263,22 +263,33 @@ export class HarnessRuntime {
       }
   }
 
-  launch(id: DriverId): DriverLaunchOptions | undefined {
-    const status = this.status(id);
-    if (!status.available) return;
+  private configuredLaunch(id: DriverId): DriverLaunchOptions {
     const cfg = this.config(id);
-    const slot =
-      id === "cursor" && status.source === "managed" ? this.store?.load(id).current : undefined;
     return {
-      executable: status.executable,
+      executable: cfg?.executable,
       args: cfg?.args,
       runtimeEnv: cfg?.env,
       proxy: this.proxy(id),
+    };
+  }
+
+  launch(id: DriverId): DriverLaunchOptions | undefined {
+    const status = this.status(id);
+    if (!status.available) return;
+    const slot =
+      id === "cursor" && status.source === "managed" ? this.store?.load(id).current : undefined;
+    return {
+      ...this.configuredLaunch(id),
+      executable: status.executable,
       ...(slot && this.store && { sdkEntrypoint: this.store.executable(id, slot) }),
     };
   }
 
-  async launchForTurn(id: DriverId): Promise<DriverLaunchOptions> {
+  async launchForTurn(
+    id: DriverId,
+    { injected = false }: { injected?: boolean } = {},
+  ): Promise<DriverLaunchOptions> {
+    if (injected && this.config(id)?.enabled !== false) return this.configuredLaunch(id);
     const current = this.status(id);
     if (current.mode === "managed" && !current.available) this.install(id);
     const pending = this.installs.get(id);

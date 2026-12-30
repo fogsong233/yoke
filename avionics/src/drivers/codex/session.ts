@@ -86,6 +86,10 @@ export class CodexSession extends EventEmitter {
     capacityRetryDelaysMs?: number[];
   } | null = null;
 
+  get usesInjectedRuntime(): boolean {
+    return Boolean((this.constructor as typeof CodexSession).hooks?.transport);
+  }
+
   private client: AppServerClient | null = null;
   private connecting: Promise<AppServerClient> | null = null;
   // What the running process was started with; a change takes effect by

@@ -65,6 +65,11 @@ export async function readQoderUsage(launch?: NativeLaunch) {
 export class QoderSession extends EventEmitter {
   protected formatToolUse = formatToolUse;
   static replay: (() => AsyncIterable<SDKMessage>) | null = null;
+
+  get usesInjectedRuntime(): boolean {
+    return Boolean((this.constructor as typeof QoderSession).replay);
+  }
+
   sessionId: string | null = null;
   usage = {
     input_tokens: 0,

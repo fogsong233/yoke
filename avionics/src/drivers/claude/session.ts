@@ -327,6 +327,10 @@ export class ClaudeSession extends EventEmitter {
   // Replaced by the snap tests with a player of recorded frames.
   static sdk: SdkModule | null = null;
 
+  get usesInjectedRuntime(): boolean {
+    return Boolean((this.constructor as typeof ClaudeSession).sdk);
+  }
+
   private static async loadSdk(): Promise<SdkModule> {
     return this.sdk ?? (await import("@anthropic-ai/claude-agent-sdk"));
   }
@@ -1857,10 +1861,9 @@ export class ClaudeSession extends EventEmitter {
       // silently downgrading.
     };
 
-    const injectedSdk = (this.constructor as typeof ClaudeSession).sdk;
     const claudeExecutable =
       this.launch?.executable ??
-      (injectedSdk ? undefined : systemExecutable("claude")) ??
+      (this.usesInjectedRuntime ? undefined : systemExecutable("claude")) ??
       environmentExecutable("claude");
     if (claudeExecutable) opts.pathToClaudeCodeExecutable = claudeExecutable;
     const args = this.launch?.args;

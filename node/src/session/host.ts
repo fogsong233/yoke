@@ -29,7 +29,13 @@ import { panelSessions } from "./panel-sessions";
 type LocalSession = HostSessionHandle &
   Pick<
     NativeHostSession,
-    "setLaunch" | "setIdleReapMs" | "stopped" | "ready" | "hasPendingWork" | "emit"
+    | "setLaunch"
+    | "setIdleReapMs"
+    | "stopped"
+    | "ready"
+    | "hasPendingWork"
+    | "emit"
+    | "usesInjectedRuntime"
   >;
 
 // Keep the original key casing on Windows: Node deduplicates Path/PATH on spawn.
@@ -218,7 +224,10 @@ export class LocalHost implements Host {
             backend === "acp"
               ? harness?.customModels().find((item) => item.id === model)?.driver
               : backend;
-          const selected = harness && route ? await harness.launchForTurn(route) : undefined;
+          const selected =
+            harness && route
+              ? await harness.launchForTurn(route, { injected: session.usesInjectedRuntime })
+              : undefined;
           if (!active()) return;
           const oldLease = this.leases.get(id);
           const lease =

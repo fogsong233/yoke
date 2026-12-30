@@ -58,6 +58,25 @@ it("reads the configured Codex model cache without resolving a CLI", async () =>
   }
 });
 
+it("uses an injected session runtime without a CLI and still honors disabled harnesses", async () => {
+  const config: HarnessConfigs = {
+    claude: {
+      executable: join(tmpdir(), "yoke-missing-claude", "claude"),
+      args: ["--fixture"],
+      env: { FIXTURE: "true" },
+    },
+  };
+  const runtime = new HarnessRuntime({ config: () => config });
+  await expect(runtime.launchForTurn("claude")).rejects.toThrow("missing_executable");
+  await expect(runtime.launchForTurn("claude", { injected: true })).resolves.toMatchObject({
+    executable: config.claude.executable,
+    args: ["--fixture"],
+    runtimeEnv: { FIXTURE: "true" },
+  });
+  config.claude.enabled = false;
+  await expect(runtime.launchForTurn("claude", { injected: true })).rejects.toThrow("disabled");
+});
+
 it("stopping a pending managed session prevents sending its prompt after installation", async () => {
   const root = mkdtempSync(join(tmpdir(), "yoke-harness-cancel-"));
   const marker = join(root, "launched");

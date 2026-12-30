@@ -125,6 +125,10 @@ export class CursorSession extends EventEmitter {
 
   static sdk: CursorSdk | null = null;
 
+  get usesInjectedRuntime(): boolean {
+    return Boolean((this.constructor as typeof CursorSession).sdk);
+  }
+
   private agent: CursorAgent | null = null;
   private run: CursorRun | null = null;
   private launch?: NativeLaunch;
