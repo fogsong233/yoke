@@ -59,9 +59,10 @@ it("reads the configured Codex model cache without resolving a CLI", async () =>
 });
 
 it("uses an injected session runtime without a CLI and still honors disabled harnesses", async () => {
-  const config: HarnessConfigs = {
+  const executable = join(tmpdir(), "yoke-missing-claude", "claude");
+  let config: HarnessConfigs = {
     claude: {
-      executable: join(tmpdir(), "yoke-missing-claude", "claude"),
+      executable,
       args: ["--fixture"],
       env: { FIXTURE: "true" },
     },
@@ -69,11 +70,11 @@ it("uses an injected session runtime without a CLI and still honors disabled har
   const runtime = new HarnessRuntime({ config: () => config });
   await expect(runtime.launchForTurn("claude")).rejects.toThrow("missing_executable");
   await expect(runtime.launchForTurn("claude", { injected: true })).resolves.toMatchObject({
-    executable: config.claude.executable,
+    executable,
     args: ["--fixture"],
     runtimeEnv: { FIXTURE: "true" },
   });
-  config.claude.enabled = false;
+  config = { claude: { ...config.claude, enabled: false } };
   await expect(runtime.launchForTurn("claude", { injected: true })).rejects.toThrow("disabled");
 });
 

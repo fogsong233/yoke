@@ -251,7 +251,7 @@ describe("node config.toml wiring and env-var fallback", () => {
     }
   });
 
-  it("ExecutionNode immediately hot-reloads config after a settings PATCH", () => {
+  it("ExecutionNode immediately hot-reloads config after a settings PATCH", async () => {
     const base = tempDir("node-reload-");
     const shareDir = tempDir("node-share-");
     const binName = process.platform === "win32" ? "pdfimages.exe" : "pdfimages";
@@ -297,11 +297,11 @@ idle_reap_sec = 0
         shares: { list(): Array<{ id: string; label: string }> };
         pdf: { program?: string };
       };
-      const read = internal.handle("settings", {}) as { version: string };
+      const read = (await internal.handle("settings", {})) as { version: string };
       expect(internal.pdf.program).toBeUndefined();
       expect(internal.shares.list()).toEqual([]);
 
-      internal.handle("settings", {
+      await internal.handle("settings", {
         body: {
           version: read.version,
           changes: [
