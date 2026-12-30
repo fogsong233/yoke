@@ -103,6 +103,8 @@ jobs:
       - name: Install Linux native dependencies
         if: runner.os == 'Linux'
         run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/lib/android /usr/share/swift
+          df -h
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libx11-dev libxtst-dev libxcb1-dev patchelf libfuse2 file desktop-file-utils xdg-utils squashfs-tools
       - name: Install the distributable FFmpeg build
@@ -119,7 +121,7 @@ jobs:
         if: runner.os == 'Windows'
         shell: powershell
         env:
-          VITEST_MAX_WORKERS: "4"
+          VITEST_MAX_WORKERS: "2"
         run: |
           $msysTools = 'C:\msys64\usr\bin'
           foreach ($tool in 'bash.exe', 'ps.exe', 'cat.exe', 'kill.exe') {
@@ -153,6 +155,14 @@ jobs:
         run: npm run build:desktop
       - run: npm run smoke:desktop
       - run: node --test scripts/installer/installer.test.mjs scripts/installer/runtime.test.mjs
+      - name: Free build intermediates before packaging on Linux
+        if: runner.os == 'Linux'
+        run: |
+          rm -rf frontend/desktop/src-tauri/target/release/deps \
+                 frontend/desktop/src-tauri/target/release/build \
+                 frontend/desktop/src-tauri/target/release/incremental \
+                 frontend/desktop/src-tauri/target/release/bundle/appimage/*.AppDir
+          df -h
       - name: Package and verify release assets
         env:
           RELEASE_URL: ${{ github.server_url }}/${{ github.repository }}/releases/latest/download
