@@ -1,0 +1,17 @@
+{
+  "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
+  "bundle": {
+    "linux": {
+      "appimage": {
+        "files": {
+          "/usr/share/yoke-desktop/runtime": "../dist/runtime"
+        }
+      },
+      "deb": {
+        "files": {
+          "/usr/share/yoke-desktop/runtime": "../dist/runtime"
+        }
+      }
+    }
+  }
+}

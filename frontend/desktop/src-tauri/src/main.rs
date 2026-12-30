@@ -259,9 +259,16 @@ fn main() {
                 app.handle()
                     .plugin(tauri_plugin_updater::Builder::new().build())?;
             }
-            let adjacent = std::env::current_exe()?.with_file_name("runtime");
+            let exe = std::env::current_exe()?;
+            let adjacent = exe.with_file_name("runtime");
+            let shared = exe
+                .parent()
+                .and_then(|dir| dir.parent())
+                .map(|prefix| prefix.join("share").join("yoke-desktop").join("runtime"));
             let resources = if adjacent.join("cli.cjs").is_file() {
                 adjacent
+            } else if let Some(dir) = shared.filter(|dir| dir.join("cli.cjs").is_file()) {
+                dir
             } else {
                 app.path().resource_dir()?.join("runtime")
             };

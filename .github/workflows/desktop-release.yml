@@ -21,6 +21,8 @@ jobs:
   version:
     if: github.event_name == 'workflow_dispatch' || (github.event.created && !github.event.deleted)
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     outputs:
       number: ${{ steps.version.outputs.number }}
       commit: ${{ steps.version.outputs.commit }}
@@ -36,6 +38,7 @@ jobs:
       - name: Verify the revision and release version
         id: version
         env:
+          GH_TOKEN: ${{ github.token }}
           PUBLISH_INPUT: ${{ inputs.publish_release }}
         run: |
           set -euo pipefail
@@ -46,6 +49,12 @@ jobs:
           if [[ "$GITHUB_EVENT_NAME" == push || "$PUBLISH_INPUT" == true ]]; then
             [[ "$GITHUB_REF" == "refs/tags/v$VERSION" ]]
             PUBLISH=true
+            TAG="v$VERSION"
+            if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+              [[ "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" == true ]]
+            else
+              gh release create "$TAG" --draft --verify-tag --title "Yoke v$VERSION" --generate-notes --repo "$GITHUB_REPOSITORY"
+            fi
           fi
           {
             echo "number=$VERSION"
@@ -57,6 +66,8 @@ jobs:
     needs: version
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 90
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -156,12 +167,24 @@ jobs:
             printf '%s  %s\n' "$(tr -d '\r\n' < "$FILE.sha256")" "$FILE" | sha256sum --check
           done
           (cd dist/releases && sha256sum --check "SHA256SUMS-$PLATFORM.txt")
-      - uses: actions/upload-artifact@v4
-        with:
-          name: yoke-${{ matrix.platform }}-x64
-          path: dist/releases/
-          if-no-files-found: error
-          compression-level: 0
+      - name: Upload platform assets directly to draft release
+        if: needs.version.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.number }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          TAG="v$VERSION"
+          shopt -s nullglob
+          ASSETS=(
+            dist/releases/yoke-"$VERSION"-"$PLATFORM"-x64*
+            dist/releases/SHA256SUMS-"$PLATFORM".txt
+          )
+          if [[ "$PLATFORM" == linux ]]; then
+            ASSETS+=(dist/releases/LATEST dist/releases/install.sh dist/releases/install.ps1)
+          fi
+          gh release upload "$TAG" "${ASSETS[@]}" --clobber --repo "$GITHUB_REPOSITORY"
 
   publish:
     needs: [version, build]
@@ -170,32 +193,32 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/download-artifact@v4
-        with:
-          pattern: yoke-*-x64
-          path: release
-      - name: Publish complete release
+      - name: Verify and publish complete release
         env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.version.outputs.number }}
         run: |
           set -euo pipefail
           TAG="v$VERSION"
-          LINUX=release/yoke-linux-x64
-          WINDOWS=release/yoke-win32-x64
-          for name in LATEST install.sh install.ps1; do
-            cmp "$LINUX/$name" "$WINDOWS/$name"
-            rm "$WINDOWS/$name"
-          done
-          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            if [[ "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft)" == true ]]; then
-              gh release upload "$TAG" "$LINUX"/* "$WINDOWS"/* --clobber --repo "$GITHUB_REPOSITORY"
-              gh release edit "$TAG" --draft=false --latest --repo "$GITHUB_REPOSITORY"
-            else
-              gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | sort > published-assets
-              for file in "$LINUX"/* "$WINDOWS"/*; do basename "$file"; done | sort > expected-assets
-              diff -u expected-assets published-assets
-            fi
-          else
-            gh release create "$TAG" "$LINUX"/* "$WINDOWS"/* --verify-tag --latest --generate-notes --repo "$GITHUB_REPOSITORY"
-          fi
+          cat <<EOF | sort > expected-assets
+          LATEST
+          SHA256SUMS-linux.txt
+          SHA256SUMS-win32.txt
+          install.ps1
+          install.sh
+          yoke-$VERSION-linux-x64-cli.tar.gz
+          yoke-$VERSION-linux-x64-cli.tar.gz.sha256
+          yoke-$VERSION-linux-x64-desktop.tar.gz
+          yoke-$VERSION-linux-x64-desktop.tar.gz.sha256
+          yoke-$VERSION-linux-x64.AppImage
+          yoke-$VERSION-linux-x64.deb
+          yoke-$VERSION-win32-x64-cli.tar.gz
+          yoke-$VERSION-win32-x64-cli.tar.gz.sha256
+          yoke-$VERSION-win32-x64-desktop.tar.gz
+          yoke-$VERSION-win32-x64-desktop.tar.gz.sha256
+          yoke-$VERSION-win32-x64-setup.exe
+          yoke-$VERSION-win32-x64.msi
+          EOF
+          gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' | sort > uploaded-assets
+          diff -u expected-assets uploaded-assets
+          gh release edit "$TAG" --draft=false --latest --repo "$GITHUB_REPOSITORY"

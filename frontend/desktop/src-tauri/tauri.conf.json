@@ -31,7 +31,6 @@
     "publisher": "Yoke",
     "category": "DeveloperTool",
     "shortDescription": "Yoke Studio and execution node",
-    "resources": { "../dist/runtime/": "runtime/" },
     "icon": [
       "../dist/icons/32x32.png",
       "../dist/icons/128x128.png",
