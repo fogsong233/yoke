@@ -26,6 +26,13 @@ import { useTreeState } from "./TreeProvider";
 import "./trees.css";
 
 const setting = "studio.changesView";
+const statusLabels = {
+  added: "gitAdded",
+  modified: "gitModified",
+  deleted: "gitDeleted",
+  renamed: "gitRenamed",
+  untracked: "gitUntracked",
+} as const;
 
 export function useChangesView() {
   const [mode, setMode] = useState<"tree" | "list">(() =>
@@ -145,7 +152,11 @@ export function ChangesTree({
           {mode === "list" && folders.length > 0 && <small>{folders.join("/")}</small>}
         </span>
         <ChangeCount added={file.added} removed={file.removed} />
-        <span className="tree-status" data-status={file.status} title={file.status}>
+        <span
+          className="tree-status"
+          data-status={file.status}
+          title={uiText(statusLabels[file.status])}
+        >
           {LETTER[file.status]}
         </span>
       </button>,
@@ -167,8 +178,8 @@ export function ChangesTree({
           onClick={() => tree.toggle(tree.folded, child.anchor)}
           title={child.path}
         >
-          <Icon name={expanded ? "chevronDown" : "chevron"} size={13} />
-          <Icon name="folder" size={16} />
+          <Icon name={expanded ? "chevronDown" : "chevron"} size={12} />
+          <Icon name="folder" size={14} />
           <span className="tree-label">{child.name}</span>
         </button>,
       );

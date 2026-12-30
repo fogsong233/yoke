@@ -32,7 +32,7 @@ describe("PWA metadata", () => {
       getItem: (key: string) => (key === "agent-team.appearance" ? stored : null),
     };
     runInNewContext(script, { window: browser, document: page, localStorage: settings });
-    const color = theme === "light" ? "#eef2f7" : "#101319";
+    const color = theme === "light" ? "#eff1f4" : "#0d1117";
     expect(palette).toContain(["--bg-rail:", color].join(" "));
     expect(page.documentElement.dataset.theme).toBe(theme);
     expect(page.querySelector<HTMLMetaElement>('meta[name="theme-color"]')!.content).toBe(color);
@@ -68,6 +68,8 @@ describe("PWA metadata", () => {
   it("ships a standalone manifest with relative paths and separate maskable artwork", () => {
     expect(manifest.display).toBe("standalone");
     expect(manifest.start_url).toBe("./");
+    expect(manifest.background_color).toBe("#0d1117");
+    expect(manifest.theme_color).toBe(manifest.background_color);
     expect(manifest.name).toBe("Yoke");
     expect(manifest.icons).toContainEqual({
       src: "icons/icon-maskable-512.png",

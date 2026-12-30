@@ -1,12 +1,10 @@
 import { t as uiText, useLocale } from "../i18n";
-import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useContext, useEffect, useLayoutEffect, useState } from "react";
 import { SurfaceContext } from "../surface/surface-context";
 import type { SurfaceInfo } from "../surface/types";
 import { resolveCrossDeviceFileOwner } from "../core/file-target";
 import { agentState } from "../workspace/agents";
-import { AgentGlyph } from "../workspace/avatar";
-import { Icon } from "../ui/icons";
-import { Menu, Tool } from "../ui/Tool";
+import { Tool } from "../ui/Tool";
 import type { Content } from "../layout";
 import type { StudioProps } from "./types";
 import type { Workspace, AgentInfo } from "../state/useServer";
@@ -67,7 +65,7 @@ export function agentResource(
     };
 }
 
-export function usePerspective(
+export function useFollow(
   { server, controllers: { session, inspector } }: StudioProps,
   scope: string,
 ) {
@@ -154,151 +152,33 @@ export function usePerspective(
   };
 }
 
-export function Perspective({
+export function FollowControls({
   view,
   selection,
 }: {
-  view: ReturnType<typeof usePerspective>;
+  view: ReturnType<typeof useFollow>;
   selection?: Content;
 }) {
   useLocale();
-  const { actors, following, choose, hold, paused } = view;
-  const visible = actors.slice(0, 3);
-  if (following && !visible.includes(following)) visible[2] = following;
-  const list = [undefined, ...visible];
-  const active = list.indexOf(following);
-  const [preview, setPreview] = useState<number>();
-  const drag = useRef<{
-    pointerId: number;
-    x: number;
-    start: number;
-    slot: number;
-    target?: number;
-  }>(null);
-  const suppressClick = useRef(false);
-  const bar = useRef<HTMLDivElement>(null);
-  const index = preview ?? active;
-  function finish(pointerId: number, commit: boolean) {
-    const gesture = drag.current;
-    if (!gesture || gesture.pointerId !== pointerId) return;
-    drag.current = null;
-    suppressClick.current = gesture.target !== undefined || !commit;
-    setPreview(undefined);
-    if (commit && gesture.target !== undefined) choose(list[gesture.target]);
-  }
-  useLayoutEffect(() => {
-    bar.current?.children[active]?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
-  }, [active]);
+  const { following, choose, hold, paused } = view;
+  if (!following) return null;
   return (
-    <>
-      <div
-        className="perspectives"
-        role="group"
-        ref={bar}
-        aria-label={uiText("perspective")}
-        onKeyDown={(e) => {
-          if (e.key === "Escape") {
-            if (drag.current) finish(drag.current.pointerId, false);
-            return;
-          }
-          const next = {
-            ArrowLeft: (active + list.length - 1) % list.length,
-            ArrowRight: (active + 1) % list.length,
-            Home: 0,
-            End: list.length - 1,
-          }[e.key];
-          if (next !== undefined) {
-            e.preventDefault();
-            choose(list[next]);
-            (bar.current?.children[next] as HTMLElement)?.focus({ preventScroll: true });
-          }
-        }}
-        onPointerMove={(e) => {
-          const start = drag.current;
-          if (
-            !start ||
-            start.pointerId !== e.pointerId ||
-            !e.buttons ||
-            (start.target === undefined && Math.abs(e.clientX - start.x) < 5)
-          )
-            return;
-          start.target = Math.max(
-            0,
-            Math.min(list.length - 1, start.start + Math.round((e.clientX - start.x) / start.slot)),
-          );
-          setPreview(start.target);
-        }}
-        onPointerUp={(e) => finish(e.pointerId, true)}
-        onPointerCancel={(e) => finish(e.pointerId, false)}
-        onLostPointerCapture={(e) => finish(e.pointerId, false)}
-      >
-        {list.map((actor, i) => {
-          const label = actor
-            ? uiText("followActor", { agent: actor.agent.name, workspace: actor.workspace.name })
-            : uiText("workspace");
-          return (
-            <button
-              type="button"
-              key={actor ? JSON.stringify([actor.workspace.id, actor.agent.id]) : "workspace"}
-              aria-label={label}
-              title={label}
-              tabIndex={i === active ? 0 : -1}
-              aria-pressed={i === index}
-              onPointerDown={(e) => {
-                if (e.button !== 0 || drag.current || !bar.current) return;
-                suppressClick.current = false;
-                const slot = Number.parseFloat(
-                  getComputedStyle(bar.current).getPropertyValue("--perspective-slot"),
-                );
-                if (!(slot > 0)) return;
-                e.currentTarget.setPointerCapture?.(e.pointerId);
-                drag.current = {
-                  pointerId: e.pointerId,
-                  x: e.clientX,
-                  start: i,
-                  slot,
-                };
-              }}
-              onClick={(e) => {
-                if (!e.detail || (!drag.current && !suppressClick.current)) choose(actor);
-              }}
-            >
-              {actor ? (
-                <AgentGlyph agent={actor.agent} size={15} />
-              ) : (
-                <Icon name="view" size={15} />
-              )}
-              <span>{actor?.agent.name ?? uiText("workspace")}</span>
-            </button>
-          );
-        })}
-      </div>
-      {actors.length > visible.length && (
-        <Menu
-          label={uiText("allAgents")}
-          items={actors.map(({ workspace, agent }) => ({
-            key: JSON.stringify([workspace.id, agent.id]),
-            label: [agent.name, workspace.name].join(" · "),
-            run: () => choose({ workspace, agent }),
-          }))}
-        />
-      )}
-      {following && (
-        <div className="follow-actions">
-          <Tool
-            label={paused ? uiText("resumeFollowing") : uiText("pauseFollowing")}
-            icon={paused ? "play" : "pause"}
-            onClick={() => (paused ? choose(following) : hold())}
-          />
-          <small>{paused ? uiText("paused") : agentState(following.agent)}</small>
-          <Tool
-            label={uiText("keepInWorkspace")}
-            icon="pin"
-            disabled={!selection}
-            onClick={() => choose(undefined, selection)}
-          />
-        </div>
-      )}
-    </>
+    <div className="follow-actions">
+      <Tool
+        label={paused ? uiText("resumeFollowing") : uiText("pauseFollowing")}
+        icon={paused ? "play" : "pause"}
+        onClick={() => (paused ? choose(following) : hold())}
+      />
+      <small>
+        {following.agent.name} · {paused ? uiText("paused") : agentState(following.agent)}
+      </small>
+      <Tool
+        label={uiText("keepInWorkspace")}
+        icon="pin"
+        disabled={!selection || selection.kind === "panel"}
+        onClick={() => choose(undefined, selection)}
+      />
+      <Tool label={uiText("workspace")} icon="close" onClick={() => choose()} />
+    </div>
   );
 }

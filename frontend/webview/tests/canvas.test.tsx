@@ -311,7 +311,7 @@ it("previews a resize without rewriting storage and cancels or commits by pointe
   expect(localStorage.getItem(key)).not.toEqual(before);
   expect(divider.getAttribute("aria-valuenow")).toBe(String(start - 75));
   fireEvent.doubleClick(divider);
-  expect(divider.getAttribute("aria-valuenow")).toBe("509");
+  expect(divider.getAttribute("aria-valuenow")).toBe("510");
 });
 
 it("follows successive resources beside the agent without altering the workspace", () => {

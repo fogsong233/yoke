@@ -17,6 +17,17 @@ import type { StudioProps } from "../studio/types";
 
 export function tabTitle(tab: Tab, { server }: StudioProps) {
   switch (tab.kind) {
+    case "panel":
+      return uiText(
+        (
+          {
+            projects: "projects",
+            files: "studioFiles",
+            changes: "studioChanges",
+            sessions: "sessions",
+          } as const
+        )[tab.panel],
+      );
     case "chat":
       return server.workspaces.find((w) => w.id === tab.owner)?.name ?? uiText("conversation");
     case "file":
@@ -52,7 +63,7 @@ export function ContentView({
   ...props
 }: StudioProps & {
   manual: number;
-  tab: Exclude<Tab, { kind: "chat" }>;
+  tab: Exclude<Tab, { kind: "chat" | "panel" }>;
   revealChat: () => void;
   onOpenFile: (ref: FileRef, owner?: string) => void;
   onClose: () => void;

@@ -7,7 +7,6 @@ import { formatTokens, shortModel } from "../format";
 import { workCount } from "../panels/SessionTasks";
 import type { AgentInfo, AgentPreset, ModelOption } from "../state/useServer";
 import { agentState, stateLabel } from "../workspace/agents";
-import { AgentGlyph } from "../workspace/avatar";
 import { useDialogKeys, useOverlayDismiss } from "../workspace/dialogs";
 import { EffortSelect, effortOf } from "../workspace/EffortSelect";
 import { backendOfModel, defaultModelId, ModelPicker } from "../workspace/ModelPicker";
@@ -209,7 +208,7 @@ function AgentMenu({ controllers, server, models }: StudioProps & { models: Mode
               aria-pressed={agent === focused}
               onClick={() => filter(agent.id)}
             >
-              <AgentGlyph agent={agent} size={14} /> {agent.name}
+              {agent.name}
             </button>
           ))}
         </div>
@@ -219,7 +218,6 @@ function AgentMenu({ controllers, server, models }: StudioProps & { models: Mode
         {shown.map((agent) => (
           <section className="yoke-agent-settings" key={agent.id} aria-label={agent.name}>
             <div className="yoke-agent-settings-head">
-              <AgentGlyph agent={agent} size={20} />
               <strong className="yoke-stream-clip">{agent.name}</strong>
               <span className="yoke-agent-state">
                 {archived ? uiText("archived2") : stateLabel(agent, connected)}
@@ -439,7 +437,7 @@ export function AddAgentForm({
                     setName("");
                   }}
                 >
-                  <AgentGlyph agent={item} size={16} /> {item.name}
+                  {item.name}
                 </button>
               ))}
             </div>

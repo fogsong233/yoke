@@ -21,6 +21,8 @@ export type CanvasProps = {
   onClose?: (removed: Tab[]) => void;
   onOpen?: () => void;
   empty?: ReactNode;
+  footer?: ReactNode;
+  panelMenu?: (tab: Tab) => { label: string; run: () => void; disabled?: boolean }[];
 };
 
 export function Canvas(props: CanvasProps) {
@@ -43,6 +45,9 @@ function Surface(props: CanvasProps) {
   const [preview, setPreview] = useState<{ id: number; ratio: number }>();
   const track = usePointerTrack(canvas.scope, layout);
   const frame = arrange(layout, size, narrow, preview);
+  const { setCompact } = canvas;
+  useLayoutEffect(() => setCompact(frame.compact), [frame.compact, setCompact]);
+  const lowerLeft = frame.panes.filter(({ box }) => box.left === 0).at(-1);
   // Test visibility against the last committed frame, before a tab or sidebar
   // action reveals its target. Resizing and restoring groups are not visits.
   useLayoutEffect(() => {
@@ -119,6 +124,7 @@ function Surface(props: CanvasProps) {
             key={pane.id}
             className="canvas-group"
             data-focused={pane.id === layout.focus}
+            data-panel={tab?.kind === "panel" ? tab.panel : tab?.kind}
             aria-label={uiText("groupParameter", { arg1: canvas.panes.indexOf(pane) + 1 })}
             style={box}
           >
@@ -134,7 +140,7 @@ function Surface(props: CanvasProps) {
             <div
               className="canvas-content"
               id={panelId}
-              key={tab?.id}
+              key={tab?.kind === "chat" ? JSON.stringify([tab.id, tab.owner]) : tab?.id}
               data-kind={tab?.kind}
               role="tabpanel"
               aria-label={tab ? props.label(tab) : uiText("emptyGroup")}
@@ -163,6 +169,10 @@ function Surface(props: CanvasProps) {
                 </div>
               )}
             </div>
+            {pane === lowerLeft?.pane &&
+              (!layout.maximized || tab?.kind === "panel") &&
+              (!frame.compact || tab?.kind === "panel") &&
+              props.footer}
           </section>
         );
       })}
@@ -180,7 +190,7 @@ function Surface(props: CanvasProps) {
           onPreview={(next) =>
             setPreview(next === undefined ? undefined : { id: split.id, ratio: next / length })
           }
-          onChange={(next) => canvas.commit(resize(layout, split, next / length))}
+          onChange={(next) => canvas.commit(resize(layout, split, next / length, length))}
         />
       ))}
       {marker && (

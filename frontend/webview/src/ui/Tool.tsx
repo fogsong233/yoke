@@ -14,7 +14,7 @@ export function Tool({
 }) {
   return (
     <button type="button" className="icon-button" {...props} aria-label={label} title={label}>
-      {icon ? <Icon name={icon} /> : children}
+      {icon ? <Icon name={icon} size={15} /> : children}
     </button>
   );
 }
@@ -22,13 +22,14 @@ export function Tool({
 export function Menu({
   label,
   items,
-}: Pick<ComponentProps<typeof ContextMenu>, "label" | "items">) {
+  icon = "more",
+}: { icon?: string } & Pick<ComponentProps<typeof ContextMenu>, "label" | "items">) {
   const [anchor, set] = useState<HTMLElement>();
   return (
     <>
       <Tool
         label={label}
-        icon="more"
+        icon={icon}
         aria-haspopup="menu"
         aria-expanded={!!anchor}
         onClick={(e) => set(anchor ? undefined : e.currentTarget)}

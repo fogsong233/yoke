@@ -281,7 +281,12 @@ export function SurfaceCanvas({
       className="live-viewport-canvas"
       data-empty={(empty && !overlay) || undefined}
       data-interactive={pointActive || undefined}
-      style={{ "--live-viewport-ratio": box.width / box.height } as CSSProperties}
+      style={
+        {
+          "--live-viewport-ratio": box.width / box.height,
+          "--live-viewport-width": `${box.width}px`,
+        } as CSSProperties
+      }
       onPointerDown={(event) => {
         if (!pointTarget || !leaseId || event.isPrimary === false || gesture.current) return;
         const button = (["left", "middle", "right"] as const)[event.button];

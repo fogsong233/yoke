@@ -1,7 +1,7 @@
 import { useEffect, useRef, type PointerEvent as ReactPointerEvent } from "react";
 import type { Content } from "./content";
 import { fits, type arrange, type Box, type Size } from "./geometry";
-import { groups, move, type Destination, type Layout } from "./model";
+import { groups, insertBetween, move, type Destination, type Layout } from "./model";
 
 export type Marker = Box & { insert?: boolean };
 
@@ -23,7 +23,19 @@ export function drop(
       top >= box.top &&
       top < box.top + box.height,
   );
-  if (!placement) return;
+  if (!placement) {
+    const divider = frame.dividers.find(
+      ({ box }) =>
+        left >= box.left &&
+        left < box.left + box.width &&
+        top >= box.top &&
+        top < box.top + box.height,
+    );
+    if (!divider) return;
+    const next = insertBetween(layout, content, divider.split);
+    if (!fits(next.root, size)) return;
+    return { layout: next, marker: { ...divider.box, insert: true } };
+  }
   const { pane, box } = placement;
   const at = document.elementFromPoint?.(event.clientX, event.clientY) ?? event.target;
   const tab = at instanceof Element ? at.closest<HTMLElement>(".canvas-tab") : null;

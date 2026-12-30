@@ -85,7 +85,13 @@ it("orders real quota windows by utilization, bounds outliers and discards inval
 it("summarizes the most constrained account per period, then shows every window and live resets above the bar", () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
   vi.setSystemTime(fetchedAt);
-  render(<UsageBar {...props} />);
+  render(
+    <main className="studio">
+      <section className="canvas-group">
+        <UsageBar {...props} />
+      </section>
+    </main>,
+  );
   const button = toggle();
   const bar = within(button);
   expect(bar.getByText("5h").title).toBe("Claude · studio · 5h · 95%");
@@ -96,6 +102,7 @@ it("summarizes the most constrained account per period, then shows every window 
   vi.spyOn(button, "getBoundingClientRect").mockReturnValue(new DOMRect(20, 410, 220, 27));
   button.focus();
   fireEvent.click(button);
+  expect(dialog().parentElement).toBe(screen.getByRole("main"));
   expect(dialog().style.left).toBe("20px");
   expect(dialog().style.maxHeight).toBe("398px");
   const details = within(dialog());

@@ -1,105 +1,111 @@
-import { t as uiText, useLocale } from "../i18n";
-import { useState } from "react";
 import { sections, type Collection } from "../core/catalog";
+import { routeHash } from "../core/navigation";
+import { t as uiText, useLocale } from "../i18n";
+import type { Project } from "../state/useServer";
+import type { useProjects } from "../studio/useProjects";
 import { Icon } from "../ui/icons";
 import { Tool } from "../ui/Tool";
-import type { useProjects } from "../studio/useProjects";
-import type { Project } from "../state/useServer";
+import "./trees.css";
 
 export function Projects({
   projects,
-  back,
+  query,
   open,
-  create,
   start,
   board,
   connected,
 }: {
   projects: ReturnType<typeof useProjects>;
-  back: () => void;
+  query?: string;
   open: (group: Collection) => void;
-  create: () => void;
   start: (project: Project) => void;
   board: (id: string) => void;
   connected: boolean;
 }) {
   useLocale();
-  const [query, setQuery] = useState("");
-  const { groups, active, pinned, recent, pin } = projects;
-  const lists = sections(groups, pinned, recent, query);
+  const { groups, active, pinned, recent, pin, destination } = projects;
+  const lists = sections(groups, pinned, recent, query ?? "");
+
+  function row(group: Collection) {
+    const { name, project, key } = group;
+    const current = active?.key === key;
+    const marked = pinned.includes(key);
+    const target = destination(group);
+    const session = current ? group.sessions.find((ws) => ws.id === target) : undefined;
+    function openTab() {
+      window.open(routeHash({ workspace: target }), "_blank", "noopener,noreferrer");
+    }
+    return (
+      <div key={key} className="project-row" data-current={current}>
+        <button
+          className="index-link"
+          type="button"
+          aria-label={name}
+          aria-current={current || undefined}
+          title={project?.root || group.sessions[0]?.cwd || name}
+          onClick={(event) => {
+            if (event.ctrlKey || event.metaKey) openTab();
+            else open(group);
+          }}
+          onAuxClick={(event) => {
+            if (event.button === 1) openTab();
+          }}
+        >
+          <Icon name={project ? "repo" : group.temporary ? "chat" : "folder"} size={15} />
+          <span className="clip">{name}</span>
+          {group.running && <span className="live-dot" aria-label={uiText("working")} />}
+          {session?.git?.branch && (
+            <span className="project-branch">
+              <Icon name="branch" size={12} />
+              <span className="clip">{session.git.branch}</span>
+            </span>
+          )}
+        </button>
+        <div className="project-actions">
+          {project && (
+            <>
+              <Tool
+                icon="board"
+                label={uiText("parameterBoard2", { arg1: project.name })}
+                onClick={() => board(project.id)}
+              />
+              {project.archivedAt == null && (
+                <Tool
+                  icon="plus"
+                  label={uiText("newConversationInParameter", { arg1: project.name })}
+                  disabled={!connected}
+                  onClick={() => start(project)}
+                />
+              )}
+            </>
+          )}
+          <Tool
+            label={uiText(marked ? "unpinParameter" : "pinProject", { arg1: name })}
+            icon="pin"
+            aria-pressed={marked}
+            onClick={() => pin(key)}
+          />
+          <Tool
+            label={uiText("openProjectTab", { arg1: name })}
+            icon="external"
+            onClick={openTab}
+          />
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <section className="dock-panel" aria-label={uiText("projectIndex")}>
-      <div className="dock-heading">
-        <Tool label={uiText("backToPanels")} icon="back" onClick={back} />
-        <strong>{uiText("projects")}</strong>
-        <small>{groups.length}</small>
-        <span className="spacer" />
-        <Tool label={uiText("newProject")} icon="plus" disabled={!connected} onClick={create} />
-      </div>
-      <input
-        className="dock-query"
-        type="search"
-        placeholder={uiText("searchProjects")}
-        aria-label={uiText("searchProjects")}
-        autoFocus
-        value={query}
-        onChange={(e) => setQuery(e.target.value)}
-        onKeyDown={(e) => {
-          if (e.key === "Escape") {
-            e.preventDefault();
-            back();
-          }
-        }}
-      />
-      <div className="dock-scroll">
-        {lists.map((list) => (
-          <section className="project-list" key={list.title}>
-            <h3>{list.title}</h3>
-            {list.groups.map((g) => {
-              const project = g.project;
-              const marked = pinned.includes(g.key);
-              return (
-                <div className="project-row" data-current={active === g} key={g.key}>
-                  <button
-                    className="index-link"
-                    type="button"
-                    title={project?.root || g.sessions[0]?.cwd || g.name}
-                    onClick={() => open(g)}
-                  >
-                    <Icon name={project ? "open" : g.temporary ? "chat" : "folder"} />
-                    <span className="clip">{g.name}</span>
-                    {g.running && <span className="live-dot" aria-label={uiText("working")} />}
-                  </button>
-                  {project && (
-                    <>
-                      <Tool
-                        icon="board"
-                        label={uiText("parameterBoard2", { arg1: project.name })}
-                        onClick={() => board(project.id)}
-                      />
-                      {project.archivedAt == null && (
-                        <Tool
-                          icon="plus"
-                          label={uiText("newConversationInParameter", { arg1: project.name })}
-                          disabled={!connected}
-                          onClick={() => start(project)}
-                        />
-                      )}
-                    </>
-                  )}
-                  <Tool
-                    label={`${marked ? "Unpin" : "Pin"} ${g.name}`}
-                    icon="pin"
-                    aria-pressed={marked}
-                    onClick={() => pin(g.key)}
-                  />
-                </div>
-              );
-            })}
-          </section>
-        ))}
-        {!lists.length && <p className="panel-note">{uiText("noMatchingProjects")}</p>}
-      </div>
-    </section>
+    <div className="project-list" data-panel-scroll="">
+      {lists.map((list) => (
+        <div key={list.title}>
+          {(list.title === uiText("pinned") ||
+            list.title === uiText("archived3") ||
+            groups.length > 8) && <h3>{list.title}</h3>}
+          {list.groups.map(row)}
+        </div>
+      ))}
+      {!lists.length && <p className="panel-note">{uiText("noMatchingProjects")}</p>}
+    </div>
   );
 }

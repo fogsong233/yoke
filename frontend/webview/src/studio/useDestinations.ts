@@ -3,15 +3,10 @@ import { pluginViewTitle } from "../plugin/PluginView";
 import { useCanvas, type Content, type Tab } from "../layout";
 import { matches } from "../layout/content";
 import { reconcile } from "../state/reconcile";
-import type { usePerspective } from "./Perspective";
+import type { useFollow } from "./Follow";
 import type { StudioProps } from "./types";
-import type { Dock } from "../layout/dock";
 
-export function useDestinations(
-  app: StudioProps,
-  view: ReturnType<typeof usePerspective>,
-  dock: Dock,
-) {
+export function useDestinations(app: StudioProps, view: ReturnType<typeof useFollow>) {
   const {
     server,
     controllers: { session, inspector },
@@ -26,7 +21,7 @@ export function useDestinations(
       : undefined;
   const chat: Content | undefined = ws ? { kind: "chat", owner: ws.id } : undefined;
   const standalone = binding?.mode === "standalone";
-  const canvas = useCanvas(view.scope, standalone ? plugin : chat);
+  const canvas = useCanvas(view.scope, standalone ? plugin : chat, true);
   const { route } = nav;
   const search = inspector.taskSearch?.requestId;
   const routed = useRef<{
@@ -113,7 +108,7 @@ export function useDestinations(
       canvas.open({ kind: "file", owner, ref });
       if (route.maximized) canvas.maximize(true);
     } else if (route.panel && !view.following && (previous?.panel !== route.panel || changed))
-      dock.reveal(route.panel);
+      canvas.open({ kind: "panel", panel: route.panel });
   });
 
   function close(removed: Tab[]) {

@@ -8,7 +8,6 @@ import type { SessionController } from "../core/controllers/useSessionController
 import { formatDuration, formatTokens } from "../format";
 import { toolNameOf } from "../state/stream";
 import type { AgentInfo, Message, StreamEvent } from "../state/useServer";
-import { AgentGlyph } from "../workspace/avatar";
 import { Icon } from "../ui/icons";
 import { StepStream, useElapsed } from "./Trajectory";
 
@@ -157,7 +156,6 @@ export const MessageTurn = memo(function MessageTurn({
       onClick={() => actions.requestMessage(forwardRef.messageId)}
     >
       <Icon name="quote" size={14} />
-      <AgentGlyph agent={{ name: forwardRef.fromAgent, avatar: forwardRef.fromAvatar }} size={14} />
       <strong>{forwardRef.fromAgent}</strong>
       <span className="yoke-stream-clip">{forwardRef.preview}</span>
     </button>
@@ -168,42 +166,42 @@ export const MessageTurn = memo(function MessageTurn({
     const body = message.content;
     return (
       <article id={`msg-${id}`} className={className} onCopy={copySelectionAsMarkdown}>
-        {(from || status === "queued" || status === "error") && (
-          <div className="yoke-user-meta">
-            {from && (
-              <button
-                type="button"
-                className="yoke-user-origin"
-                title={uiText("openThatSession")}
-                onClick={() => actions.openWorkspace(from.workspaceId)}
-              >
-                {uiText("from2") + " "}
-                {from.role === "lead" ? from.name || originLabel(from) : originLabel(from)}
-              </button>
-            )}
-            {status === "queued" && (
-              <span
-                className="yoke-queue-label"
-                title={message.steering ? uiText("sentIntoTheRunningTurn") : undefined}
-              >
-                {message.steering ? uiText("steering") : uiText("queued")}
-                {!message.steering && (
-                  <button
-                    type="button"
-                    className="yoke-mini-action"
-                    aria-label={uiText("removeFromQueue")}
-                    onClick={() => actions.onCancelQueued(id)}
-                  >
-                    <Icon name="close" size={12} />
-                  </button>
-                )}
-              </span>
-            )}
-            {status === "error" && <span className="yoke-turn-error">{uiText("error")}</span>}
-            {time}
-          </div>
-        )}
-        {buttons}
+        <div className="yoke-user-meta">
+          {from ? (
+            <button
+              type="button"
+              className="yoke-user-origin"
+              title={uiText("openThatSession")}
+              onClick={() => actions.openWorkspace(from.workspaceId)}
+            >
+              {uiText("from2") + " "}
+              {from.role === "lead" ? from.name || originLabel(from) : originLabel(from)}
+            </button>
+          ) : (
+            <strong>{uiText("you")}</strong>
+          )}
+          {time}
+          {status === "queued" && (
+            <span
+              className="yoke-queue-label"
+              title={message.steering ? uiText("sentIntoTheRunningTurn") : undefined}
+            >
+              {message.steering ? uiText("steering") : uiText("queued")}
+              {!message.steering && (
+                <button
+                  type="button"
+                  className="yoke-mini-action"
+                  aria-label={uiText("removeFromQueue")}
+                  onClick={() => actions.onCancelQueued(id)}
+                >
+                  <Icon name="close" size={12} />
+                </button>
+              )}
+            </span>
+          )}
+          {status === "error" && <span className="yoke-turn-error">{uiText("error")}</span>}
+          {buttons}
+        </div>
         {reference}
         {attachments}
         <div className="yoke-prose">
@@ -239,15 +237,12 @@ export const MessageTurn = memo(function MessageTurn({
                 data-yoke-agents-trigger=""
                 onClick={() => actions.openAgent(agent.id)}
               >
-                <AgentGlyph agent={agent} size={16} />
                 <span className="yoke-stream-clip">{agent.name}</span>
               </button>
             ) : (
-              <span className="yoke-agent-turn-name">
-                <Icon name="spark" size={16} />
-                {" " + uiText("agent")}
-              </span>
+              <span className="yoke-agent-turn-name">{uiText("agent")}</span>
             )}
+            {time}
             {meta && (
               <span
                 className="yoke-agent-turn-model yoke-stream-clip"
@@ -267,7 +262,7 @@ export const MessageTurn = memo(function MessageTurn({
             </span>
           )}
           {status === "error" && <span className="yoke-turn-error">{uiText("error")}</span>}
-          {time}
+          {compact && time}
         </div>
       </div>
       {reference}

@@ -1,4 +1,12 @@
-import { focused, type Group, type Layout, type Node, type Split } from "./model";
+import {
+  focused,
+  visible,
+  isNavigation,
+  type Group,
+  type Layout,
+  type Node,
+  type Split,
+} from "./model";
 
 export type Size = { width: number; height: number };
 export type Box = Size & { left: number; top: number };
@@ -12,13 +20,15 @@ export type Divider = {
 };
 type Placement = { pane: Group; box: Box };
 
-const gap = 6;
+const gap = 5;
 
 function minimum(node: Node, axis: Split["axis"]): number {
-  if (node.kind === "group") return axis === "x" ? 280 : 204;
+  if (!visible(node)) return 0;
+  if (node.kind === "group")
+    return isNavigation(node) ? (axis === "x" ? 164 : 94) : axis === "x" ? 280 : 204;
   const a = minimum(node.a, axis);
   const b = minimum(node.b, axis);
-  return node.axis === axis ? a + gap + b : Math.max(a, b);
+  return node.axis === axis ? a + (a && b ? gap : 0) + b : Math.max(a, b);
 }
 
 export function fits(root: Node, { width, height }: Size) {
@@ -33,18 +43,24 @@ export function arrange(
 ) {
   const panes: Placement[] = [];
   const dividers: Divider[] = [];
-  function place(node: Node, box: Box) {
+  function place(node: Node, box: Box): void {
     if (node.kind === "group") {
       panes.push({ pane: node, box });
       return;
     }
+    if (!visible(node.a)) return place(node.b, box);
+    if (!visible(node.b)) return place(node.a, box);
     const dimension = node.axis === "x" ? "width" : "height";
     const offset = node.axis === "x" ? "left" : "top";
     const length = box[dimension] - gap;
     const min = minimum(node.a, node.axis);
     const max = length - minimum(node.b, node.axis);
     const ratio = preview?.id === node.id ? preview.ratio : node.ratio;
-    const value = Math.min(max, Math.max(min, Math.round(length * ratio)));
+    const pixels =
+      node.fixed && preview?.id !== node.id
+        ? node.fixed + (node.fixed < 0 ? length : 0)
+        : length * ratio;
+    const value = Math.min(max, Math.max(min, Math.round(pixels)));
     const start = box[offset] + value;
     place(node.a, { ...box, [dimension]: value });
     dividers.push({

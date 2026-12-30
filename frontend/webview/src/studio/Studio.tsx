@@ -1,10 +1,12 @@
 import { t as uiText, useLocale } from "../i18n";
-import { useEffect, useRef, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useFlag } from "../core/navigation";
 import type { FileRef } from "../chat/fileRef";
 import { AgentPopover } from "../chat/AgentPopover";
 import { Canvas, type Content, type Tab } from "../layout";
-import { useDock } from "../layout/dock";
+import { navigationPanels } from "../layout/workbench";
+import type { PanelName } from "../layout/content";
+import { UsageBar } from "../usage/UsageBar";
 import { invalidateReading, ReadingContext, useReadings } from "../panels/reading";
 import { TreeProvider } from "../panels/TreeProvider";
 import { useTreeHandles } from "../panels/Resources";
@@ -16,16 +18,16 @@ import {
   WorkspaceDialogs,
   type WorkspaceOperation,
 } from "../workspace/WorkspaceDialogs";
-import { AgentGlyph } from "../workspace/avatar";
+
 import { setColorMode, useColorMode } from "../ui/colorMode";
 import { YokeLogo } from "../ui/YokeLogo";
-import { Icon } from "../ui/icons";
-import { Tool } from "../ui/Tool";
+
+import { Tool, Menu } from "../ui/Tool";
 import { Toasts } from "../ui/overlays";
 import type { Project } from "../state/useServer";
-import { Perspective, usePerspective } from "./Perspective";
+import { FollowControls, useFollow } from "./Follow";
 import { useDestinations } from "./useDestinations";
-import { Navigation } from "./Navigation";
+import { useNavigation } from "./Navigation";
 import { Conversation, ConversationActions } from "./Conversation";
 import { QuickOpen } from "./QuickOpen";
 import { useCommands } from "./commands";
@@ -44,30 +46,42 @@ export function Studio(app: StudioProps) {
   const { activeWs: ws, activeProject: project } = session;
   const projects = useProjects(app);
   const scope = projects.active?.key ?? "home";
-  const dock = useDock(scope);
-  const view = usePerspective(app, scope);
-  const { canvas, close, plugin, pluginTitle, chat, standalone } = useDestinations(app, view, dock);
+  const view = useFollow(app, scope);
+  const { canvas, close, plugin, pluginTitle, chat, standalone } = useDestinations(app, view);
   const readings = useReadings(canvas.scope, canvas.panes, server.workspaces, scope);
   const mode = useColorMode();
   const trees = useTreeHandles();
+  const changes = useTreeHandles();
   const [palette, setPalette] = useState<"quick" | "history">();
   const [permissions, setPermissions] = useState(false);
   const [operation, setOperation] = useState<WorkspaceOperation | null>(null);
   const setDrawer = useFlag(nav, "drawer");
-  const drawer = dock.narrow && !!nav.route.drawer;
-  const visible = dock.narrow ? drawer : !dock.config.hidden;
-  function navigation(show: boolean) {
-    if (dock.narrow) {
-      if (show !== drawer) setDrawer(show);
-    } else dock.patch({ hidden: !show });
+  const drawer = !!nav.route.drawer;
+  function showPanel(panel: PanelName) {
+    view.hold();
+    canvas.open({ kind: "panel", panel });
   }
   function showProjects() {
-    dock.showIndex(!visible || !dock.index);
-    navigation(true);
+    showPanel("projects");
   }
   function showPermissions() {
-    if (drawer) setDrawer(false);
     setPermissions(true);
+  }
+  const collapsed = useRef<PanelName[]>([]);
+  function toggleNavigation() {
+    const left = canvas.tabs.filter((t) => t.kind === "panel" && t.panel !== "sessions");
+    if (left.length) {
+      const active = new Set(canvas.panes.map((p) => p.active));
+      collapsed.current = left
+        .sort((a, b) => Number(active.has(a.id)) - Number(active.has(b.id)))
+        .flatMap((t) => (t.kind === "panel" ? [t.panel] : []));
+      for (const tab of left) canvas.close("tab", tab.id);
+    } else if (collapsed.current.length) collapsed.current.forEach(showPanel);
+    else {
+      showProjects();
+      showPanel("changes");
+      showPanel("files");
+    }
   }
   function settings(tab?: string) {
     nav.patch({ settings: tab ?? (server.initialized ? "General" : "Appearance") });
@@ -111,10 +125,7 @@ export function Studio(app: StudioProps) {
   const commands = useCommands(app, {
     open,
     showProjects,
-    showFiles: (mode) => {
-      dock.reveal(mode);
-      navigation(true);
-    },
+    showFiles: showPanel,
     settings,
     showPermissions,
     startWorker,
@@ -122,6 +133,19 @@ export function Studio(app: StudioProps) {
     openPlugin,
     pluginTitle,
     revealChat,
+  });
+  const navigation = useNavigation({
+    app,
+    canvas,
+    projects,
+    open,
+    openSession,
+    startWorker,
+    files: trees,
+    changes,
+    bind: () => {
+      if (project) setOperation({ kind: "bind-folder", id: project.id });
+    },
   });
   const shortcut = useRef<(event: KeyboardEvent) => void>(null);
   shortcut.current = (e) => {
@@ -150,15 +174,12 @@ export function Studio(app: StudioProps) {
         setPalette(palette ? undefined : key === "k" ? "quick" : "history");
       } else if (key === "b" && !palette) {
         e.preventDefault();
-        navigation(!visible);
+        toggleNavigation();
       }
     } else if (key === "escape" && !palette) {
       if (drawer) {
         e.preventDefault();
         setDrawer(false);
-      } else if (dock.index) {
-        e.preventDefault();
-        dock.showIndex(false);
       } else if (canvas.maximized) {
         e.preventDefault();
         canvas.maximize(false);
@@ -171,17 +192,21 @@ export function Studio(app: StudioProps) {
     return () => window.removeEventListener("keydown", handler);
   }, []);
   useEffect(() => {
-    if (!dock.narrow && nav.route.drawer) setDrawer(false);
-  }, [dock.narrow, nav, setDrawer]);
+    if (nav.route.drawer) {
+      canvas.open({ kind: "panel", panel: "sessions" });
+      setDrawer(false);
+    }
+  }, [canvas, nav, setDrawer]);
 
   function render(tab: Tab) {
+    if (tab.kind === "panel") return navigation.render(tab);
     if (tab.kind === "chat") return <Conversation app={app} owner={tab.owner} open={open} />;
     return (
       <ReadingContext.Provider value={readings.get(tab.id)}>
         <ContentView
           {...app}
           tab={tab}
-          manual={trees.manual}
+          manual={tab.kind === "diff" ? changes.manual : trees.manual}
           revealChat={revealChat}
           onOpenFile={openFile}
           onOperation={setOperation}
@@ -195,91 +220,71 @@ export function Studio(app: StudioProps) {
   }
   return (
     <TreeProvider workspaces={server.workspaces}>
-      <div
-        className="yoke-root studio"
-        data-docked={!dock.narrow && visible}
-        style={{ "--dock-width": `${dock.width}px` } as CSSProperties}
-      >
-        <header className="studio-header" inert={drawer}>
+      <div className="yoke-root studio">
+        <header className="studio-header">
           <div className="brand">
-            <Tool label={uiText("settings")} onClick={() => settings()}>
-              <YokeLogo />
-            </Tool>
-            <button
-              type="button"
-              className="project-switch"
-              aria-label={uiText("switchProject")}
-              title={projects.active?.name ?? uiText("projects")}
-              aria-expanded={visible && dock.index}
-              onClick={showProjects}
-            >
-              <strong className="clip">{projects.active?.name ?? uiText("projects")}</strong>
-              <Icon name="sort" size={14} />
-            </button>
-            <span className="spacer" />
             <Tool
-              icon="sidebar"
-              label={visible ? uiText("hideSidebar") : uiText("openNavigation")}
-              aria-pressed={visible}
-              onClick={() => navigation(!visible)}
-            />
-          </div>
-          <Perspective view={view} selection={canvas.selection} />
-          <span className="spacer" />
-          <nav className="studio-tools" aria-label={uiText("primaryNavigation")}>
-            <Tool
-              icon="search"
               label={uiText("quickOpen")}
               aria-keyshortcuts="Control+k Meta+k"
               onClick={() => setPalette("quick")}
-            />
-            {!dock.narrow && (
-              <>
-                <Tool
-                  icon="device"
-                  label={uiText("devices")}
-                  onClick={() => open({ kind: "devices" })}
-                />
-                <Tool
-                  icon="tasks"
-                  label={uiText("tasks")}
-                  onClick={() => open({ kind: "tasks" })}
-                />
-                {project && (
-                  <Tool
-                    icon="board"
-                    label={uiText("board")}
-                    onClick={() => open({ kind: "board", projectId: project.id })}
-                  />
-                )}
-              </>
-            )}
-            <PermissionsButton server={server} open={permissions} onClick={showPermissions} />
+            >
+              <YokeLogo />
+            </Tool>
+          </div>
+          <FollowControls view={view} selection={canvas.selection} />
+          <span className="spacer" />
+          <nav className="studio-tools" aria-label={uiText("primaryNavigation")}>
             <Tool
-              icon={mode === "dark" ? "sun" : "moon"}
-              label={mode === "dark" ? uiText("lightTheme") : uiText("darkTheme")}
-              onClick={() => setColorMode(mode === "dark" ? "light" : "dark")}
+              icon="device"
+              label={uiText("devices")}
+              onClick={() => open({ kind: "devices" })}
             />
+            <Menu
+              icon="layout"
+              label={uiText("studioLayout")}
+              items={[
+                ...navigationPanels.map((panel) => {
+                  const tab = canvas.tabs.find((t) => t.kind === "panel" && t.panel === panel);
+                  const name = tabTitle({ kind: "panel", panel, id: "" }, app);
+                  const active =
+                    tab &&
+                    canvas.panes.some((p) => p.active === tab.id) &&
+                    (!(canvas.maximized || canvas.compact) || tab.id === canvas.active);
+                  return {
+                    label: uiText(active ? "hidePanel" : "reopenPanel", { panel: name }),
+                    run: () => (active && tab ? canvas.close("tab", tab.id) : showPanel(panel)),
+                  };
+                }),
+                ...(chat && !standalone ? [{ label: uiText("chat"), run: revealChat }] : []),
+                { label: uiText("studioReset"), run: canvas.reset },
+                { label: uiText("quickOpen"), separator: true, run: () => setPalette("quick") },
+                { label: uiText("tasks"), run: () => open({ kind: "tasks" }) },
+                ...(project
+                  ? [
+                      {
+                        label: uiText("board"),
+                        run: () => open({ kind: "board", projectId: project.id }),
+                      },
+                    ]
+                  : []),
+                {
+                  label: mode === "dark" ? uiText("lightTheme") : uiText("darkTheme"),
+                  run: () => setColorMode(mode === "dark" ? "light" : "dark"),
+                },
+                ...view.actors.map(({ workspace, agent }, index) => ({
+                  separator: index === 0,
+                  key: JSON.stringify([workspace.id, agent.id]),
+                  label: uiText("followActor", { agent: agent.name, workspace: workspace.name }),
+                  run: () => view.choose({ workspace, agent }),
+                })),
+              ]}
+            />
+            <PermissionsButton server={server} open={permissions} onClick={showPermissions} />
+            <Tool icon="settings" label={uiText("settings")} onClick={() => settings()} />
           </nav>
         </header>
         <div className="studio-body">
-          <Navigation
-            app={app}
-            dock={dock}
-            projects={projects}
-            canvas={canvas}
-            trees={trees}
-            manual={trees.manual}
-            open={open}
-            openSession={openSession}
-            startWorker={startWorker}
-            bind={() => {
-              if (project) setOperation({ kind: "bind-folder", id: project.id });
-            }}
-            hide={() => navigation(false)}
-          />
           <main
-            inert={drawer}
             onInputCapture={view.hold}
             onKeyDownCapture={(e) => {
               if (e.target instanceof HTMLTextAreaElement) view.hold();
@@ -292,15 +297,13 @@ export function Studio(app: StudioProps) {
               onActivate={activate}
               onReveal={(tab) => invalidateReading(readings.get(tab.id))}
               onClose={close}
-              icon={(tab) => {
-                const agent =
-                  tab.kind === "chat" &&
-                  server.workspaces.find((w) => w.id === tab.owner)?.agents[0];
-                return agent ? <AgentGlyph agent={agent} size={15} /> : undefined;
-              }}
+              footer={<UsageBar server={server} session={session} />}
+              panelMenu={navigation.menu}
               label={(tab) => tabTitle(tab, app)}
               actions={(tab) =>
-                tab.kind === "chat" && tab.owner === ws?.id ? (
+                tab.kind === "panel" ? (
+                  navigation.actions(tab)
+                ) : tab.kind === "chat" && tab.owner === ws?.id ? (
                   <ConversationActions app={app} plugin={plugin} open={open} />
                 ) : null
               }

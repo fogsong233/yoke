@@ -3,8 +3,8 @@ import { collectSnapshot, trimmedHtml } from "../src/dev/debugSnapshot";
 
 it("records chat, sidebar and groups geometry while trimming the transcript and settings", () => {
   document.body.innerHTML = `
-    <div id="root"><div class="studio" style="--dock-width:260px">
-      <aside class="studio-dock"></aside>
+    <div id="root"><div class="studio" style="--panel-radius:5px">
+      <aside class="panel-body"></aside>
       <main class="studio-body">
         <div class="yoke-stream-scroll"><div data-transcript-list>
           <article>first</article><article>second</article><article>third</article><article>fourth</article>
@@ -19,7 +19,7 @@ it("records chat, sidebar and groups geometry while trimming the transcript and 
   expect(elements.map((element) => element.selector)).toEqual(
     expect.arrayContaining([
       ".studio",
-      ".studio-dock",
+      ".panel-body",
       ".yoke-stream-scroll",
       ".yoke-composer textarea",
       ".canvas-group",
@@ -32,6 +32,6 @@ it("records chat, sidebar and groups geometry while trimming the transcript and 
   expect(trimmedHtml(2)).not.toContain("third");
   expect(document.querySelectorAll("[data-transcript-list] article")).toHaveLength(4);
   expect(viewport.inner).toBe(window.innerHeight);
-  expect(cssVars["--dock-width"]).toBe("260px");
+  expect(cssVars["--panel-radius"]).toBe("5px");
   document.body.replaceChildren();
 });

@@ -1,5 +1,6 @@
 import { t as uiText, useLocale } from "../i18n";
 import { useEffect, useId, useRef, useState } from "react";
+import { Icon, type IconName } from "../ui/icons";
 import { canHandBackToAI } from "./control";
 import { SurfaceCanvas } from "./SurfaceCanvas";
 import { AgentControl, AddressBar } from "./AgentControl";
@@ -40,36 +41,13 @@ const navigationLabels = {
 
 type Navigation = Extract<SurfaceHumanInput, { type: "nav" }>["action"];
 
-const icons = {
-  phone: "M7 2h10a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2ZM11 18h2",
-  screen: "M3 4h18v13H3zM12 17v4M8 21h8",
-  down: "m6 9 6 6 6-6",
-  up: "m6 15 6-6 6 6",
-  refresh: "M20 10a8 8 0 1 0-2 8M20 4v6h-6",
-  zoom: "M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5",
-  restore: "M9 4v5H4M20 9h-5V4M15 20v-5h5M4 15h5v5",
-  stop: "M5 5h14v14H5z",
-  volumeOn: "M11 5 6 9H3v6h3l5 4zM15.5 8.5a5 5 0 0 1 0 7M18.5 5.5a9 9 0 0 1 0 13",
-  volumeOff: "M11 5 6 9H3v6h3l5 4zM16 9l5 6M21 9l-5 6",
+const navigationIcons: Record<Navigation, IconName> = {
+  back: "arrowLeft",
+  forward: "arrowRight",
+  home: "home",
+  recents: "recents",
+  reload: "refresh",
 };
-
-function Icon({ name }: { name: keyof typeof icons }) {
-  return (
-    <svg
-      aria-hidden="true"
-      width="15"
-      height="15"
-      viewBox="0 0 24 24"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.8"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-    >
-      <path d={icons[name]} />
-    </svg>
-  );
-}
 
 const captureLabels = {
   get idle() {
@@ -105,6 +83,7 @@ export function LiveViewport({
   useLocale();
   const [inlineOpen, setInlineOpen] = useState(defaultOpen);
   const [zoom, setZoom] = useState(false);
+  const [actualSize, setActualSize] = useState(false);
   const [muted, setMuted] = useState(true);
   const open = controlledOpen ?? inlineOpen;
   const enlarged = open && zoom;
@@ -180,7 +159,10 @@ export function LiveViewport({
     info.kind === "android" ? ["back", "home", "recents"] : ["back", "forward", "reload"];
 
   useEffect(() => {
-    if (!open) setZoom(false);
+    if (!open) {
+      setZoom(false);
+      setActualSize(false);
+    }
     if (!enlarged) {
       if (returnFocus.current) {
         returnFocus.current = false;
@@ -203,115 +185,98 @@ export function LiveViewport({
     setZoom(false);
   }
 
-  const content = (
-    <>
-      <div className="live-viewport-bar">
-        <div className="live-viewport-status">
-          <span role="status" className="live-viewport-mode" data-mode={live.mode}>
-            {info.projection && !ready && live.mode !== "ai"
-              ? captureLabels[info.projection]
-              : mode}
-          </span>
-          {live.secondsLeft !== undefined && (
-            <span role="timer" aria-label={uiText("timeRemaining")}>
-              {live.secondsLeft}
-              {uiText("s")}
+  const canReturn = canHandBackToAI(info, workspaceId, live.local);
+  const display = live.media?.hasVideo && live.media.ready ? live.media : live.frame?.meta;
+  const fitLabel = actualSize ? uiText("clickToFitToPane") : uiText("viewAt11ActualSize");
+  const toggleLabel = open
+    ? uiText("closePreview")
+    : android
+      ? uiText("viewScreen")
+      : uiText("openPreview");
+  const surfaceIcon = android ? "screen" : info.kind === "browser" ? "globe" : "device";
+  const heading = (
+    <header className="live-viewport-heading">
+      <div className="live-viewport-name">
+        <Icon name={surfaceIcon} size={14} />
+        <strong id={`${id}-title`} title={info.title}>
+          {android && !open ? captureLabels[info.projection ?? "idle"] : info.title}
+        </strong>
+      </div>
+      {open && (
+        <div className="live-viewport-bar">
+          <div className="live-viewport-status">
+            <span role="status" className="live-viewport-mode" data-mode={live.mode}>
+              <Icon name={leaseId ? "mouse" : live.mode === "ai" ? "agent" : "lock"} size={14} />
+              {info.projection && !ready && live.mode !== "ai"
+                ? captureLabels[info.projection]
+                : mode}
             </span>
-          )}
-          {info.available && (
-            <span className="live-viewport-tier" data-tier={live.tier}>
-              {network}
-            </span>
-          )}
-        </div>
-        <div className="live-viewport-tools" role="group" aria-label={uiText("screenControls")}>
-          {canControl &&
-            (leaseId ? (
-              info.agentControl && !live.local ? null : (
+            {live.secondsLeft !== undefined && (
+              <span role="timer" aria-label={uiText("timeRemaining")}>
+                {live.secondsLeft}
+                {uiText("s")}
+              </span>
+            )}
+          </div>
+          {canControl && (
+            <div className="live-viewport-tools" role="group" aria-label={uiText("screenControls")}>
+              {leaseId ? (
+                info.agentControl && !live.local ? null : (
+                  <button
+                    type="button"
+                    className="live-viewport-takeover"
+                    onClick={live.handBack}
+                    disabled={!!live.pending}
+                  >
+                    <Icon name={canReturn ? "arrowRight" : "mouse"} size={14} />
+                    {canReturn ? uiText("returnToAi") : uiText("releaseControl")}
+                  </button>
+                )
+              ) : (
                 <button
                   type="button"
                   className="live-viewport-takeover"
-                  onClick={live.handBack}
-                  disabled={!!live.pending}
+                  onClick={live.takeOver}
+                  disabled={!controlAvailable || !live.takeoverAllowed}
                 >
-                  {canHandBackToAI(info, workspaceId, live.local)
-                    ? uiText("returnToAi")
-                    : uiText("releaseControl")}
+                  <Icon name="mouse" size={14} />
+                  {uiText("takeControl")}
                 </button>
-              )
-            ) : (
+              )}
               <button
                 type="button"
-                className="live-viewport-takeover"
-                onClick={live.takeOver}
-                disabled={!controlAvailable || !live.takeoverAllowed}
+                className="live-viewport-stop"
+                aria-label={uiText("revokeControlNow")}
+                title={uiText("revokeControlNow")}
+                onClick={live.stop}
+                disabled={!live.connected || !info.available}
               >
-                {uiText("takeControl")}
+                <Icon name="stop" size={13} />
+                <span>{uiText("stop")}</span>
               </button>
-            ))}
-          {hasAudio && (
-            <button
-              className="live-viewport-audio"
-              type="button"
-              aria-label={muted ? uiText("unmute") : uiText("mute")}
-              aria-pressed={!muted}
-              title={muted ? uiText("unmute") : uiText("mute")}
-              onClick={() => setMuted((current) => !current)}
-            >
-              <Icon name={muted ? "volumeOff" : "volumeOn"} />
-            </button>
-          )}
-          {live.tier === "server" && info.available && (
-            <button
-              className="live-viewport-refresh"
-              type="button"
-              aria-label={uiText("getSnapshot")}
-              title={uiText("refreshSnapshot")}
-              disabled={!ready}
-              onClick={live.requestSnapshot}
-            >
-              <Icon name="refresh" />
-              <span>{uiText("refresh")}</span>
-            </button>
-          )}
-          {enlarged ? (
-            <button
-              className="live-viewport-zoom"
-              type="button"
-              aria-label={uiText("exitZoom")}
-              title={uiText("exitZoom")}
-              onClick={restore}
-            >
-              <Icon name="restore" />
-            </button>
-          ) : (
-            <button
-              type="button"
-              aria-label={uiText("zoom")}
-              className="live-viewport-zoom"
-              title={uiText("zoom")}
-              aria-haspopup="dialog"
-              ref={zoomButton}
-              onClick={() => setZoom(true)}
-            >
-              <Icon name="zoom" />
-            </button>
-          )}
-          {canControl && (
-            <button
-              type="button"
-              className="live-viewport-stop"
-              aria-label={uiText("revokeControlNow")}
-              title={uiText("revokeControlNow")}
-              onClick={live.stop}
-              disabled={!live.connected || !info.available}
-            >
-              <Icon name="stop" />
-              {uiText("stop")}
-            </button>
+            </div>
           )}
         </div>
-      </div>
+      )}
+      {!enlarged && (
+        <button
+          className="live-viewport-toggle"
+          type="button"
+          aria-expanded={open}
+          aria-controls={id}
+          title={toggleLabel}
+          aria-label={toggleLabel}
+          onClick={() => setOpen(!open)}
+        >
+          {!open && toggleLabel}
+          <Icon name={open ? "up" : "chevronDown"} size={14} />
+        </button>
+      )}
+    </header>
+  );
+
+  const content = (
+    <>
       {info.agentControl && !live.local && canControl && (
         <AgentControl
           surface={info}
@@ -341,19 +306,21 @@ export function LiveViewport({
           {live.error || live.snapshotError}
         </div>
       )}
-      <SurfaceCanvas
-        size={{ width: Math.max(1, info.width), height: Math.max(1, info.height) }}
-        title={info.title}
-        leaseId={leaseId}
-        frame={live.frame}
-        media={live.media}
-        muted={muted}
-        overlay={live.overlay}
-        sendInput={live.sendInput}
-        imageLoaded={live.imageLoaded}
-        videoReady={live.videoReady}
-        placeholder={placeholder}
-      />
+      <div className="live-viewport-stage" data-actual={(!!display && actualSize) || undefined}>
+        <SurfaceCanvas
+          size={{ width: Math.max(1, info.width), height: Math.max(1, info.height) }}
+          title={info.title}
+          leaseId={leaseId}
+          frame={live.frame}
+          media={live.media}
+          muted={muted}
+          overlay={live.overlay}
+          sendInput={live.sendInput}
+          imageLoaded={live.imageLoaded}
+          videoReady={live.videoReady}
+          placeholder={placeholder}
+        />
+      </div>
       {live.overlay?.overlay.label && (
         <span className="live-viewport-caption" role="status">
           {live.overlay.overlay.label}
@@ -366,9 +333,11 @@ export function LiveViewport({
               <button
                 type="button"
                 key={action}
+                aria-label={navigationLabels[action]}
+                title={navigationLabels[action]}
                 onClick={() => live.sendInput({ type: "nav", action }, leaseId)}
               >
-                {navigationLabels[action]}
+                <Icon name={navigationIcons[action]} size={14} />
               </button>
             ))}
           </div>
@@ -379,6 +348,7 @@ export function LiveViewport({
               if (text && live.sendInput({ type: "text", text }, leaseId)) setDraft(undefined);
             }}
           >
+            <Icon name="keyboard" size={15} />
             <input
               type="text"
               aria-label={uiText("remoteText")}
@@ -393,6 +363,78 @@ export function LiveViewport({
           </form>
         </div>
       )}
+      <footer className="live-viewport-footer">
+        {info.available && (
+          <span className="live-viewport-tier" data-tier={live.tier}>
+            {network}
+          </span>
+        )}
+
+        {!!display?.width && !!display.height && (
+          <span className="live-viewport-size">
+            {display.width} × {display.height}
+          </span>
+        )}
+        <div className="live-viewport-tools">
+          {display && (
+            <button
+              className="live-viewport-fit"
+              type="button"
+              title={fitLabel}
+              aria-label={fitLabel}
+              aria-pressed={actualSize}
+              onClick={() => setActualSize((current) => !current)}
+            >
+              <Icon name="fit" size={15} />
+              <span>{actualSize ? "100%" : uiText("fit")}</span>
+            </button>
+          )}
+          {hasAudio && (
+            <button
+              type="button"
+              aria-label={muted ? uiText("unmute") : uiText("mute")}
+              aria-pressed={!muted}
+              title={muted ? uiText("unmute") : uiText("mute")}
+              onClick={() => setMuted((current) => !current)}
+            >
+              <Icon name={muted ? "volumeOff" : "volumeOn"} />
+            </button>
+          )}
+          {live.tier === "server" && info.available && (
+            <button
+              type="button"
+              aria-label={uiText("getSnapshot")}
+              title={uiText("refreshSnapshot")}
+              disabled={!ready}
+              onClick={live.requestSnapshot}
+            >
+              <Icon name="refresh" />
+            </button>
+          )}
+          {enlarged ? (
+            <button
+              type="button"
+              aria-label={uiText("exitZoom")}
+              title={uiText("exitZoom")}
+              onClick={restore}
+            >
+              <Icon name="restore" />
+            </button>
+          ) : (
+            <button
+              type="button"
+              aria-label={uiText("zoom")}
+
+              title={uiText("zoom")}
+              aria-haspopup="dialog"
+              ref={zoomButton}
+              onClick={() => setZoom(true)}
+            >
+              <Icon name="maximize" />
+            </button>
+          )}
+        </div>
+      </footer>
     </>
   );
 
@@ -402,22 +444,8 @@ export function LiveViewport({
       aria-label={uiText("liveViewport")}
       data-open={open || undefined}
     >
-      <header className="live-viewport-heading">
-        <Icon name={android ? "phone" : "screen"} />
-        <strong title={info.title}>
-          {android && !open ? captureLabels[info.projection ?? "idle"] : info.title}
-        </strong>
-        <button
-          type="button"
-          aria-expanded={open}
-          aria-controls={id}
-          onClick={() => setOpen(!open)}
-        >
-          {open ? uiText("closePreview") : android ? uiText("viewScreen") : uiText("openPreview")}
-          <Icon name={open ? "up" : "down"} />
-        </button>
-      </header>
-      <div id={id} hidden={!open}>
+      {!enlarged && heading}
+      <div className="live-viewport-preview" id={id} hidden={!open}>
         {open &&
           (enlarged ? (
             <dialog
@@ -431,10 +459,8 @@ export function LiveViewport({
                 restore();
               }}
             >
-              <div className="live-viewport-body">
-                <strong id={`${id}-title`}>{info.title}</strong>
-                {content}
-              </div>
+              {heading}
+              <div className="live-viewport-body">{content}</div>
             </dialog>
           ) : (
             <div className="live-viewport-body">{content}</div>

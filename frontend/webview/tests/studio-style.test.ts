@@ -39,10 +39,11 @@ it("keeps the current picker, embeds, canvas dialogs and appearance controls fre
     expect(rules).not.toContain(selector);
 });
 
-it("uses the responsive slot for both the gesture and collapsed perspective widths", () => {
-  expect(studio).toContain("--perspective-slot: 34px");
-  expect(studio).toContain("--perspective-slot: 30px");
-  expect(studio).toContain("width: var(--perspective-slot)");
+it("keeps the compact chrome and GitHub Dark work surfaces in sync", () => {
+  expect(design).toContain("--bg-sidebar: #010409");
+  expect(design).toContain("--bg-canvas: #0d1117");
+  expect(design).toContain("--panel-radius: 5px");
+  expect(studio).toMatch(/\.studio-header\s*\{[^}]*height:\s*31px/);
 });
 
 it("uses a more specific rule than the generic popover for Usage padding", () => {

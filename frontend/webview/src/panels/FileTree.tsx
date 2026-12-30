@@ -180,8 +180,8 @@ export function FileTree({
           aria-expanded={expanded}
           onClick={() => tree.toggle(tree.expanded, file)}
         >
-          <Icon name={expanded ? "chevronDown" : "chevron"} size={13} />
-          <Icon name="folder" size={16} />
+          <Icon name={expanded ? "chevronDown" : "chevron"} size={12} />
+          <Icon name="folder" size={14} />
           <span className="tree-label">{labels.join(" / ")}</span>
         </button>,
       );

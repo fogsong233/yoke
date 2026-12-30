@@ -132,7 +132,22 @@ afterEach(() => {
 });
 
 const tools = () => within(screen.getByRole("navigation", { name: "Primary navigation" }));
-const dock = () => within(screen.getByRole("complementary", { name: "Navigation" }));
+const stagePanel = (name: string) => within(screen.getByRole("tabpanel", { name }));
+const dock = () => within(screen.getByRole("main"));
+const navTab = (name: string) => screen.getByRole("tab", { name });
+const layoutMenu = () =>
+  fireEvent.click(tools().getByRole("button", { name: "Layout and panels" }));
+const layoutAction = (name: string) => {
+  layoutMenu();
+  fireEvent.click(screen.getByRole("menuitem", { name }));
+};
+const sessions = () => stagePanel("Sessions");
+const choose = (name: string) => {
+  if (!screen.queryByRole("tabpanel", { name: "Projects" })) layoutAction("Open Projects");
+  fireEvent.click(stagePanel("Projects").getByRole("button", { name }));
+};
+const contentTabs = () =>
+  screen.getAllByRole("tab").filter((t) => !t.closest('[data-kind="panel"]'));
 const chat = () => within(screen.getByRole("region", { name: "Chat" }));
 
 function permissionsPanel(initial: Partial<PermissionsState> = {}, entries = workspaces) {
@@ -362,40 +377,42 @@ it("keeps the permission shield in the narrow toolbar and sends no permission fr
   expect(socket.frames().some((item) => item.type === "permissions_list")).toBe(false);
 });
 
-const switcher = () => screen.getByRole("button", { name: "Switch project" });
-const sessions = () => within(dock().getByRole("region", { name: "Sessions" }));
-const choose = (name: string) => {
-  fireEvent.click(switcher());
-  fireEvent.click(dock().getByRole("button", { name }));
-};
-it("switches projects without moving the merged panel, losing tabs, or borrowing another draft", () => {
+it("shares panel positions across projects and switches a single chat without borrowing drafts", () => {
   boot();
-  choose("Temporary chats");
-  fireEvent.click(dock().getByRole("button", { name: "Sessions panel actions" }));
-  fireEvent.click(screen.getByRole("menuitem", { name: "Merge as tabs" }));
-  choose("Yoke project");
-  expect(dock().getByRole("button", { name: "Sessions", expanded: true })).toBeTruthy();
+  fireEvent.click(navTab("Git Changes"));
   const input = () => chat().getByRole<HTMLTextAreaElement>("textbox", { name: "Message" });
   fireEvent.change(input(), { target: { value: "local draft" } });
   fireEvent.click(sessions().getByRole("button", { name: /Remote workspace/ }));
-  expect(screen.getAllByRole("tab")).toHaveLength(2);
+  expect(contentTabs()).toHaveLength(1);
   expect(input().value).toBe("");
   fireEvent.change(input(), { target: { value: "remote draft" } });
-  fireEvent.click(dock().getByRole("button", { name: "Sessions panel actions" }));
-  fireEvent.click(screen.getByRole("menuitem", { name: "Merge as tabs" }));
   choose("Temporary chats");
-  expect(dock().getByRole("button", { name: "Sessions", pressed: true })).toBeTruthy();
+  expect(stagePanel("Git Changes")).toBeTruthy();
   expect(input().value).toBe("");
-  expect(screen.getAllByRole("tab")).toHaveLength(1);
+  expect(contentTabs()).toHaveLength(1);
   expect(screen.getByRole("button", { name: "Move to project" })).toBeTruthy();
-  expect(tools().queryByRole("button", { name: "Board" })).toBeNull();
-  fireEvent.click(dock().getByRole("button", { name: "Files" }));
-  expect(dock().getByText("This chat has no working directory.")).toBeTruthy();
+  layoutMenu();
+  expect(screen.queryByRole("menuitem", { name: "Board" })).toBeNull();
+  fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+  fireEvent.click(navTab("Files"));
+  expect(stagePanel("Files").getByText("This chat has no working directory.")).toBeTruthy();
   choose("Yoke project");
-  expect(dock().getByRole("button", { name: "Files", pressed: true })).toBeTruthy();
+  expect(stagePanel("Files")).toBeTruthy();
   expect(input().value).toBe("remote draft");
-  fireEvent.click(screen.getByRole("tab", { name: "实现会话" }));
+  fireEvent.click(sessions().getByRole("button", { name: /实现会话/ }));
   expect(input().value).toBe("local draft");
+});
+
+it("keeps the selected Git panel and hidden Projects when toggling navigation twice", () => {
+  boot();
+  layoutAction("Hide Projects");
+  fireEvent.click(navTab("Git Changes"));
+  const toggle = () => fireEvent.keyDown(document.body, { ctrlKey: true, key: "b" });
+  toggle();
+  expect(screen.queryByRole("tab", { name: "Git Changes" })).toBeNull();
+  toggle();
+  expect(stagePanel("Git Changes")).toBeTruthy();
+  expect(screen.queryByRole("tab", { name: "Projects" })).toBeNull();
 });
 
 it("leaves the last chat closed on project return until Sessions explicitly opens it", async () => {
@@ -404,7 +421,7 @@ it("leaves the last chat closed on project return until Sessions explicitly open
   fireEvent.click(screen.getByRole("button", { name: "Close tab 实现会话" }));
   choose("Temporary chats");
   choose("Yoke project");
-  expect(screen.getAllByRole("tab")).toHaveLength(1);
+  expect(contentTabs()).toHaveLength(1);
   expect(screen.getByRole("tab", { name: "test.ts", selected: true })).toBeTruthy();
   expect(screen.queryByRole("region", { name: "Chat" })).toBeNull();
   fireEvent.click(sessions().getByRole("button", { name: /实现会话/ }));
@@ -472,10 +489,14 @@ it.each([
       projectLink: { projectId: other.id, role: "lead" },
     });
     const { container } = boot([lead, second], "#/workspace/lead", false, [project, other]);
-    if (compact) fireEvent.click(screen.getByRole("button", { name: "Open navigation" }));
-    const sidebar = compact ? within(screen.getByRole("dialog", { name: "Navigation" })) : dock();
-    if (kind === "diff") fireEvent.click(sidebar.getByRole("button", { name: "Show Changes" }));
-    fireEvent.click(await sidebar.findByText(path));
+    if (compact) {
+      layoutMenu();
+      expect(screen.getByRole("menuitem", { name: "Open Projects" })).toBeTruthy();
+      fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+    }
+    const panel = kind === "file" ? "Files" : "Git Changes";
+    fireEvent.click(navTab(panel));
+    fireEvent.click(await stagePanel(panel).findByText(path));
     const reader = () => container.querySelector(kind === "file" ? ".code-view" : ".diff-view");
     const quote = () => screen.queryByRole<HTMLButtonElement>("button", { name: "Ask in chat" });
     await waitFor(() => expect(reader()?.textContent).toContain("before"));
@@ -485,7 +506,7 @@ it.each([
     expect(quote()!.disabled).toBe(false);
     expect(read).toHaveBeenCalledTimes(1);
     if (journey === "narrowed" || journey === "maximized") {
-      expect(screen.getAllByRole("tablist")).toHaveLength(2);
+      expect(screen.getAllByRole("tablist")).toHaveLength(5);
       const chat = screen.getByRole("tab", { name: "实现会话" });
       fireEvent.click(chat);
       expect(reader()).toBeTruthy();
@@ -498,12 +519,13 @@ it.each([
       } else {
         fireEvent.doubleClick(chat);
         expect(reader()).toBeNull();
-        fireEvent.click(await sidebar.findByText(path));
+        layoutAction("Open " + panel);
+        fireEvent.click(await stagePanel(panel).findByText(path));
       }
     } else if (compact) {
       expect(container.querySelector(".studio-canvas")?.getAttribute("data-compact")).toBe("true");
       expect(screen.getAllByRole("tablist")).toHaveLength(1);
-      expect(screen.getAllByRole("tab")).toHaveLength(2);
+      expect(contentTabs()).toHaveLength(2);
       const group = reader()!.closest(".canvas-group")!.getAttribute("aria-label");
       fireEvent.click(screen.getByRole("tab", { name: "实现会话" }));
       expect(reader()).toBeNull();
@@ -571,7 +593,7 @@ it("keeps a file's scroll, quote and loaded content through maximize, narrow and
   vi.stubGlobal("innerWidth", 1280);
   fireEvent.resize(window);
   restored();
-  fireEvent.click(screen.getByRole("button", { name: "Follow Architect · 实现会话" }));
+  layoutAction("Follow Architect · 实现会话");
   expect(scroller()).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Workspace" }));
   restored();
@@ -586,7 +608,7 @@ it("keeps a file's scroll, quote and loaded content through maximize, narrow and
 it("restores a project's focused file but reveals a specific chat requested from another project", async () => {
   boot();
   fireEvent.click(sessions().getByRole("button", { name: /Remote workspace/ }));
-  fireEvent.click(screen.getByRole("tab", { name: "实现会话" }));
+  fireEvent.click(sessions().getByRole("button", { name: /实现会话/ }));
   fireEvent.click(await dock().findByText("test.ts"));
   const file = () => screen.getByRole("tab", { name: "test.ts", selected: true });
   fireEvent.doubleClick(file());
@@ -597,7 +619,7 @@ it("restores a project's focused file but reveals a specific chat requested from
   expect(screen.queryByRole("region", { name: "Chat" })).toBeNull();
 
   choose("Temporary chats");
-  fireEvent.click(tools().getByRole("button", { name: "Quick open" }));
+  layoutAction("Quick open");
   fireEvent.click(screen.getByRole("option", { name: /Remote workspace/ }));
   expect(location.hash).toBe("#/workspace/worker");
   expect(screen.getByRole("tab", { name: "Remote workspace", selected: true })).toBeTruthy();
@@ -650,14 +672,18 @@ it("only acknowledges messages while the active transcript is visible in an atte
   fireEvent.click(screen.getByRole("button", { name: "Close tab 实现会话" }));
   reply("after closing the chat");
   expect(await readReceipts(socket)).toHaveLength(4);
+  fireEvent.click(navTab("Sessions"));
   expect(sessions().getByLabelText("1 unread")).toBeTruthy();
 });
 
 it("acknowledges only the active chat when two conversations are visible", async () => {
   vi.spyOn(document, "hasFocus").mockReturnValue(true);
   const { receive, socket } = boot();
+  fireEvent.contextMenu(navTab("实现会话"));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Pin" }));
   fireEvent.click(sessions().getByRole("button", { name: /Remote workspace/ }));
-  fireEvent.click(screen.getByRole("button", { name: "Split right" }));
+  fireEvent.contextMenu(navTab("Remote workspace"));
+  fireEvent.click(screen.getByRole("menuitem", { name: "Split right" }));
   expect(screen.getAllByRole("region", { name: "Chat" })).toHaveLength(2);
   const before = (await readReceipts(socket)).length;
   for (const ws of workspaces.slice(0, 2))
@@ -692,50 +718,17 @@ it("disambiguates identical session names while showing unread activity and devi
   expect(screen.getByRole("tab", { name: "Device files" })).toBeTruthy();
   expect(sessions().getByRole("button", { name: /Review\s*Windows/ })).toBeTruthy();
 });
-it.each([30, 34])(
-  "keeps a stable %dpx slot and isolates perspective gestures while buttons animate",
-  (width) => {
-    boot();
-    const bar = screen.getByRole("group", { name: "Perspective" });
-    const workspace = within(bar).getByRole("button", { name: "Workspace" });
-    const actor = within(bar).getByRole("button", { name: "Follow Architect · 实现会话" });
-    bar.style.setProperty("--perspective-slot", `${width}px`);
-    vi.spyOn(actor, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 87, 32));
-    fireEvent.pointerDown(workspace, { pointerId: 6, button: 0, clientX: 100 });
-    fireEvent.pointerMove(bar, { pointerId: 7, buttons: 1, clientX: 140 });
-    expect(actor.getAttribute("aria-pressed")).toBe("false");
-    fireEvent.pointerCancel(bar, { pointerId: 7 });
-    fireEvent.pointerUp(bar, { pointerId: 7 });
-    fireEvent.pointerMove(bar, { pointerId: 6, buttons: 1, clientX: 116 });
-    expect(actor.getAttribute("aria-pressed")).toBe(width === 30 ? "true" : "false");
-    fireEvent.pointerMove(bar, { pointerId: 6, buttons: 1, clientX: 118 });
-    fireEvent.pointerUp(bar, { pointerId: 6 });
-    fireEvent.click(workspace, { detail: 1 });
-    expect(screen.getByRole("button", { name: "Pause following" })).toBeTruthy();
-    fireEvent.pointerMove(bar, { pointerId: 6, buttons: 1, clientX: 50 });
-    fireEvent.pointerUp(bar, { pointerId: 6 });
-    expect(actor.getAttribute("aria-pressed")).toBe("true");
-    vi.spyOn(workspace, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 97, 32));
-    fireEvent.pointerDown(actor, { pointerId: 8, button: 0, clientX: 100 });
-    fireEvent.pointerMove(bar, { pointerId: 8, buttons: 1, clientX: 82 });
-    expect(workspace.getAttribute("aria-pressed")).toBe("true");
-    fireEvent.pointerCancel(bar, { pointerId: 8 });
-    fireEvent.pointerUp(bar, { pointerId: 8 });
-    expect(actor.getAttribute("aria-pressed")).toBe("true");
-    fireEvent.pointerDown(workspace, { pointerId: 9, button: 0, clientX: 100 });
-    fireEvent.pointerUp(bar, { pointerId: 9 });
-    fireEvent.click(workspace, { detail: 1 });
-    expect(workspace.getAttribute("aria-pressed")).toBe("true");
-    fireEvent.pointerDown(workspace, { pointerId: 10, button: 0, clientX: 100 });
-    act(() => {
-      fireEvent.pointerMove(bar, { pointerId: 10, buttons: 1, clientX: 130 });
-      fireEvent.pointerUp(bar, { pointerId: 10, clientX: 130 });
-    });
-    expect(actor.getAttribute("aria-pressed")).toBe("true");
-  },
-);
+it("can follow an actor and return from the toolbar without losing the project chat", () => {
+  boot();
+  layoutAction("Follow Architect · 实现会话");
+  fireEvent.click(screen.getByRole("button", { name: "Pause following" }));
+  expect(screen.getByRole("button", { name: "Resume following" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Workspace" }));
+  expect(screen.queryByRole("button", { name: "Resume following" })).toBeNull();
+  expect(stagePanel("实现会话")).toBeTruthy();
+});
 
-it("follows a scoped controller ahead of a tool and never auto-watches on a perspective switch", async () => {
+it("follows a scoped controller ahead of a tool and never auto-watches when following", async () => {
   const { socket, receive } = boot([
     {
       ...workspaces[0],
@@ -780,7 +773,7 @@ it("follows a scoped controller ahead of a tool and never auto-watches on a pers
       { ...screenInfo, controller: { workspaceId: "worker", agentId: "a", runId: "one" } },
     ],
   });
-  fireEvent.click(screen.getByRole("button", { name: "Follow Architect · 实现会话" }));
+  layoutAction("Follow Architect · 实现会话");
   expect(await screen.findByRole("tab", { name: "test.ts" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Pause following" }));
   receive({
@@ -791,7 +784,7 @@ it("follows a scoped controller ahead of a tool and never auto-watches on a pers
   fireEvent.click(screen.getByRole("button", { name: "Resume following" }));
   expect(screen.getByRole("tab", { name: "dev · Live Screen", selected: true })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Keep in workspace" }));
-  expect(screen.getByRole("button", { name: "Workspace", pressed: true })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Workspace" })).toBeNull();
   expect(screen.getByRole("tab", { name: "dev · Live Screen", selected: true })).toBeTruthy();
   expect(screen.queryByRole("tab", { name: "test.ts" })).toBeNull();
   expect(
@@ -821,7 +814,7 @@ it("opens only the selected device's browser preview and never takes control on 
     })),
   });
   fireEvent.click(dock().getByRole("button", { name: "Browser on local" }));
-  const stage = within(screen.getByRole("main"));
+  const stage = stagePanel("Browser on local · Live Screen");
   expect(stage.getByText("Browser on local")).toBeTruthy();
   expect(stage.queryByText("Browser on other")).toBeNull();
   const watches = () => socket.frames().filter((frame) => frame.type === "surface_watch");
@@ -850,14 +843,14 @@ it("opens real file previews from Quick open and keeps the project split across 
   expect(stage.getByRole("tab", { name: "test.ts", selected: true })).toBeTruthy();
   expect(await stage.findByRole("group", { name: "File source" })).toBeTruthy();
   expect(stage.getByRole("button", { name: "Wrap" })).toBeTruthy();
-  expect(screen.getAllByRole("tablist")).toHaveLength(2);
-  fireEvent.click(tools().getByRole("button", { name: "Board" }));
+  expect(screen.getAllByRole("tablist")).toHaveLength(5);
+  layoutAction("Board");
   fireEvent.click(stage.getByRole("tab", { name: "test.ts" }));
-  expect(screen.getAllByRole("tablist")).toHaveLength(2);
+  expect(screen.getAllByRole("tablist")).toHaveLength(5);
   unmount();
   boot();
   expect(screen.getByRole("tab", { name: "test.ts", selected: true })).toBeTruthy();
-  expect(screen.getAllByRole("tablist")).toHaveLength(2);
+  expect(screen.getAllByRole("tablist")).toHaveLength(5);
 });
 
 function pluginState(workspaceId: string) {
@@ -914,14 +907,16 @@ it("keeps launcher views in their own tab and isolates pure views and Lead appro
   expect(screen.queryByRole("tab", { name: "Operations" })).toBeNull();
   const pluginButton = screen.getByRole("button", { name: "Open Operations" });
   expect(pluginButton.textContent).toBe("");
-  expect(tools().getByRole("button", { name: "Board" }).textContent).toBe("");
+  layoutMenu();
+  expect(screen.getByRole("menuitem", { name: "Board" })).toBeTruthy();
+  fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
   fireEvent.click(pluginButton);
   expect(await screen.findByText("Live operations")).toBeTruthy();
   expect(chat().getByRole("textbox", { name: "Message" })).toBeTruthy();
   fireEvent.click(sessions().getByRole("button", { name: /Only view/ }));
   receive(pluginState("view"));
   expect(screen.getByText("Live operations")).toBeTruthy();
-  expect(dock().getByRole("button", { name: "Sessions" })).toBeTruthy();
+  expect(navTab("Sessions")).toBeTruthy();
   expect(screen.queryByRole("textbox", { name: "Message" })).toBeNull();
   expect(screen.getByRole("tab", { name: "Launcher workspace" })).toBeTruthy();
   fireEvent.click(sessions().getByRole("button", { name: /实现会话/ }));
@@ -1019,7 +1014,7 @@ it("renders inline PDFs with a new-tab action in the file preview group", async 
 it("lists worktrees, switches active cwd and triggers git refresh from Files", () => {
   const { socket, receive } = boot();
   const sent = () => socket.sent.map((s) => JSON.parse(s) as Record<string, unknown>);
-  fireEvent.click(dock().getByRole("button", { name: "Refresh files" }));
+  fireEvent.click(dock().getByRole("button", { name: "Refresh Files" }));
   expect(sent()).toContainEqual({
     type: "refresh_workspace_git",
     workspaceId: "lead",
@@ -1062,59 +1057,62 @@ it("keeps the selected panel and collapse state when opening chat file links and
   };
   boot([{ ...workspaces[0], messages: [message] }, ...workspaces.slice(1)]);
 
-  fireEvent.click(dock().getByRole("button", { name: "Show Changes" }));
+  fireEvent.click(navTab("Git Changes"));
   fireEvent.click(chat().getByRole("button", { name: "test.ts" }));
   expect(await screen.findByRole("tab", { name: "test.ts", selected: true })).toBeTruthy();
-  expect(dock().getByRole("button", { name: "Changes" })).toBeTruthy();
+  expect(stagePanel("Git Changes")).toBeTruthy();
   fireEvent.click(sessions().getByRole("button", { name: /Remote workspace/ }));
   expect(location.hash).toBe("#/workspace/worker");
-  expect(dock().getByRole("button", { name: "Changes" })).toBeTruthy();
+  expect(stagePanel("Git Changes")).toBeTruthy();
   fireEvent.click(sessions().getByRole("button", { name: /实现会话/ }));
-  fireEvent.click(screen.getByRole("button", { name: "Hide sidebar" }));
-  expect(screen.queryByRole("complementary", { name: "Navigation" })).toBeNull();
+  fireEvent.keyDown(document.body, { ctrlKey: true, key: "b" });
+  expect(screen.queryByRole("tab", { name: "Projects" })).toBeNull();
   fireEvent.click(chat().getByRole("button", { name: "test.ts" }));
-  expect(screen.queryByRole("complementary", { name: "Navigation" })).toBeNull();
+  expect(screen.queryByRole("tab", { name: "Projects" })).toBeNull();
 
   fireEvent.keyDown(document.body, { ctrlKey: true, key: "k" });
   const palette = within(screen.getByRole("dialog", { name: "Quick open" }));
   fireEvent.click(palette.getByRole("option", { name: /Remote workspace/ }));
   expect(location.hash).toBe("#/workspace/worker");
-  expect(screen.queryByRole("complementary", { name: "Navigation" })).toBeNull();
+  expect(screen.queryByRole("tab", { name: "Projects" })).toBeNull();
 });
 
 it("keeps deep links for directory panels working without hijacking file deep links or later switches", async () => {
   const first = boot(workspaces, "#/workspace/lead/files");
-  expect(dock().getByRole("button", { name: "Files" })).toBeTruthy();
+  expect(stagePanel("Files")).toBeTruthy();
   fireEvent.click(sessions().getByRole("button", { name: /Remote workspace/ }));
   expect(location.hash).toBe("#/workspace/worker");
-  expect(dock().getByRole("button", { name: "Files" })).toBeTruthy();
+  expect(stagePanel("Files")).toBeTruthy();
   first.unmount();
 
   const second = boot(workspaces, "#/workspace/lead/changes");
-  expect(dock().getByRole("button", { name: "Changes" })).toBeTruthy();
+  expect(stagePanel("Git Changes")).toBeTruthy();
   second.unmount();
 
   boot(workspaces, "#/workspace/lead/files/test.ts");
   const stage = within(screen.getByRole("main"));
   expect(await stage.findByRole("tab", { name: "test.ts", selected: true })).toBeTruthy();
-  expect(dock().getByRole("button", { name: "Files" })).toBeTruthy();
+  expect(stagePanel("Git Changes")).toBeTruthy();
 });
 
-it("keeps panel collapse per project across navigation and reload and restores pinned search results", () => {
+it("restores hidden panels across projects and reload and retains pinned project results", () => {
   const first = boot();
-  fireEvent.click(dock().getByRole("button", { name: "Sessions" }));
+  layoutAction("Hide Sessions");
   choose("Temporary chats");
-  expect(dock().getByRole("button", { name: "Sessions", expanded: true })).toBeTruthy();
-  fireEvent.click(switcher());
-  fireEvent.change(dock().getByRole("searchbox"), { target: { value: "yoke" } });
-  fireEvent.click(dock().getByRole("button", { name: "Pin Yoke project" }));
-  fireEvent.click(dock().getByRole("button", { name: "Yoke project" }));
-  expect(dock().getByRole("button", { name: "Sessions", expanded: false })).toBeTruthy();
+  expect(screen.queryByRole("tab", { name: "Sessions" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Filter Projects" }));
+  const search = stagePanel("Projects").getByRole("searchbox");
+  fireEvent.change(search, { target: { value: "yoke" } });
+  fireEvent.click(stagePanel("Projects").getByRole("button", { name: "Pin Yoke project" }));
+  fireEvent.keyDown(search, { key: "Escape" });
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Filter Projects" }));
+  choose("Yoke project");
   first.unmount();
   boot();
-  expect(dock().getByRole("button", { name: "Sessions", expanded: false })).toBeTruthy();
-  fireEvent.click(switcher());
-  expect(dock().getByRole("button", { name: "Unpin Yoke project" })).toBeTruthy();
+  expect(screen.queryByRole("tab", { name: "Sessions" })).toBeNull();
+  expect(stagePanel("Projects").getByRole("button", { name: "Unpin Yoke project" })).toBeTruthy();
+  layoutAction("Open Sessions");
+  expect(sessions()).toBeTruthy();
 });
 
 it("adds conversations from Sessions and the project index without leaving the current project", () => {
@@ -1156,7 +1154,11 @@ it("adds conversations from Sessions and the project index without leaving the c
     }),
   );
 
-  fireEvent.click(sessions().getByRole("button", { name: "New conversation in Yoke project" }));
+  fireEvent.click(
+    within(navTab("Sessions").closest<HTMLElement>(".canvas-group")!).getByRole("button", {
+      name: "New conversation in Yoke project",
+    }),
+  );
   const headerForm = screen.getByText("New workspace · Yoke project").closest("form")!;
   fireEvent.change(within(headerForm).getByLabelText("Name"), {
     target: { value: "Review" },
@@ -1170,8 +1172,9 @@ it("adds conversations from Sessions and the project index without leaving the c
     projectId: "p",
   });
 
-  fireEvent.click(switcher());
-  fireEvent.click(dock().getByRole("button", { name: "New conversation in Yoke project" }));
+  fireEvent.click(
+    stagePanel("Projects").getByRole("button", { name: "New conversation in Yoke project" }),
+  );
   expect(location.hash).not.toContain("tp-lead");
   const projForm = screen.getByText("New workspace · Yoke project").closest("form")!;
   fireEvent.click(within(projForm).getByRole("button", { name: "Cancel" }));

@@ -8,6 +8,7 @@ function folderName(cwd: string) {
 
 export function WorktreeSwitcher({
   workspace,
+  showBranch = true,
   connected,
   worktrees,
   dirSuggestions,
@@ -16,6 +17,7 @@ export function WorktreeSwitcher({
   onSelectCwd,
 }: {
   workspace: Workspace;
+  showBranch?: boolean;
   connected: boolean;
   worktrees?: WorktreeEntry[];
   dirSuggestions: { hostId?: string; prefix: string; dirs: string[] };
@@ -68,7 +70,7 @@ export function WorktreeSwitcher({
       >
         <Icon name="folder" size={13} />
         <span className="cwd-name">{currentName}</span>
-        {workspace.git?.branch && (
+        {showBranch && workspace.git?.branch && (
           <span className="cwd-branch">
             <Icon name="branch" size={11} />
             <span>{workspace.git.branch}</span>

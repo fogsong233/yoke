@@ -510,7 +510,7 @@ describe("task projects", () => {
       lead.id,
     );
 
-    const files = within(screen.getByRole("region", { name: "Files" }));
+    const files = within(screen.getByRole("tabpanel", { name: "Files" }));
     expect(files.getByText("No project folder bound.")).toBeTruthy();
     fireEvent.click(files.getByRole("button", { name: "Bind folder" }));
 
@@ -547,7 +547,7 @@ describe("task projects", () => {
     });
     const project = taskProject({ leadWorkspaceId: lead.id });
     const { sock, recv } = boot([lead, worker, remote], [project], lead.id);
-    const files = within(screen.getByRole("region", { name: "Files" }));
+    const files = within(screen.getByRole("tabpanel", { name: "Files" }));
     fireEvent.click(files.getByRole("button", { name: "Bind folder" }));
     const dialog = within(screen.getByRole("dialog", { name: "Bind folder · TaskP" }));
     fireEvent.change(dialog.getByLabelText("Folder path"), { target: { value: "/study" } });

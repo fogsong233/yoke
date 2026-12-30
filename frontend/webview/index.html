@@ -10,13 +10,13 @@
     <!-- Installable as a home-screen app: standalone display hides the browser
          chrome, the status bar overlays the page (safe-area insets in CSS). -->
     <link rel="manifest" href="manifest.webmanifest" />
-    <meta name="theme-color" content="#101319" />
+    <meta name="theme-color" content="#0d1117" />
     <style>
       :root:has(#root:empty) {
-        background: #101319;
+        background: #0d1117;
       }
       :root[data-theme="light"]:has(#root:empty) {
-        background: #eef2f7;
+        background: #eff1f4;
       }
     </style>
     <script>
@@ -31,7 +31,7 @@
             ? prefs.theme === "light" || (prefs.theme === "bloom" && prefs.night !== true)
             : window.matchMedia?.("(prefers-color-scheme: light)").matches;
         document.documentElement.dataset.theme = light ? "light" : "dark";
-        document.querySelector('meta[name="theme-color"]').content = light ? "#eef2f7" : "#101319";
+        document.querySelector('meta[name="theme-color"]').content = light ? "#eff1f4" : "#0d1117";
       }
     </script>
     <meta name="mobile-web-app-capable" content="yes" />

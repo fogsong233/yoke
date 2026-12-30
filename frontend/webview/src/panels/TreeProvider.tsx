@@ -96,6 +96,7 @@ interface DeviceFold {
   project?: string;
   workspace?: string;
   host: string;
+  panel: "files" | "changes";
 }
 function useDeviceState() {
   const [folded, setFolded] = useState<DeviceFold[]>([]);
@@ -103,13 +104,17 @@ function useDeviceState() {
 }
 const Folds = createContext<ReturnType<typeof useDeviceState> | null>(null);
 
-export function useDeviceFolds(project: string | undefined, selected: string | null | undefined) {
+export function useDeviceFolds(
+  project: string | undefined,
+  selected: string | null | undefined,
+  panel: DeviceFold["panel"] = "files",
+) {
   const state = useContext(Folds);
   if (!state) throw new Error("Device groups require TreeProvider");
   const { folded, setFolded } = state;
   const workspace = project ? undefined : (selected ?? undefined);
   const matches = (host: string) => (f: DeviceFold) =>
-    f.project === project && f.workspace === workspace && f.host === host;
+    f.panel === panel && f.project === project && f.workspace === workspace && f.host === host;
   return {
     collapsed: (host: string) => folded.some(matches(host)),
     toggle(host: string) {
@@ -117,7 +122,7 @@ export function useDeviceFolds(project: string | undefined, selected: string | n
       setFolded((rows) =>
         rows.some(match)
           ? rows.filter((row) => !match(row))
-          : [...rows, { project, workspace, host }],
+          : [...rows, { project, workspace, host, panel }],
       );
     },
   };

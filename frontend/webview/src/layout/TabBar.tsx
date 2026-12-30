@@ -1,7 +1,7 @@
 import { t as uiText, useLocale, type MessageKey } from "../i18n";
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
-import { FileIcon } from "../panels/Icon";
+import { Menu } from "../ui/Tool";
 import { Icon } from "../ui/icons";
 import { ContextMenu } from "../ui/overlays";
 import { useScrollEdges } from "../ui/scrollEdges";
@@ -93,6 +93,7 @@ export function TabBar({
   onClose,
   onOpen,
   onActivate,
+  panelMenu,
   commit,
   keyboardFocus,
   panelId,
@@ -106,7 +107,7 @@ export function TabBar({
   );
   const [menu, setMenu] = useState<{ anchor: HTMLElement; tab?: Tab }>();
   const { layout } = canvas;
-  const tabs = compact ? canvas.tabs : pane.tabs;
+  const tabs = compact ? canvas.tabs : pane.tabs.filter((t) => !t.hidden);
   const current = selected(pane);
   const target = menu?.tab ? tabs.find((t) => t.id === menu.tab?.id) : current;
   const owner = (tab: Tab) => canvas.panes.find((p) => p.tabs.includes(tab))!;
@@ -114,7 +115,7 @@ export function TabBar({
   function split(edge: "right" | "bottom") {
     if (!target || compact) return;
     const next = move(layout, target, { group: activePane.id, edge });
-    return fits(next.root, size) ? next : undefined;
+    return next !== layout && fits(next.root, size) ? next : undefined;
   }
   const right = split("right");
   const bottom = menu && split("bottom");
@@ -136,6 +137,7 @@ export function TabBar({
   }
 
   const items = () => [
+    ...(target && panelMenu ? panelMenu(target) : []),
     ...(onOpen && !menu?.tab ? [{ label: uiText("openResource"), run: onOpen }] : []),
     ...(right ? [{ label: uiText("splitRight"), run: () => commit(right) }] : []),
     ...(bottom ? [{ label: uiText("splitDown"), run: () => commit(bottom) }] : []),
@@ -178,6 +180,7 @@ export function TabBar({
   return (
     <div
       className="canvas-bar"
+      data-navigation={current?.kind === "panel"}
       ref={bar}
       onDoubleClick={(e) => {
         if (
@@ -191,10 +194,10 @@ export function TabBar({
         if (
           e.target instanceof Element &&
           e.currentTarget.contains(e.target) &&
-          !e.target.closest(".canvas-tab") &&
-          pane.id !== layout.focus
+          !e.target.closest("button,input,[role=menu],.canvas-actions") &&
+          current
         )
-          commit(select(layout, pane));
+          canvas.startDrag(e, current);
       }}
     >
       <div className="canvas-strip">
@@ -206,6 +209,8 @@ export function TabBar({
               <div
                 key={tab.id}
                 className="canvas-tab"
+                data-panel={tab.kind === "panel" ? tab.panel : undefined}
+                data-kind={tab.kind}
                 data-active={active}
                 data-tab={tab.id}
                 role="presentation"
@@ -263,10 +268,20 @@ export function TabBar({
                   }}
                 >
                   {icon?.(tab) ??
-                    (tab.kind === "file" ? (
-                      <FileIcon name={title} />
-                    ) : (
-                      <Icon name={symbols[tab.kind]} size={15} />
+                    (tab.kind === "panel" ? (
+                      <Icon
+                        name={
+                          {
+                            files: "files",
+                            projects: "projectTree",
+                            changes: "branch",
+                            sessions: "sessions",
+                          }[tab.panel]
+                        }
+                        size={15}
+                      />
+                    ) : tab.kind === "file" || tab.kind === "chat" ? null : (
+                      <Icon name={symbols[tab.kind]} size={14} />
                     ))}
                   <span>{title}</span>
                 </button>
@@ -290,6 +305,13 @@ export function TabBar({
           })}
         </div>
       </div>
+      {tabs.length > 1 && (
+        <Menu
+          icon="chevronDown"
+          label={uiText("studioTabs")}
+          items={tabs.map((t) => ({ key: t.id, label: label(t), run: () => activate(t) }))}
+        />
+      )}
       {current && actions && <div className="canvas-actions">{actions(current)}</div>}
       {layout.maximized && !compact && (
         <button
@@ -300,17 +322,6 @@ export function TabBar({
           onClick={toggle}
         >
           <Icon name="restore" size={15} />
-        </button>
-      )}
-      {right && (
-        <button
-          type="button"
-          className="canvas-tool"
-          title={uiText("splitRight")}
-          aria-label={uiText("splitRight")}
-          onClick={() => commit(right)}
-        >
-          <Icon name="split" />
         </button>
       )}
       {(target || onOpen || layout.root.kind === "split") && (

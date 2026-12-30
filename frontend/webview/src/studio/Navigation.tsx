@@ -1,245 +1,255 @@
-import { t as uiText, useLocale } from "../i18n";
-import { useRef, useLayoutEffect } from "react";
+import { t as uiText } from "../i18n";
+import { useRef, useState, useLayoutEffect, type ReactNode } from "react";
 import type { StudioProps } from "./types";
 import type { useProjects } from "./useProjects";
 import { useChangesView } from "../panels/ChangesTree";
-import { Resources, useTreeHandles } from "../panels/Resources";
+import { Resources, type useTreeHandles } from "../panels/Resources";
 import { Projects } from "../panels/Projects";
 import { Sessions } from "../panels/Sessions";
-import { DockPanels } from "../layout/DockPanels";
-import { Divider } from "../layout/Divider";
-import type { Dock } from "../layout/dock";
-import type { CanvasController, Content } from "../layout";
+import { tabTitle } from "../panels/ContentView";
+import type { CanvasController, Content, Tab } from "../layout";
+import type { PanelName } from "../layout/content";
 import type { Project } from "../state/useServer";
-import { keepTabWithin } from "../ui/overlays";
 import { Tool } from "../ui/Tool";
-import { UsageBar } from "../usage/UsageBar";
 
-export function Navigation({
-  app,
-  dock,
-  projects,
-  canvas,
-  open,
-  openSession,
-  startWorker,
-  bind,
-  hide,
-  manual,
-  trees,
-}: {
+type Handles = ReturnType<typeof useTreeHandles>;
+type Options = {
   app: StudioProps;
-  dock: Dock;
   projects: ReturnType<typeof useProjects>;
   canvas: CanvasController;
   open: (content: Content) => void;
   openSession: (id: string, target?: "layout") => void;
   startWorker: (project: Project) => void;
   bind: () => void;
-  hide: () => void;
-  manual: number;
-  trees: ReturnType<typeof useTreeHandles>;
+  files: Handles;
+  changes: Handles;
+};
+
+function PanelBody({
+  children,
+  query,
+  label,
+  setFilter,
+  positions,
+  identity,
+}: {
+  children: ReactNode;
+  query?: string;
+  label: string;
+  setFilter: (value?: string) => void;
+  positions: Map<string, number>;
+  identity: string;
 }) {
-  useLocale();
+  const body = useRef<HTMLDivElement>(null);
+  const search = useRef<HTMLInputElement>(null);
+  const filtering = query !== undefined;
+  useLayoutEffect(() => {
+    if (filtering) search.current?.focus();
+  }, [filtering]);
+  useLayoutEffect(() => {
+    const scroller = body.current?.querySelector<HTMLElement>("[data-panel-scroll],.dock-scroll");
+    if (!scroller) return;
+    scroller.scrollTop = positions.get(identity) ?? 0;
+    return () => {
+      positions.set(identity, scroller.scrollTop);
+    };
+  }, [identity, positions]);
+  return (
+    <div className="panel-body" ref={body}>
+      {query !== undefined && (
+        <div className="panel-filter">
+          <input
+            type="search"
+            value={query}
+            ref={search}
+            placeholder={label}
+            aria-label={label}
+            onChange={(e) => setFilter(e.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") {
+                event.stopPropagation();
+                event.preventDefault();
+                body.current
+                  ?.closest(".canvas-group")
+                  ?.querySelector<HTMLButtonElement>("[data-panel-search]")
+                  ?.focus();
+                setFilter();
+              }
+            }}
+          />
+          <Tool icon="close" label={uiText("close")} onClick={() => setFilter()} />
+        </div>
+      )}
+      {children}
+    </div>
+  );
+}
+
+export function useNavigation(options: Options) {
+  const { app, projects, canvas, open, openSession, startWorker, bind, files, changes } = options;
   const {
     server,
-    controllers: { session, tree, inspector },
+    controllers: { session, inspector, tree },
   } = app;
+  const [filters, set] = useState(new Map<string, string>());
+  const [positions] = useState(() => new Map<string, number>());
+  const mode = useChangesView();
   const group = projects.active;
   const project = group?.project;
-  const changes = dock.files === "changes";
-  const mode = useChangesView();
-  const drawer = dock.narrow && !!app.nav.route.drawer;
-  const hidden = dock.narrow ? !drawer : dock.config.hidden;
-  const root = useRef<HTMLElement>(null);
-  useLayoutEffect(() => {
-    if (!drawer) return;
-    const previous = document.activeElement;
-    const current = root.current;
-    if (!current?.contains(previous)) current?.focus({ preventScroll: true });
-    return () => {
-      if (previous instanceof HTMLElement && previous.isConnected)
-        previous.focus({ preventScroll: true });
-    };
-  }, [drawer]);
-  function refresh() {
-    for (const root of inspector.roots) if (root.wsId) server.refreshWorkspaceGit(root.wsId);
-    trees.refresh();
-  }
-  const showDevices = () => open({ kind: "devices" });
   const canBind = !!project && project.archivedAt == null;
-  const add =
-    project && project.archivedAt == null ? () => startWorker(project) : tree.startConversation;
-  return (
-    <>
-      {drawer && (
-        <button
-          className="drawer-shade"
-          type="button"
-          tabIndex={-1}
-          aria-label={uiText("closeNavigation")}
-          onClick={hide}
+  const showDevices = () => open({ kind: "devices" });
+  const key = (panel: PanelName) => JSON.stringify([panel === "projects" ? "" : group?.key, panel]);
+  function filter(panel: PanelName, value?: string) {
+    set((current) => {
+      const next = new Map(current);
+      if (value === undefined) next.delete(key(panel));
+      else next.set(key(panel), value);
+      return next;
+    });
+  }
+  function actions(tab: Extract<Tab, { kind: "panel" }>) {
+    const { panel } = tab;
+    const handles = panel === "changes" ? changes : files;
+    const label = tabTitle(tab, app);
+    function refresh() {
+      for (const root of inspector.roots) if (root.wsId) server.refreshWorkspaceGit(root.wsId);
+      handles.refresh();
+    }
+    return (
+      <>
+        <Tool
+          data-panel-search=""
+          icon="search"
+          label={uiText("filterPanel", { name: label })}
+          aria-pressed={filters.has(key(panel))}
+          onClick={() => filter(panel, filters.has(key(panel)) ? undefined : "")}
         />
-      )}
-      <aside
-        className="studio-dock"
-        role={drawer ? "dialog" : undefined}
-        aria-modal={drawer || undefined}
-        aria-label={uiText("navigation")}
-        tabIndex={-1}
-        ref={root}
-        hidden={hidden}
-        onKeyDown={drawer ? keepTabWithin : undefined}
+        {panel === "projects" ? (
+          <Tool
+            icon="plus"
+            label={uiText("newProject")}
+            disabled={!server.connected}
+            onClick={tree.startProject}
+          />
+        ) : panel === "sessions" ? (
+          <Tool
+            icon="edit"
+            label={
+              project
+                ? uiText("newConversationInParameter", { arg1: project.name })
+                : uiText("newChat")
+            }
+            disabled={!server.connected || project?.archivedAt != null}
+            onClick={project ? () => startWorker(project) : tree.startConversation}
+          />
+        ) : (
+          <Tool
+            icon="refresh"
+            label={uiText("panelRefresh", { panel: label })}
+            disabled={!server.connected}
+            onClick={refresh}
+          />
+        )}
+      </>
+    );
+  }
+  function menu(tab: Tab) {
+    if (tab.kind !== "panel") return [];
+    if (tab.panel === "projects") return [];
+    if (tab.panel === "sessions")
+      return [
+        {
+          label: uiText("newChat"),
+          run: tree.startConversation,
+          disabled: !server.connected || !tree.canCreateConversation,
+        },
+        { label: uiText("newWorkspace"), run: tree.onCreateWorkspace, disabled: !server.connected },
+        { label: uiText("newProject"), run: tree.startProject, disabled: !server.connected },
+        {
+          label: uiText("myMessages"),
+          disabled: !session.activeWs,
+          run: () => {
+            if (session.activeWs) {
+              open({ kind: "chat", owner: session.activeWs.id });
+              session.setShowingSent(!session.showingSent);
+            }
+          },
+        },
+      ];
+    return [
+      ...(tab.panel === "changes"
+        ? [
+            {
+              label: mode.mode === "tree" ? uiText("changesAsList") : uiText("changesAsTree"),
+              run: mode.toggle,
+            },
+          ]
+        : []),
+      { label: uiText("panelFolders"), run: (tab.panel === "changes" ? changes : files).toggle },
+      ...(canBind
+        ? [
+            {
+              label: project.taskProject ? uiText("bindFolder") : uiText("projectFolders"),
+              run: bind,
+            },
+          ]
+        : []),
+      { label: uiText("browseDeviceFiles"), run: showDevices },
+    ];
+  }
+  function render(tab: Extract<Tab, { kind: "panel" }>) {
+    const { panel } = tab;
+    const id = key(panel);
+    const query = filters.get(id);
+    const handles = panel === "changes" ? changes : files;
+    const connected = server.initialized && server.connected;
+    return (
+      <PanelBody
+        query={query}
+        setFilter={(value) => filter(panel, value)}
+        positions={positions}
+        identity={id}
+        label={uiText("filterPanel", { name: tabTitle(tab, app) })}
       >
-        {dock.index && (
+        {panel === "projects" ? (
           <Projects
             projects={projects}
-            back={() => dock.showIndex(false)}
-            open={(group) => {
-              dock.showIndex(false);
-              openSession(projects.destination(group), "layout");
-            }}
-            create={tree.startProject}
+            query={query}
+            open={(g) => openSession(projects.destination(g), "layout")}
             start={startWorker}
             board={(projectId) => open({ kind: "board", projectId })}
             connected={server.connected}
           />
-        )}
-        <div className="dock-contents" hidden={dock.index}>
-          <DockPanels
-            scope={group?.key ?? ""}
-            dock={dock}
-            files={{
-              actions: (
-                <>
-                  <Tool
-                    label={changes ? "Show Files" : "Show Changes"}
-                    icon={changes ? "folder" : "branch"}
-                    onClick={() => dock.reveal(changes ? "files" : "changes")}
-                  />
-                  <Tool
-                    label={changes ? "Refresh changes" : "Refresh files"}
-                    icon="refresh"
-                    disabled={!server.connected}
-                    onClick={refresh}
-                  />
-                </>
-              ),
-              menu: [
-                ...(changes
-                  ? [
-                      {
-                        label: mode.mode === "tree" ? "View as list" : "View as tree",
-                        run: mode.toggle,
-                      },
-                    ]
-                  : []),
-                { label: "Collapse or expand folders", run: trees.toggle },
-                ...(canBind
-                  ? [{ label: project.taskProject ? "Bind folder" : "Project folders", run: bind }]
-                  : []),
-                { label: "Browse device files", run: showDevices },
-              ],
-              content: (
-                <Resources
-                  app={app}
-                  changes={changes}
-                  mode={mode.mode}
-                  manual={manual}
-                  handles={trees.handles}
-                  query={dock.queries.files}
-                  open={open}
-                  showDevices={showDevices}
-                  bind={canBind ? bind : undefined}
-                  startDrag={canvas.startDrag}
-                  selection={canvas.selection}
-                />
-              ),
-            }}
-            sessions={{
-              count: group?.sessions.length ?? 0,
-              actions: (
-                <Tool
-                  icon="plus"
-                  label={
-                    project
-                      ? uiText("newConversationInParameter", { arg1: project.name })
-                      : "New chat"
-                  }
-                  disabled={!server.connected || project?.archivedAt != null}
-                  onClick={add}
-                />
-              ),
-              menu: [
-                {
-                  label: "New chat",
-                  run: tree.startConversation,
-                  disabled: !server.connected || !tree.canCreateConversation,
-                },
-                {
-                  label: "New workspace",
-                  run: tree.onCreateWorkspace,
-                  disabled: !server.connected,
-                },
-                { label: "New project", run: tree.startProject, disabled: !server.connected },
-                {
-                  label: "My messages",
-                  run: () => {
-                    if (session.activeWs) {
-                      open({ kind: "chat", owner: session.activeWs.id });
-                      session.setShowingSent(!session.showingSent);
-                    }
-                  },
-                  disabled: !session.activeWs,
-                },
-              ],
-              content: (
-                <Sessions
-                  group={group}
-                  hosts={server.hosts}
-                  selected={session.activeWs?.id}
-                  query={dock.queries.sessions}
-                  open={openSession}
-                  startDrag={canvas.startDrag}
-                />
-              ),
-            }}
+        ) : panel === "sessions" ? (
+          <Sessions
+            group={group}
+            hosts={server.hosts}
+            selected={session.activeWs?.id}
+            query={query}
+            open={openSession}
+            startDrag={canvas.startDrag}
+            archive={connected ? session.archiveWorkspace : undefined}
+            restore={connected ? session.unarchiveWorkspace : undefined}
           />
-        </div>
-        {dock.narrow && (
-          <div className="drawer-tools">
-            <Tool
-              label={uiText("projects")}
-              icon="projectTree"
-              onClick={() => dock.showIndex(!dock.index)}
+        ) : (
+          <div className="dock-scroll">
+            <Resources
+              app={app}
+              changes={panel === "changes"}
+              mode={mode.mode}
+              manual={handles.manual}
+              handles={handles.handles}
+              query={query}
+              open={open}
+              showDevices={showDevices}
+              bind={canBind ? bind : undefined}
+              startDrag={canvas.startDrag}
+              selection={canvas.selection}
             />
-            <Tool label={uiText("devices")} icon="device" onClick={showDevices} />
-            <Tool label={uiText("tasks")} icon="tasks" onClick={() => open({ kind: "tasks" })} />
-            {project && (
-              <Tool
-                label={uiText("board")}
-                icon="board"
-                onClick={() => open({ kind: "board", projectId: project.id })}
-              />
-            )}
-            <Tool label={uiText("settings")} icon="settings" onClick={app.openSettings} />
-            <span className="spacer" />
-            <Tool label={uiText("closeDrawer")} icon="close" onClick={hide} />
           </div>
         )}
-        <UsageBar server={server} session={session} />
-      </aside>
-      {!dock.narrow && !hidden && (
-        <Divider
-          label={uiText("resizeSidebar")}
-          vertical
-          value={dock.width}
-          min={dock.columns ? 396 : 196}
-          max={dock.columns ? 850 : 560}
-          reset={dock.columns ? 474 : 250}
-          onChange={(value) => dock.patch(dock.columns ? { columns: value } : { width: value })}
-        />
-      )}
-    </>
-  );
+      </PanelBody>
+    );
+  }
+  return { render, actions, menu };
 }

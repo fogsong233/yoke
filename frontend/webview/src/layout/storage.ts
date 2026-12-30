@@ -1,13 +1,14 @@
 import { z } from "zod";
 import { readSetting, writeSetting } from "../core/settings";
 import { reference, type Tab } from "./content";
-import { groups, type Layout, type Node } from "./model";
+import { groups, refocus, type Layout, type Node } from "./model";
 
 const key = "agent-team.studio.layouts";
 const entry = z.object({
   content: reference,
   active: z.boolean(),
   pinned: z.boolean().optional(),
+  hidden: z.boolean().optional(),
 });
 const node = z.discriminatedUnion("kind", [
   z.object({
@@ -19,6 +20,7 @@ const node = z.discriminatedUnion("kind", [
     kind: z.literal("split"),
     axis: z.enum(["x", "y"]),
     ratio: z.number().min(0).max(1),
+    fixed: z.number().finite().optional(),
     a: z.unknown(),
     b: z.unknown(),
   }),
@@ -45,22 +47,22 @@ function restore(data: Saved): Layout | undefined {
     let active: string | undefined;
     for (const item of value.tabs) {
       if (!item) continue;
-      const tab = { ...item.content, id: String(next++), pinned: item.pinned };
+      const tab = { ...item.content, id: String(next++), pinned: item.pinned, hidden: item.hidden };
       tabs.push(tab);
-      if (item.active) active = tab.id;
+      if (item.active && !tab.hidden) active = tab.id;
     }
     if (!tabs.length && value.tabs.length) return;
     if (value.focused) focus = id;
-    return { kind: "group", id, tabs, active: active ?? tabs[0]?.id };
+    return { kind: "group", id, tabs, active: active ?? tabs.find((t) => !t.hidden)?.id };
   }
   const root = decode(data.root, 0);
   if (!root) return;
-  return {
+  return refocus({
     root,
     next,
     focus: focus ?? groups(root)[0].id,
     maximized: root.kind === "split" && data.maximized,
-  };
+  });
 }
 
 export function readLayouts() {
@@ -84,6 +86,7 @@ function encode(node: Node, focus: number): unknown {
       kind: node.kind,
       axis: node.axis,
       ratio: node.ratio,
+      fixed: node.fixed,
       a: encode(node.a, focus),
       b: encode(node.b, focus),
     };
@@ -94,6 +97,7 @@ function encode(node: Node, focus: number): unknown {
       content: tab,
       active: tab.id === node.active,
       pinned: tab.pinned,
+      hidden: tab.hidden,
     });
     return parsed.success ? parsed.data : null;
   });

@@ -46,7 +46,7 @@
   background: none;
   color: var(--text-secondary);
   text-align: start;
-  font-size: 12px;
+  font-size: var(--fs-ui);
 }
 
 .yoke-root .canvas-content :is(.yoke-file-row, .dir-entry, .yoke-device-row):hover {
@@ -65,10 +65,13 @@
   flex: 0 0 14px;
 }
 
-.yoke-root :is(.canvas-content, .yoke-board) .file-icon {
+.studio .file-icon {
   flex: none;
-  width: 15px;
-  height: 15px;
+  filter: saturate(0.62) brightness(1.1);
+}
+
+:root[data-theme="light"] .studio .file-icon {
+  filter: saturate(0.7);
 }
 
 .yoke-root
@@ -78,7 +81,6 @@
     .yoke-device-row > bdi,
     .dir-entry-name,
     .yoke-change-path,
-    .yoke-change-base,
     .yoke-device-path > bdi,
     .device-files-heading > strong
   ) {
@@ -91,7 +93,7 @@
 
 .yoke-root .canvas-content :is(.yoke-file-status, .change-count) {
   flex: none;
-  font: 12px var(--font-mono);
+  font: var(--fs-meta) var(--font-mono);
   color: var(--text-muted);
 }
 
@@ -139,7 +141,7 @@
   overflow-x: auto;
   scrollbar-width: none;
   white-space: nowrap;
-  font: 12px var(--font-mono);
+  font: var(--fs-meta) var(--font-mono);
 }
 
 .yoke-root .canvas-content .yoke-file-crumbs > span {
@@ -166,7 +168,7 @@
   min-width: 0;
   padding: 1px 3px;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: var(--fs-ui);
   text-overflow: ellipsis;
 }
 
@@ -178,7 +180,7 @@
   border-radius: var(--radius-xs);
   background: none;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: var(--fs-ui);
   text-decoration: none;
 }
 
@@ -209,16 +211,6 @@
   padding: 0;
 }
 
-.yoke-root .canvas-content :is(.yoke-dock-icon, .fp-btn) .icon {
-  width: 14px;
-  height: 14px;
-  fill: none;
-  stroke: currentColor;
-  stroke-width: 1.3;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-}
-
 .yoke-root .canvas-content :is(.fp-transfer, .fp-toast) {
   position: absolute;
   inset: calc(100% + 1px) 0 auto;
@@ -242,7 +234,7 @@
   margin: 0;
   padding: 8px 10px;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: var(--fs-ui);
   overflow-wrap: anywhere;
 }
 
@@ -264,9 +256,7 @@
   padding-block: 6px 14px;
   background: none;
   color: var(--text-primary);
-  font-family: var(--font-mono);
-  font-size: 12px;
-  line-height: 18px;
+  font: var(--fs-ui)/18px var(--font-mono);
   tab-size: 4;
 }
 
@@ -280,7 +270,7 @@
   z-index: 1;
   flex: none;
   background: var(--bg-code);
-  color: var(--text-secondary);
+  color: var(--text-muted);
   white-space: pre;
   user-select: none;
 }
@@ -388,7 +378,7 @@
   border-top: 1px solid var(--border);
   background: var(--bg-chrome);
   color: var(--accent);
-  font: 12px var(--font-mono);
+  font: var(--fs-meta) var(--font-mono);
 }
 
 .yoke-root .canvas-content .yoke-quote-ask {
@@ -397,7 +387,7 @@
   border-radius: var(--radius-xs);
   background: var(--accent-solid);
   color: var(--text-on-accent);
-  font: 500 12px var(--font-ui);
+  font: 500 var(--fs-meta) var(--font-ui);
 }
 
 .yoke-root .canvas-content .yoke-quote-ask:hover:not(:disabled) {
@@ -414,7 +404,7 @@
   border-top: 1px solid var(--border);
   background: var(--bg-chrome);
   color: var(--warn);
-  font-size: 12px;
+  font-size: var(--fs-ui);
 }
 
 .yoke-root :is(.canvas-content, .yoke-board) .file-image-view {
@@ -435,7 +425,7 @@
   padding: 3px 8px;
   border-bottom: 1px solid var(--border);
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: var(--fs-ui);
 }
 
 .yoke-root :is(.canvas-content, .yoke-board) .file-image-dims {
@@ -524,7 +514,7 @@
   :is(.yoke-task-session h3, .yoke-task-agent h4, .yoke-device-heading strong) {
   margin: 0;
   color: var(--text-strong);
-  font-size: 12px;
+  font-size: var(--fs-ui);
   font-weight: 600;
   overflow-wrap: anywhere;
 }
@@ -532,7 +522,7 @@
 .yoke-root .canvas-content .yoke-task-agent h4 {
   margin-block: 5px 1px;
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: var(--fs-ui);
 }
 
 .yoke-root .canvas-content .tp-task {
@@ -547,7 +537,7 @@
   grid-column: 1 / -1;
   grid-row: 2;
   color: var(--text-primary);
-  font: 12px var(--font-mono);
+  font: var(--fs-meta) var(--font-mono);
   overflow-wrap: anywhere;
 }
 
@@ -561,7 +551,7 @@
     .yoke-device-row > span
   ) {
   color: var(--text-secondary);
-  font-size: 12px;
+  font-size: var(--fs-ui);
 }
 
 .yoke-root .canvas-content .tp-wake .tp-type {
@@ -600,14 +590,6 @@
 .yoke-root .canvas-content .yoke-device-search {
   min-height: 28px;
   border-bottom: 1px solid var(--border);
-}
-
-.yoke-root .canvas-content .live-viewport {
-  --live-viewport-action: 26px;
-  --live-viewport-radius: var(--radius-xs);
-  --live-viewport-inset: 6px;
-  font-size: 12px;
-  border-block: 1px solid var(--live-viewport-border);
 }
 
 .yoke-root .canvas-content .yoke-search-results {
@@ -742,7 +724,7 @@
   border-radius: var(--radius-xs);
   background: var(--bg-chrome);
   color: var(--text-primary);
-  font-size: 12px;
+  font-size: var(--fs-ui);
 }
 
 .yoke-root .canvas-content .btn-primary:enabled {
@@ -808,7 +790,7 @@
 
 .split-diff-grid,
 .trace-scroll {
-  font: var(--fs-meta)/18px var(--font-mono);
+  font: var(--fs-ui)/18px var(--font-mono);
   background: var(--bg-code);
 }
 

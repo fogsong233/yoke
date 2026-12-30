@@ -506,8 +506,7 @@ describe("cross-device and task-workspace file links in App", () => {
     fireEvent.click(screen.getByText("notes/plan.md"));
     await waitFor(() => expect(requested).toContainEqual({ ws: "winWs", path: "notes/plan.md" }));
 
-    fireEvent.click(screen.getByLabelText("Switch project", { selector: "button" }));
-    const index = within(screen.getByRole("region", { name: "Project index" }));
+    const index = within(screen.getByRole("tabpanel", { name: "Projects" }));
     fireEvent.click(index.getByRole("button", { name: "Temporary chats" }));
     expect(screen.getByRole("tab", { name: "soloTask", selected: true })).toBeTruthy();
     fireEvent.click(screen.getByText("notes/plan.md"));

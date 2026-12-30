@@ -37,7 +37,7 @@ export const SNAPSHOT_SELECTORS = [
   "#root",
   ".studio",
   ".studio-header",
-  ".studio-dock",
+  ".panel-body",
   ".studio-body",
   ".conversation",
   ".yoke-stream-scroll",
@@ -94,7 +94,7 @@ export function trimmedHtml(maxMessages = 3): string {
 export function collectSnapshot(): DebugSnapshot {
   const rootStyle = getComputedStyle(document.querySelector(".studio") ?? document.documentElement);
   const cssVars: Record<string, string> = {};
-  for (const name of ["--dock-size", "--dock-width", "--panel-radius"]) {
+  for (const name of ["--bg-sidebar", "--bg-canvas", "--panel-radius"]) {
     cssVars[name] = rootStyle.getPropertyValue(name) || "(unset)";
   }
   return {

@@ -56,6 +56,7 @@ function Root({
     <div className="resource-root">
       <WorktreeSwitcher
         workspace={owner}
+        showBranch={!changes}
         connected={online}
         worktrees={server.worktrees[id]?.worktrees}
         dirSuggestions={server.dirSuggestions}
@@ -103,7 +104,11 @@ export function Resources(props: ResourcesProps) {
     bind,
   } = props;
   const { surfaces } = useContext(SurfaceContext);
-  const folds = useDeviceFolds(session.activeProject?.id, session.activeWsId);
+  const folds = useDeviceFolds(
+    session.activeProject?.id,
+    session.activeWsId,
+    changes ? "changes" : "files",
+  );
   const roots = fileRoots(
     [...inspector.tasks.sessions].sort(
       (a, b) =>
@@ -141,8 +146,11 @@ export function Resources(props: ResourcesProps) {
               aria-expanded={!collapsed}
               onClick={() => folds.toggle(id)}
             >
-              <Icon name={collapsed ? "chevron" : "chevronDown"} size={13} />
-              <Icon name={screens.some((s) => s.kind === "android") ? "screen" : "device"} />
+              <Icon name={collapsed ? "chevron" : "chevronDown"} size={12} />
+              <Icon
+                name={screens.some((s) => s.kind === "android") ? "screen" : "device"}
+                size={14}
+              />
               <strong className="clip">{name}</strong>
               {(!server.connected || host?.connected === false) && (
                 <small>{uiText("offline4")}</small>

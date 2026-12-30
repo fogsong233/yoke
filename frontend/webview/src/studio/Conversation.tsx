@@ -7,7 +7,7 @@ import { toggleAgentPopover } from "../chat/AgentPopover";
 import { PluginApprovals, PluginTriggers, PluginProbes } from "../plugin/PluginView";
 import { FolderActivity } from "../workspace/FolderActivity";
 import { Tool } from "../ui/Tool";
-import { AgentGlyph } from "../workspace/avatar";
+
 import { formatRelative } from "../format";
 import type { StudioProps } from "./types";
 import type { Content } from "../layout";
@@ -29,7 +29,7 @@ export function ConversationActions({
   } = app;
   const ws = session.activeWs;
   if (!ws) return null;
-  const agent = session.member ?? ws.agents[0];
+
   const state = server.pluginStates?.[ws.id];
   return (
     <>
@@ -82,10 +82,8 @@ export function ConversationActions({
         aria-haspopup="dialog"
         aria-expanded={session.agentsOpen}
         onClick={() => toggleAgentPopover(nav)}
-        icon={!agent ? "layers" : undefined}
-      >
-        {agent && <AgentGlyph agent={agent} size={15} />}
-      </Tool>
+        icon="addAgent"
+      />
     </>
   );
 }

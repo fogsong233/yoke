@@ -7,13 +7,13 @@
 .usage-toggle {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 6px;
   width: 100%;
   height: 27px;
-  padding: 0 8px;
+  padding: 0 10px;
   overflow: hidden;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
+  border: 0;
+  border-top: 1px solid var(--border-strong);
   background: var(--bg-sidebar);
   color: var(--text-secondary);
   font-size: var(--fs-micro);
@@ -21,19 +21,12 @@
 }
 
 .usage-toggle:is(:hover, [aria-expanded="true"]) {
-  background: var(--bg-surface);
+  background: var(--bg-hover);
   color: var(--text-primary);
 }
 
 .usage-toggle svg {
   flex: none;
-  width: 13px;
-  height: 13px;
-  stroke: currentColor;
-  stroke-width: 1.4;
-  stroke-linecap: round;
-  stroke-linejoin: round;
-  fill: none;
 }
 
 .usage-toggle[aria-expanded="false"] > svg {
@@ -62,7 +55,7 @@
 }
 
 .usage-summary {
-  gap: 8px;
+  gap: 6px;
   min-width: 0;
 }
 
@@ -77,8 +70,8 @@
 .usage-track {
   display: block;
   height: 3px;
-  border-radius: 2px;
-  background: var(--border-strong);
+  border-radius: 1px;
+  background: var(--border-subtle);
   overflow: hidden;
 }
 
@@ -90,6 +83,7 @@
 
 .usage-summary .usage-track {
   flex: 1;
+  min-width: 8px;
 }
 
 :is(.usage-summary > span, .usage-reading)[data-tone="warning"] {
@@ -100,31 +94,39 @@
   color: var(--err);
 }
 
-@container usage (max-width: 280px) {
+@container usage (width < 280px) {
   .usage-toggle:has(.usage-stat) .usage-summary > :nth-child(3) {
     display: none;
   }
 }
 
-@container usage (max-width: 236px) {
-  .usage-toggle {
-    gap: 6px;
-    padding-inline: 6px;
-  }
-
-  .usage-toggle > svg {
+@container usage (width < 260px) {
+  .usage-toggle:has(.usage-summary) .usage-stat + .usage-stat {
     display: none;
   }
 }
 
-@container usage (max-width: 188px) {
-  .usage-toggle:has(.usage-summary) .usage-stat {
+@container usage (width < 190px) {
+  .usage-toggle {
+    padding-inline: 6px;
+  }
+
+  .usage-toggle:has(.usage-summary) .usage-stat,
+  .usage-summary > :nth-child(3) {
+    display: none;
+  }
+}
+
+@container usage (width < 145px) {
+  .usage-stat + .usage-stat,
+  .usage-toggle > svg {
     display: none;
   }
 }
 
 .ui-popover.usage-details {
   width: 310px;
+  overflow-wrap: anywhere;
   padding: 10px 12px 12px;
   font-size: var(--fs-meta);
   font-variant-numeric: tabular-nums;
@@ -146,6 +148,7 @@
 .usage-heading button {
   display: grid;
   place-items: center;
+  flex: none;
   width: 24px;
   height: 24px;
   border: none;
@@ -171,7 +174,7 @@
 }
 
 .usage-metrics {
-  grid-template-columns: auto 1fr;
+  grid-template-columns: auto minmax(0, 1fr);
 }
 
 .usage-limits,
@@ -188,7 +191,7 @@
 
 .usage-window {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-columns: minmax(4em, 1fr) auto auto;
   column-gap: 9px;
   align-items: center;
 }
@@ -205,6 +208,7 @@
 
 .usage-reading {
   margin-left: auto;
+  text-align: right;
   color: var(--text-secondary);
   font-weight: 500;
 }

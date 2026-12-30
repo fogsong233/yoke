@@ -13,31 +13,46 @@ import {
   type CloseAction,
   type Layout,
 } from "./model";
+import { prepare, workbench, syncPanels } from "./workbench";
 import { readLayouts, saveLayouts } from "./storage";
 
 export type StartDrag = (event: PointerEvent, content: Content) => void;
 
-export function useCanvas(scope: string, initial?: Content) {
+export function useCanvas(scope: string, initial?: Content, studio = false) {
   const [layouts, setLayouts] = useState(readLayouts);
+  const [compact, setCompact] = useState(false);
   const drag = useRef<StartDrag | null>(null);
   const beforeActivate = useRef<((tab: Tab) => void) | null>(null);
   const layout = useMemo(
-    () => layouts.get(scope) ?? initialLayout(initial),
-    [layouts, scope, initial],
+    () =>
+      studio ? prepare(layouts, scope, initial) : (layouts.get(scope) ?? initialLayout(initial)),
+    [layouts, scope, initial, studio],
   );
   const panes = useMemo(() => groups(layout.root), [layout.root]);
-  const tabs = useMemo(() => panes.flatMap((pane) => pane.tabs), [panes]);
+  const tabs = useMemo(() => panes.flatMap((pane) => pane.tabs.filter((t) => !t.hidden)), [panes]);
   const current = focused(layout);
   useLayoutEffect(() => {
-    if (initial && !layouts.has(scope)) setLayouts(new Map(layouts).set(scope, layout));
-  }, [layouts, initial, layout, scope]);
+    if ((studio || initial) && layouts.get(scope) !== layout)
+      setLayouts((all) => {
+        if (all !== layouts) return all;
+        const next = new Map(all);
+        next.delete(scope);
+        next.set(scope, layout);
+        return next;
+      });
+  }, [layouts, initial, layout, scope, studio]);
   useEffect(() => saveLayouts(layouts), [layouts]);
 
   function change(apply: (previous: Layout) => Layout) {
     setLayouts((all) => {
-      const previous = all.get(scope) ?? layout;
+      const previous = all === layouts ? layout : (all.get(scope) ?? layout);
       const next = apply(previous);
-      return previous === next ? all : new Map(all).set(scope, next);
+      if (previous === next && all.get(scope) === next) return all;
+      const cache = new Map(all);
+      if (studio) syncPanels(cache, scope, previous, next);
+      cache.delete(scope);
+      cache.set(scope, next);
+      return cache;
     });
   }
 
@@ -47,6 +62,9 @@ export function useCanvas(scope: string, initial?: Content) {
 
   return {
     scope,
+    compact,
+    setCompact,
+    reset: () => change((s) => workbench({ ...s, maximized: false })),
     layout,
     tabs,
     panes,

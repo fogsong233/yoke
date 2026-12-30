@@ -30,7 +30,7 @@ const agent = {
   isDefault: true,
 };
 const files = Array.from(
-  { length: 13 },
+  { length: 38 },
   (_, i) => `feature-component-${String(i).padStart(2, "0")}.tsx`,
 );
 const longLine = "const item = " + JSON.stringify("文件内容 ".repeat(44)) + ";";
@@ -278,6 +278,12 @@ async function fixture(t) {
         binary: false,
         truncated: false,
       });
+    if (pathname === "/test-language") {
+      res.writeHead(200, { "Content-Type": "text/html" });
+      return res.end(
+        '<script>localStorage.setItem("yoke.language","en")</script><body>ready</body>',
+      );
+    }
     if (pathname === "/api/settings") return json({ groups: [], revision: "local" });
     if (pathname === "/api/peer") return json({ op: "unsupported" });
     const file = resolve(assets, "." + (pathname === "/" ? "/index.html" : pathname));
@@ -391,7 +397,7 @@ async function until(browser, fn, ...args) {
     }
     await delay(100);
   }
-  assert.fail(`Browser condition was not met: ${fn} (${last})`);
+  assert.fail(`Browser condition was not met: ${fn} ${JSON.stringify(args)} (${last})`);
 }
 
 function shown(selector, text) {
@@ -455,9 +461,9 @@ function typography() {
     const style = getComputedStyle(parent);
     const px = parseFloat(style.fontSize);
     if (
-      (![11, 12, 12.5, 13, 14].includes(px) &&
+      (![11, 11.5, 12, 12.5, 13, 14].includes(px) &&
         !(px === 18 && parent.closest(".yoke-prose :is(h1,h2)"))) ||
-      (/\p{Script=Han}/u.test(text) && px < 12) ||
+      (/\p{Script=Han}/u.test(text) && px < 11) ||
       (!["400", "500", "600", "700"].includes(style.fontWeight) &&
         !(style.fontWeight === "510" && parent.closest('.canvas-tab[data-active="true"]')))
     )
@@ -491,7 +497,7 @@ async function shot(browser, name) {
 }
 
 const tree = '.device-group[aria-label="Windows"] .resource-tree';
-const selectedFile = '.canvas-group:has([data-kind="file"])';
+const selectedFile = '.canvas-group[data-panel="file"]';
 
 async function refresh(browser, hold, changes) {
   await until(browser, shown, `${tree} [aria-current="location"]`);
@@ -551,7 +557,7 @@ async function refresh(browser, hold, changes) {
     );
     await click(
       browser,
-      changes ? '[aria-label="Refresh changes"]' : '[aria-label="Refresh files"]',
+      changes ? '[aria-label="Refresh Git Changes"]' : '[aria-label="Refresh Files"]',
     );
     await Promise.race([
       gate.started,
@@ -606,32 +612,34 @@ async function usage(browser) {
   await until(browser, () => !document.querySelector(".usage-details"));
 }
 
+async function layoutAction(browser, action) {
+  await click(browser, '[aria-label="Layout and panels"]');
+  await click(browser, '[role="menuitem"]', action);
+}
+
+async function groupAction(browser, panel, action) {
+  await click(browser, '.canvas-group[data-panel="' + panel + '"] [aria-label="Group actions"]');
+  await click(browser, '[role="menuitem"]', action);
+}
+
+function panelTab(panel) {
+  return '.canvas-tab[data-panel="' + panel + '"] [role="tab"]';
+}
+
 async function follow(browser) {
-  const actor = '.perspectives [aria-label="Follow Architect · 界面重构 · Lead"]';
-  assert.equal(
-    await evaluate(
-      browser,
-      (selector) => {
-        const glyph = document.querySelector(selector).querySelector("[data-glyph]");
-        const label = document.querySelector('.perspectives [aria-pressed="true"] span:last-child');
-        return glyph.offsetWidth > 0 && label.scrollWidth <= label.clientWidth;
-      },
-      actor,
-    ),
-    true,
-    "Inactive agent symbols and the workspace label should remain visible",
-  );
-  await click(browser, actor);
+  await layoutAction(browser, "Follow Architect · 界面重构 · Lead");
   await until(browser, shown, ".trace-scroll", "Test line 16");
+  await until(browser, shown, ".follow-actions small", "Architect");
   await click(browser, '[aria-label="Pause following"]');
   await click(browser, '[aria-label="Resume following"]');
-  await click(browser, '.perspectives [aria-label="Workspace"]');
+  await click(browser, '.follow-actions [aria-label="Workspace"]');
   await until(
     browser,
     () =>
-      document.querySelectorAll(".canvas-group").length === 1 &&
+      document.querySelectorAll(".canvas-group").length === 4 &&
       !!document.querySelector('.canvas-content[data-kind="chat"]') &&
-      !document.querySelector(".trace-scroll"),
+      !document.querySelector(".trace-scroll") &&
+      !document.querySelector(".follow-actions"),
   );
 }
 
@@ -644,10 +652,18 @@ for (const name of ["Edge", "Firefox"]) {
     t.diagnostic("headless " + browser.version);
     const url = origin + "/#/workspace/lead";
     await browser.viewport(1512, 930);
+    // The browser's system locale can be Chinese even under a clean test profile.
+    await browser.navigate(origin + "/test-language");
+    await until(browser, () => document.body?.textContent === "ready");
     await browser.navigate(url);
     await until(browser, shown, '.canvas-tab [role="tab"]', "界面重构");
     if (await evaluate(browser, () => document.documentElement.dataset.theme === "light"))
-      await click(browser, '[aria-label="Dark theme"]');
+      await layoutAction(browser, "Dark theme");
+    await until(browser, shown, ".session-row[aria-current]", "界面重构");
+    await until(browser, shown, '.project-row[data-current="true"]', "Yoke");
+    await until(browser, shown, panelTab("changes"));
+    await until(browser, shown, tree);
+    await shot(browser, label + "-workspace");
     await usage(browser);
     await until(browser, shown, ".trajectory-summary", "Worked for");
     await until(browser, shown, ".katex");
@@ -658,7 +674,7 @@ for (const name of ["Edge", "Firefox"]) {
         browser,
         () => getComputedStyle(document.querySelector(".yoke-prose")).fontSize,
       ),
-      "14px",
+      "12.5px",
     );
     await click(browser, ".trajectory-summary");
     await click(browser, ".trajectory-toggle", "Thought");
@@ -696,43 +712,57 @@ for (const name of ["Edge", "Firefox"]) {
         Math.floor(rect.x + delta),
       );
     }
-    await drag('[aria-label="Resize sidebar"]', 40);
-    await until(browser, () => document.querySelector(".studio-dock").clientWidth >= 285);
-    async function arrange(name) {
-      await click(browser, '[aria-label="Files panel actions"]');
-      await click(browser, '[role="menuitem"]', name);
-    }
-    await arrange("Side by side");
-    await until(browser, shown, '[aria-label="Resize panel widths"]');
-    await drag('[aria-label="Resize panel widths"]', 32);
+    const divider = '.canvas-divider[aria-orientation="vertical"]';
+    await drag(divider, 40);
     await until(
       browser,
-      () => document.querySelector('.dock-panel[aria-label="Files"]').clientWidth > 252,
+      () => document.querySelector('.canvas-group[data-panel="files"]').clientWidth >= 254,
     );
-    await arrange("Merge as tabs");
-    await until(browser, shown, '.dock-panel[aria-label="Files and sessions"]');
-    await click(browser, '.dock-grip[aria-label="Sessions"]');
+    await click(browser, panelTab("changes"));
+    await groupAction(browser, "changes", "Split right");
+    await until(browser, () => {
+      const files = document.querySelector('.canvas-group[data-panel="files"]');
+      const git = document.querySelector('.canvas-group[data-panel="changes"]');
+      const quota = document.querySelector(".usage-toggle");
+      return (
+        files &&
+        git &&
+        files.getBoundingClientRect().right < git.getBoundingClientRect().left &&
+        files.contains(quota) &&
+        quota.clientWidth <= files.clientWidth
+      );
+    });
+    await groupAction(browser, "changes", "Merge with adjacent group");
+    await until(
+      browser,
+      shown,
+      '.canvas-group[data-panel="changes"] .canvas-tab[data-panel="files"]',
+    );
+    await groupAction(browser, "changes", "Split down");
+    await until(browser, () => {
+      const files = document.querySelector('.canvas-group[data-panel="files"]');
+      const git = document.querySelector('.canvas-group[data-panel="changes"]');
+      return files && git && files.getBoundingClientRect().bottom < git.getBoundingClientRect().top;
+    });
+    await groupAction(browser, "changes", "Merge with adjacent group");
+    await click(browser, panelTab("files"));
+    await layoutAction(browser, "Hide Sessions");
+    await until(browser, () => !document.querySelector(".session-row"));
+    await layoutAction(browser, "Open Sessions");
     await until(browser, shown, ".session-row", "Android device workspace");
-    await click(browser, '.dock-grip[aria-label="Files"]');
-    await arrange("Stack panels");
-    await until(browser, shown, '[aria-label="Resize panel heights"]');
-    await click(browser, '.dock-grip[aria-label="Sessions"]');
-    await until(
-      browser,
-      () => document.querySelector('.dock-panel[aria-label="Sessions"]').offsetHeight <= 34,
+    assert.ok(
+      await evaluate(
+        browser,
+        () =>
+          document.querySelector('.canvas-group[data-panel="sessions"]').getBoundingClientRect()
+            .left >
+          innerWidth / 2,
+      ),
     );
-    await click(browser, '.dock-grip[aria-label="Sessions"]');
-    await until(browser, shown, ".session-row");
-
-    const focused = '.canvas-group[data-focused="true"]';
-    await click(browser, `${focused} [aria-label="Group actions"]`);
-    await click(browser, '[role="menuitem"]', "Merge with adjacent group");
-    await until(browser, () => document.querySelectorAll(".canvas-group").length === 1);
-    await click(browser, '[aria-label="Split right"]');
-    await until(
-      browser,
-      () => document.querySelector(".canvas-group [role=tabpanel]")?.dataset.kind === "chat",
-    );
+    await groupAction(browser, "trace", "Merge with adjacent group");
+    await until(browser, () => document.querySelectorAll(".canvas-group").length === 4);
+    await groupAction(browser, "trace", "Split right");
+    await until(browser, shown, '.canvas-content[data-kind="chat"]');
     const [from, y, to] = JSON.parse(
       await evaluate(browser, () => {
         const source = document
@@ -754,12 +784,14 @@ for (const name of ["Edge", "Firefox"]) {
     await until(
       browser,
       () =>
-        document.querySelectorAll(".canvas-group").length === 1 &&
-        document.querySelectorAll(".canvas-tab").length === 2,
+        document.querySelectorAll(".canvas-group").length === 4 &&
+        !!document.querySelector(
+          '.canvas-group:has(.canvas-tab[data-kind="chat"]):has(.canvas-tab[data-kind="trace"])',
+        ),
     );
-    await click(browser, '[aria-label="Split right"]');
+    await groupAction(browser, "trace", "Split right");
     await until(browser, shown, '.canvas-content[data-kind="trace"]');
-    const divider = '[aria-label="Resize groups"]';
+
     const before = await evaluate(
       browser,
       (selector) => Number(document.querySelector(selector).getAttribute("aria-valuenow")),
@@ -903,12 +935,12 @@ for (const name of ["Edge", "Firefox"]) {
     await until(browser, shown, ".yoke-quote-ask", "Ask in chat");
     assert.ok(await evaluate(browser, readableSelection), "Dark highlight leaves text readable");
     assert.ok((await evaluate(browser, quoteContrast)) >= 7, "Quote button readable in Dark mode");
-    await click(browser, '[aria-label="Light theme"]');
+    await layoutAction(browser, "Light theme");
     await until(browser, () => document.documentElement.dataset.theme === "light");
     assert.ok((await evaluate(browser, quoteContrast)) >= 7, "Quote button readable in Light mode");
     assert.ok(await evaluate(browser, readableSelection), "Light highlight leaves text readable");
     await click(browser, '[aria-label="Clear line selection"]');
-    await click(browser, '[aria-label="Switch project"]');
+
     await until(browser, shown, ".index-link", "Yoke");
     await evaluate(browser, () =>
       document.querySelector('.project-row[data-current="true"] .index-link').focus(),
@@ -917,7 +949,6 @@ for (const name of ["Edge", "Firefox"]) {
     await until(browser, shown, ".project-list h3", "Pinned");
     await checkText(browser);
     await shot(browser, label + "-light-desktop");
-    await click(browser, '[aria-label="Back to panels"]');
 
     await evaluate(browser, () =>
       document.body.dispatchEvent(
@@ -952,10 +983,10 @@ for (const name of ["Edge", "Firefox"]) {
     );
     await browser.press("Escape");
     await until(browser, () => !document.querySelector(".quick-open"));
-    await click(browser, '[aria-label="Show Changes"]');
+    await click(browser, panelTab("changes"));
     await click(browser, `${tree} .tree-row`, "layout.ts");
     await refresh(browser, hold, true);
-    await arrange("View as list");
+    await groupAction(browser, "changes", "View as list");
     await until(browser, shown, `${tree}[aria-label="Changes list"]`);
     await click(browser, `${tree} .tree-row`, "layout.ts");
     await click(browser, ".canvas-content .diff-add .diff-gutter");
@@ -970,23 +1001,23 @@ for (const name of ["Edge", "Firefox"]) {
     assert.equal(headers.headers.get("connection-allowlist"), "()");
     await click(browser, '[aria-label="Devices"]');
     await until(browser, shown, '.yoke-device-section[aria-label="Android"]', "Online");
-    await click(browser, '[aria-label="Show Files"]');
+    await click(browser, panelTab("files"));
     await click(browser, ".resource-link", "Android screen");
-    await click(browser, ".canvas-content .live-viewport-heading button");
+    await click(browser, '.canvas-content .live-viewport-toggle[aria-expanded="false"]');
     await until(
       browser,
       shown,
       ".canvas-content .live-viewport[data-open='true']",
       "Android screen",
     );
-    await click(browser, '[aria-label="Switch project"]');
+    await shot(browser, label + "-device");
     await click(browser, ".index-link", "Temporary chats");
     await until(browser, shown, ".session-row[aria-current]", "临时讨论");
     assert.equal(
       await evaluate(
         browser,
         () =>
-          document.querySelectorAll(".canvas-tab").length === 1 &&
+          document.querySelectorAll('.canvas-tab:not([data-kind="panel"])').length === 1 &&
           !!document.querySelector('.canvas-content[data-kind="chat"]'),
       ),
       true,
@@ -1003,7 +1034,7 @@ for (const name of ["Edge", "Firefox"]) {
         browser,
         () => getComputedStyle(document.querySelector(".yoke-composer")).maxWidth,
       ),
-      "720px",
+      "642px",
     );
 
     await browser.navigate("about:blank");
@@ -1012,33 +1043,35 @@ for (const name of ["Edge", "Firefox"]) {
       browser,
       (selector, expected) =>
         document.querySelector(selector)?.getAttribute("aria-valuenow") === expected &&
-        document.querySelector(".canvas-group [role=tabpanel]")?.dataset.kind === "chat" &&
+        !!document.querySelector('.canvas-group[data-panel="chat"]') &&
         document.querySelector('.canvas-tab [data-pinned="true"]') &&
         document.documentElement.dataset.theme === "light",
       divider,
       width,
     );
     await browser.viewport(414, 820);
-    await until(browser, shown, '[aria-label="Open navigation"]');
-    await evaluate(browser, () => document.querySelector('[aria-label="Open navigation"]').focus());
-    await browser.press("Enter");
-    await until(browser, shown, '.studio-dock[role="dialog"]');
-    await browser.press("Tab");
-    assert.equal(
-      await evaluate(browser, () =>
-        document.querySelector(".studio-dock").contains(document.activeElement),
-      ),
-      true,
-      "Tab stays inside the navigation drawer",
-    );
-    await browser.press("Escape");
     await until(
       browser,
-      () => document.activeElement?.getAttribute("aria-label") === "Open navigation",
+      () =>
+        document.querySelectorAll(".canvas-group").length === 1 &&
+        !!document.querySelector('.studio-canvas[data-compact="true"]'),
     );
+    await evaluate(browser, () => document.querySelector('[aria-label="All tabs"]').focus());
+    await browser.press("Enter");
+    await until(browser, shown, '[role="menuitem"]', "Projects");
+    await evaluate(browser, () =>
+      document.activeElement.dispatchEvent(
+        new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, cancelable: true }),
+      ),
+    );
+    assert.ok(
+      await evaluate(browser, () => document.activeElement.matches('[role="menuitem"]')),
+      "Keyboard navigation stays inside the compact tabs menu",
+    );
+    await browser.press("Escape");
+    await until(browser, () => document.activeElement?.getAttribute("aria-label") === "All tabs");
     if (browser.touch) await browser.touch();
-    await click(browser, '[aria-label="Open navigation"]');
-    await click(browser, '[aria-label="Projects"]');
+    await click(browser, panelTab("projects"));
     await until(browser, shown, ".project-list h3", "Pinned");
     if (browser.touch)
       assert.equal(
@@ -1050,17 +1083,15 @@ for (const name of ["Edge", "Firefox"]) {
         true,
         "Project pin controls should remain visible on touchscreens",
       );
-    await click(browser, '[aria-label="Back to panels"]');
+
     await usage(browser);
     await shot(browser, label + "-light-narrow");
-    await click(browser, '[aria-label="Close drawer"]');
-    await until(browser, () => !document.querySelector(".studio-header").inert);
-    await click(browser, '[aria-label="Dark theme"]');
+    await layoutAction(browser, "Dark theme");
     await click(browser, '.canvas-tab [role="tab"]', "界面重构");
     await until(browser, shown, ".conversation textarea");
     await checkText(browser);
     await shot(browser, label + "-dark-narrow");
-    await click(browser, '[aria-label="Open navigation"]');
+    await click(browser, panelTab("files"));
     await click(browser, `${tree} .tree-row`, files[2]);
     await until(browser, shown, ".canvas-content .code-view");
     await until(browser, shown, '.canvas-tab [aria-selected="true"]', files[2]);
@@ -1076,6 +1107,17 @@ for (const name of ["Edge", "Firefox"]) {
     );
     await click(browser, '.canvas-tab [role="tab"]', "界面重构");
     await until(browser, shown, ".conversation textarea");
+    await browser.viewport(1512, 930);
+    await until(
+      browser,
+      (selector, expected) =>
+        document.querySelectorAll(".canvas-group").length === 5 &&
+        document.querySelector(selector)?.getAttribute("aria-valuenow") === expected &&
+        !!document.querySelector('.canvas-group[data-panel="sessions"]') &&
+        !!document.querySelector('.canvas-group[data-panel="files"]'),
+      divider,
+      width,
+    );
     assert.deepEqual(browser.errors(), []);
   });
 }

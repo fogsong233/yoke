@@ -1,7 +1,15 @@
 import { matches, type Content, type Tab } from "./content";
 
 export type Group = { kind: "group"; id: number; tabs: Tab[]; active?: string };
-export type Split = { kind: "split"; id: number; axis: "x" | "y"; ratio: number; a: Node; b: Node };
+export type Split = {
+  kind: "split";
+  id: number;
+  axis: "x" | "y";
+  ratio: number;
+  fixed?: number;
+  a: Node;
+  b: Node;
+};
 export type Node = Group | Split;
 export type Layout = { root: Node; focus: number; maximized: boolean; next: number };
 export type Edge = "left" | "right" | "top" | "bottom";
@@ -21,8 +29,19 @@ export function groups(root: Node): Group[] {
   return root.kind === "group" ? [root] : [...groups(root.a), ...groups(root.b)];
 }
 
+export function visible(node: Node): boolean {
+  return node.kind === "split"
+    ? visible(node.a) || visible(node.b)
+    : !node.tabs.length || node.tabs.some((t) => !t.hidden);
+}
+export function visibleGroups(node: Node) {
+  return groups(node).filter(visible);
+}
+export function isNavigation(pane: Group) {
+  return pane.tabs.length > 0 && pane.tabs.every((t) => t.hidden || t.kind === "panel");
+}
 export function selected(pane: Group) {
-  return pane.tabs.find((tab) => tab.id === pane.active);
+  return pane.tabs.find((tab) => !tab.hidden && tab.id === pane.active);
 }
 
 export function focused(layout: Layout) {
@@ -36,7 +55,7 @@ function sibling(node: Node, id: number): Node | undefined {
   return sibling(node.a, id) ?? sibling(node.b, id);
 }
 
-function edit(node: Node, id: number, next: Node | null): Node | null {
+export function edit(node: Node, id: number, next: Node | null): Node | null {
   if (node.id === id) return next;
   if (node.kind === "group") return node;
   const a = edit(node.a, id, next);
@@ -54,8 +73,10 @@ export function select(layout: Layout, pane: Group, id = pane.active): Layout {
   return update(layout, pane.active === id ? pane : { ...pane, active: id }, pane.id);
 }
 
-export function resize(layout: Layout, split: Split, ratio: number): Layout {
-  return { ...layout, root: edit(layout.root, split.id, { ...split, ratio })! };
+export function resize(layout: Layout, split: Split, ratio: number, length?: number): Layout {
+  const fixed =
+    split.fixed && length ? Math.round((split.fixed < 0 ? ratio - 1 : ratio) * length) : undefined;
+  return { ...layout, root: edit(layout.root, split.id, { ...split, ratio, fixed })! };
 }
 
 export function pin(layout: Layout, id: string): Layout {
@@ -75,7 +96,9 @@ function remove(layout: Layout, pane: Group, removed: Tab[]): Layout {
     return { ...layout, root, focus, maximized: layout.maximized && root.kind === "split" };
   }
   const active = pane.tabs.findIndex((tab) => tab.id === pane.active);
-  const retained = pane.tabs.slice(active).find((tab) => tabs.includes(tab)) ?? tabs.at(-1);
+  const retained =
+    pane.tabs.slice(active).find((tab) => !tab.hidden && tabs.includes(tab)) ??
+    tabs.filter((t) => !t.hidden).at(-1);
   return update(layout, group(pane.id, tabs, retained?.id));
 }
 
@@ -84,7 +107,9 @@ export function close(layout: Layout, action: CloseAction, id = focused(layout).
   if (!pane) return { layout, removed: [] };
   const index = pane.tabs.findIndex((tab) => tab.id === id);
   const removed = pane.tabs.filter((tab, i) => {
+    if (tab.hidden) return false;
     if (action === "tab") return i === index;
+    if (tab.kind === "panel") return false;
     if (tab.pinned) return false;
     switch (action) {
       case "others":
@@ -97,7 +122,38 @@ export function close(layout: Layout, action: CloseAction, id = focused(layout).
         return true;
     }
   });
-  return { layout: removed.length ? remove(layout, pane, removed) : layout, removed };
+  if (!removed.length) return { layout, removed };
+  const parked = removed.filter(
+    (t) =>
+      t.kind === "panel" ||
+      (t.kind === "chat" &&
+        groups(layout.root).some((g) => g.tabs.some((x) => x.kind === "panel")) &&
+        !groups(layout.root).some((g) =>
+          g.tabs.some((x) => x.kind === "chat" && !removed.includes(x)),
+        )),
+  );
+  if (!parked.length) {
+    const next = remove(layout, pane, removed);
+    if (!visible(next.root)) {
+      const root = edit(layout.root, pane.id, group(pane.id))!;
+      return { layout: { ...layout, root, focus: pane.id, maximized: false }, removed };
+    }
+    return { layout: refocus(next), removed };
+  }
+  const tabs = pane.tabs
+    .filter((t) => !removed.includes(t) || parked.includes(t))
+    .map((t) => (parked.includes(t) ? { ...t, hidden: true } : t));
+  const active = tabs.find((t) => !t.hidden && t.id === pane.active) ?? tabs.find((t) => !t.hidden);
+  const next = update(layout, group(pane.id, tabs, active?.id));
+  if (!visible(next.root)) return { layout, removed: [] };
+  return { layout: refocus(next), removed };
+}
+
+export function refocus(layout: Layout): Layout {
+  const panes = visibleGroups(layout.root);
+  if (!panes.length || panes.some((p) => p.id === layout.focus)) return layout;
+  const focus = (panes.find((p) => !isNavigation(p)) ?? panes[0]).id;
+  return { ...layout, focus, maximized: false };
 }
 
 export function move(layout: Layout, content: Content, dest: Destination): Layout {
@@ -117,7 +173,8 @@ export function move(layout: Layout, content: Content, dest: Destination): Layou
     return update({ ...draft, next }, group(target.id, tabs, tab.id), target.id);
   }
 
-  const alone = from === target && target.tabs.length === 1;
+  const alone = from === target && target.tabs.filter((t) => !t.hidden).length === 1;
+  if (alone && content.kind === "panel") return layout;
   const other = group(next++, alone ? [] : [tab]);
   const rest =
     from === target && !alone && existing
@@ -129,18 +186,58 @@ export function move(layout: Layout, content: Content, dest: Destination): Layou
     id: next++,
     axis: dest.edge === "left" || dest.edge === "right" ? "x" : "y",
     ratio: 0.5,
+    fixed:
+      content.kind === "panel"
+        ? (start ? 1 : -1) * (dest.edge === "left" || dest.edge === "right" ? 224 : 172)
+        : undefined,
     a: start ? other : rest,
     b: start ? rest : other,
   };
   return { root: edit(draft.root, target.id, split)!, next, focus: other.id, maximized: false };
 }
 
+export function insertBetween(layout: Layout, content: Content, divider: Split): Layout {
+  const source = groups(layout.root).find((p) => p.tabs.some((t) => matches(t, content)));
+  const existing = source?.tabs.find((t) => matches(t, content));
+  let next = layout.next;
+  const tab: Tab = { ...content, id: existing?.id ?? String(next++), pinned: existing?.pinned };
+  const addition = group(next++, [tab]);
+  const offset = divider.fixed && divider.fixed < 0;
+  const split: Split = {
+    kind: "split",
+    id: next++,
+    axis: divider.axis,
+    ratio: 0.5,
+    fixed:
+      content.kind === "panel" ? (offset ? -1 : 1) * (divider.axis === "x" ? 224 : 172) : undefined,
+    a: offset ? divider.a : addition,
+    b: offset ? addition : divider.b,
+  };
+  const replacement = offset ? { ...divider, a: split } : { ...divider, b: split };
+  const result = {
+    ...layout,
+    next,
+    root: edit(layout.root, divider.id, replacement)!,
+    focus: addition.id,
+    maximized: false,
+  };
+  return source && existing ? remove(result, source, [existing]) : result;
+}
+
 export function open(layout: Layout, content: Content): Layout {
   const panes = groups(layout.root);
   const current = focused(layout);
-  const existing = panes.find((p) => p.tabs.some((tab) => matches(tab, content)));
+  const useChat =
+    content.kind === "chat" && panes.some((p) => p.tabs.some((t) => t.kind === "panel"));
+  const exact = panes.find((p) => p.tabs.some((t) => matches(t, content)));
+  const replace = useChat
+    ? [current, ...panes].find((p) => p.tabs.some((t) => t.kind === "chat" && !t.pinned))
+    : undefined;
+  const existing = exact ?? replace;
   if (existing) {
-    const tab = existing.tabs.find((t) => matches(t, content))!;
+    const tab = existing.tabs.find((t) =>
+      exact ? matches(t, content) : t.kind === "chat" && !t.pinned,
+    )!;
     const tabs = existing.tabs.map((t) =>
       t === tab ? { ...content, id: t.id, pinned: t.pinned } : t,
     );
@@ -148,8 +245,14 @@ export function open(layout: Layout, content: Content): Layout {
   }
   const chat = content.kind === "chat";
   const accepts = (pane: Group) =>
-    !pane.tabs.length || pane.tabs.some((tab) => (tab.kind === "chat") === chat);
+    !pane.tabs.length ||
+    pane.tabs.some((tab) => tab.kind !== "panel" && (tab.kind === "chat") === chat);
   const target = accepts(current) ? current : panes.find(accepts);
+  if (!target && panes.some((p) => p.tabs.some((t) => t.kind === "panel"))) {
+    const peer = panes.find((p) => p.tabs.some((t) => t.kind !== "panel")) ?? current;
+    const next = move(layout, content, { group: peer.id, edge: chat ? "right" : "left" });
+    return { ...next, maximized: layout.maximized };
+  }
   if (!target && layout.root.kind === "group") {
     const split = move(layout, content, { group: current.id, edge: chat ? "right" : "left" });
     return split.root.kind === "split" ? resize(split, split.root, 0.63) : split;
@@ -170,7 +273,11 @@ export function merge(layout: Layout, pane: Group, all = false): Layout {
   if (!other) return layout;
   const target = groups(other)[0];
   const tabs = all ? groups(layout.root).flatMap((p) => p.tabs) : [...target.tabs, ...pane.tabs];
-  const combined = group(target.id, tabs, pane.active ?? target.active);
+  const combined = group(
+    target.id,
+    tabs,
+    selected(pane)?.id ?? selected(target)?.id ?? tabs.find((t) => !t.hidden)?.id,
+  );
   const root = all ? combined : edit(edit(layout.root, pane.id, null)!, target.id, combined)!;
   return { ...layout, root, focus: target.id, maximized: false };
 }

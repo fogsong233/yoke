@@ -2,7 +2,6 @@ import { t as uiText, useLocale } from "../i18n";
 import { Component, createContext, memo, useContext, useState, type ReactNode } from "react";
 import type { MessageOrigin, StreamEvent } from "../state/useServer";
 import { usesGeometricAvatar } from "../core/agent-identity";
-import { AgentGlyph } from "../workspace/avatar";
 import { MdBlock } from "./markdown";
 
 export function originLabel(from: MessageOrigin): string {
@@ -275,11 +274,7 @@ export function SystemMessageContent({ content }: { content: string }) {
   if (!geometric && !image) return <MdBlock>{content}</MdBlock>;
   return (
     <>
-      {geometric ? (
-        <AgentGlyph agent={{ name: name ?? "", avatar }} size={16} className="system-avatar" />
-      ) : (
-        <img className="system-avatar" src={avatar} alt="" />
-      )}
+      {!geometric && <img className="system-avatar" src={avatar} alt="" />}
       <MdBlock>{text}</MdBlock>
     </>
   );

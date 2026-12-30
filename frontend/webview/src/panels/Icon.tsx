@@ -1,38 +1,10 @@
+import { Icon as StudioIcon, type IconName } from "../ui/icons";
 import table from "./vscode-icons.json";
 
-// The panels' icons: 16px line drawings in one stroke, so the rail, the
-// panel headers and the row actions read as one family.
-export const ICONS = {
-  settings:
-    "M2 4h2m3 0h7M2 8h7m3 0h2M2 12h3m3 0h6M7 4a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0M12 8a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0M8 12a1.5 1.5 0 1 1-3 0 1.5 1.5 0 1 1 3 0",
-  search: "M10.8 10.8 14 14M12 7a5 5 0 1 1-10 0 5 5 0 0 1 10 0",
-  board: "M2.5 3.5h11v9h-11zM6.2 3.5v9M9.8 3.5v9",
-  view: "M2.5 3h11v10h-11zM2.5 6.5h11M8 6.5V13",
-  back: "M13.5 8h-11m4-4-4 4 4 4",
-  menu: "M2.5 4h11M2.5 8h11M2.5 12h11",
-  files: "M4 2.5h5l3 3v8H4zM9 2.5v3h3",
-  maximize: "M2.5 6V2.5H6M10 2.5h3.5V6M13.5 10v3.5H10M6 13.5H2.5V10",
-  restore: "M6 2.5V6H2.5M10 2.5V6h3.5M10 13.5V10h3.5M6 13.5V10H2.5",
-  pin: "M2.5 3.5h11v9h-11zM10 3.5v9",
-  close: "M4 4l8 8M12 4l-8 8",
-  clear: "M13 8a5 5 0 1 1-1.6-3.7M13 2.8v2.7h-2.7",
-  up: "M8 13V3M4 7l4-4 4 4",
-  download:
-    "M8 2v8m-3-3 3 3 3-3M2.5 10.5v1.75a1.25 1.25 0 0 0 1.25 1.25h8.5a1.25 1.25 0 0 0 1.25-1.25V10.5",
-  changes: "M8 2.5v6M5 5.5h6M5 12.5h6",
-  play: "M5 3.5v9l7.5-4.5z",
-  plus: "M8 3.5v9M3.5 8h9",
-  snapshot: "M6 2.5v11M10 2.5v11M2.5 6h11M2.5 10h11",
-} as const;
-
-export type IconName = keyof typeof ICONS;
+export { ICONS, type IconName } from "../ui/icons";
 
 export function Icon({ name }: { name: IconName }) {
-  return (
-    <svg className="icon" viewBox="0 0 16 16" aria-hidden="true">
-      <path d={ICONS[name]} />
-    </svg>
-  );
+  return <StudioIcon name={name} size={14} className="icon" />;
 }
 
 interface IconTable {
@@ -65,8 +37,8 @@ export function FileIcon({ name, dir = false }: { name: string; dir?: boolean })
       className="file-icon"
       src={`file-icons/${fileIconName(name, dir)}.svg`}
       alt=""
-      width={16}
-      height={16}
+      width={14}
+      height={14}
       draggable={false}
     />
   );

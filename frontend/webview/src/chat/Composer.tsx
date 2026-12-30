@@ -5,7 +5,6 @@ import type { StudioProps } from "../studio/types";
 import { originLabel } from "../chat/messages";
 import type { ComposerController } from "../core/controllers/useComposerController";
 import { shortModel } from "../format";
-import { AgentGlyph } from "../workspace/avatar";
 import { toggleAgentPopover } from "./AgentPopover";
 import { Icon } from "../ui/icons";
 
@@ -131,7 +130,6 @@ export function Composer({ controllers, nav }: StudioProps) {
                     onMouseDown={(event) => event.preventDefault()}
                     onClick={() => composer.applyMention(agent)}
                   >
-                    <AgentGlyph agent={agent} size={14} />
                     <code>@{agent.name || agent.id}</code>
                     <span className="yoke-stream-clip">{modelLabel(agent.model)}</span>
                   </button>
@@ -140,7 +138,6 @@ export function Composer({ controllers, nav }: StudioProps) {
         )}
         {quotedMsg && (
           <div className="yoke-composer-quote">
-            {quoteAgent && <AgentGlyph agent={quoteAgent} size={14} />}
             <span className="yoke-stream-clip">
               {uiText("replyingTo")}{" "}
               <strong>
@@ -185,7 +182,6 @@ export function Composer({ controllers, nav }: StudioProps) {
             })}
             onClick={composer.removeRecipient}
           >
-            {composer.recipient && <AgentGlyph agent={composer.recipient} size={15} />}
             <span>@{composer.recipient?.name ?? uiText("unavailableAgent")}</span>
             <Icon name="close" size={13} />
           </button>
@@ -205,7 +201,7 @@ export function Composer({ controllers, nav }: StudioProps) {
           spellCheck={false}
           placeholder={
             targetAgent
-              ? uiText("askParameterCommandsMention", { arg1: targetAgent.name })
+              ? uiText("messageAgentPlaceholder", { name: targetAgent.name })
               : uiText("addAnAgentToStartWriting")
           }
           onChange={(event) =>
@@ -258,7 +254,6 @@ export function Composer({ controllers, nav }: StudioProps) {
                 title={uiText("switchAgentModelOrReasoningEffort")}
                 onClick={() => toggleAgentPopover(nav, targetAgent.id)}
               >
-                <AgentGlyph agent={targetAgent} size={14} />
                 <span className="yoke-stream-clip">{targetAgent.name}</span>
                 <span className="yoke-composer-model yoke-stream-clip">
                   {modelLabel(targetAgent.model)}
@@ -317,7 +312,7 @@ export function Composer({ controllers, nav }: StudioProps) {
             {(!composer.targetBusy || composer.canSend || composer.sendingLabel) && (
               <button
                 type="submit"
-                className="yoke-send-circle"
+                className="yoke-send-action"
                 aria-label={sendLabel}
                 aria-busy={!!composer.sendingLabel}
                 title={
@@ -355,7 +350,7 @@ export function ComposerStops({ composer }: { composer: ComposerController }) {
       {composer.targetBusy && composer.targetAgent && (
         <button
           type="button"
-          className="yoke-send-circle yoke-stop-circle"
+          className="yoke-send-action yoke-stop-action"
           aria-label={uiText("stopParameter", { arg1: composer.targetAgent.name })}
           title={uiText("interruptParameterSTurn", { arg1: composer.targetAgent.name })}
           onClick={composer.stopTarget}
