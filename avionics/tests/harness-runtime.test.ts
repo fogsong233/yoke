@@ -13,6 +13,8 @@ import {
   type ReleaseSource,
 } from "../src";
 import { exe } from "../src/harness/executables";
+import { NativeMcpSocket } from "../src/mcp/native-tools";
+import { privateSocketAddress } from "../src/platform/ipc";
 
 const folders: string[] = [];
 function workspace() {
@@ -185,6 +187,24 @@ describe("harness sources", () => {
       await Promise.all([one.stop(), two.stop()]);
     }
   }, 15000);
+});
+
+it("opens native MCP sockets with a long temporary directory", async () => {
+  const longPath = join(workspace(), "harness-".repeat(16));
+  mkdirSync(longPath);
+  vi.stubEnv("TMPDIR", longPath);
+  const socket = new NativeMcpSocket(() => null);
+  const address = await privateSocketAddress();
+  try {
+    await socket.listen();
+    if (process.platform !== "win32") {
+      expect(Buffer.byteLength(socket.path)).toBeLessThanOrEqual(103);
+      expect(Buffer.byteLength(address.path)).toBeLessThanOrEqual(103);
+    }
+  } finally {
+    socket.close();
+    await address.remove();
+  }
 });
 
 it("opens a configured ACP route using the model and environment supplied by the node", async () => {

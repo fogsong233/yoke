@@ -450,6 +450,7 @@ async function verify() {
   const acpDone = new Promise((resolve, reject) => {
     let id;
     let submitted = false;
+    let finished = false;
     const handle = (raw) => {
       const frame = JSON.parse(raw.toString());
       if (frame.type === "error") return reject(new Error(frame.message));
@@ -473,18 +474,20 @@ async function verify() {
         submitted = true;
         send({ type: "send_message", workspaceId: id, content: acpPrompt, clientId: randomUUID() });
       }
-      if (submitted && frame.type === "message_done" && frame.workspaceId === id)
+      if (submitted && frame.type === "message_done" && frame.workspaceId === id) {
+        finished = true;
         send({ type: "load_messages", workspaceId: id });
-      if (
-        submitted &&
-        frame.type === "workspace_messages" &&
-        frame.workspaceId === id &&
-        frame.messages.some(
-          (message) => message.kind === "agent" && message.content === `isolated-acp: ${acpPrompt}`,
-        )
-      ) {
+      }
+      if (finished && frame.type === "workspace_messages" && frame.workspaceId === id) {
         panel.off("message", handle);
-        resolve();
+        if (
+          frame.messages.some(
+            (message) =>
+              message.kind === "agent" && message.content === `isolated-acp: ${acpPrompt}`,
+          )
+        )
+          resolve();
+        else reject(new Error("The remote ACP turn completed without the expected reply"));
       }
     };
     panel.on("message", handle);
