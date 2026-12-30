@@ -1,4 +1,7 @@
 import { restrictDirectory } from "../../../server/local/platform/private-files";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import type { HookInput, Options, Query, SDKUserMessage } from "@anthropic-ai/claude-agent-sdk";
 import { ClaudeSession } from "../../src/session/claude";
@@ -149,6 +152,26 @@ function fakeClaude(): FakeQuery[] {
   };
   return queries;
 }
+
+it("uses the injected Claude SDK without resolving a system CLI", async () => {
+  const root = mkdtempSync(join(tmpdir(), "yoke-claude-path-"));
+  const queries = fakeClaude();
+  const session = new ClaudeSession({ cwd: root });
+  try {
+    const executable = process.platform === "win32" ? "claude.exe" : "claude";
+    writeFileSync(join(root, executable), "fixture", { mode: 0o700 });
+    vi.stubEnv("PATH", root);
+    vi.stubEnv("YOKE_CLAUDE_EXECUTABLE", undefined);
+    vi.stubEnv("AGENT_TEAM_CLAUDE_EXECUTABLE", undefined);
+    await session.send("probe");
+    expect(queries).toHaveLength(1);
+    expect(queries[0].options.pathToClaudeCodeExecutable).toBeUndefined();
+  } finally {
+    session.abort();
+    vi.unstubAllEnvs();
+    rmSync(root, { force: true, recursive: true });
+  }
+});
 
 const flush = async () => {
   for (let i = 0; i < 8; i++) await new Promise((r) => setImmediate(r));

@@ -1857,8 +1857,11 @@ export class ClaudeSession extends EventEmitter {
       // silently downgrading.
     };
 
+    const injectedSdk = (this.constructor as typeof ClaudeSession).sdk;
     const claudeExecutable =
-      this.launch?.executable ?? environmentExecutable("claude") ?? systemExecutable("claude");
+      this.launch?.executable ??
+      (injectedSdk ? undefined : systemExecutable("claude")) ??
+      environmentExecutable("claude");
     if (claudeExecutable) opts.pathToClaudeCodeExecutable = claudeExecutable;
     const args = this.launch?.args;
     if (args?.length) {
