@@ -74,6 +74,8 @@ $env:GRADLE_OPTS = "-Dhttps.proxyHost=$($androidProxy.Host) -Dhttps.proxyPort=$(
 
 SQLite 与 Android API 单测使用 Robolectric 的 Android 34 运行时，首次测试会从 Maven 下载。依赖齐全后可使用 `--offline`。
 
+在 Windows 上运行 JVM 单测时，将 MSYS2 的 `usr/bin` 加入 `PATH`，以便 Shell 测试调用 `sh.exe`。
+
 在已配置 Node.js 和仓库工作区依赖的环境中，将 `YOKE_ANDROID_CENTER_PROBE` 设为仓库根目录的绝对路径后运行 `testDebugUnitTest`，可额外执行 `AndroidCenterProbeTest`。它通过回环 WebSocket 连接 Android 服务、RemoteHost 和 Cloudflare Panel 的内存 SQLite 实例，验证对话、项目、配置、工具、文件、插话与中断。探针模拟 ARM64 子进程的 RPC 响应，无需真实账号。
 
 ## 设备配置

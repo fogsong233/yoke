@@ -84,7 +84,7 @@ internal class ProjectionPromptNotification(private val context: Context) {
     }
 
     companion object {
-        private const val CHANNEL = "arteam-projection"
+        internal const val CHANNEL = "arteam-projection"
         private const val ID = 83
     }
 }

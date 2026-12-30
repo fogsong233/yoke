@@ -2,6 +2,8 @@ package fogsong.yoke.core
 
 import fogsong.yoke.AndroidNodeService
 import fogsong.yoke.ArteamAccessibilityService
+import fogsong.yoke.ProjectionPromptNotification
+import fogsong.yoke.RemoteControlNotification
 import fogsong.yoke.control.AiControlCoordinator
 import fogsong.yoke.control.AiControlScope
 import fogsong.yoke.control.AndroidDriver
@@ -184,8 +186,9 @@ class AndroidCenterProbeTest {
                         chat.send()
                     }
                 }
-                val notice = manager.activeNotifications.firstOrNull { it.notification.channelId == "yoke-projection" }
-                val control = manager.activeNotifications.firstOrNull { it.notification.channelId == "yoke-control" }
+                val notifications = manager.activeNotifications
+                val notice = notifications.firstOrNull { it.notification.channelId == ProjectionPromptNotification.CHANNEL }
+                val control = notifications.firstOrNull { it.notification.channelId == RemoteControlNotification.CHANNEL }
                 if (!aiApproved && control != null) {
                     assertEquals(0, aiTools.get())
                     assertEquals("Find launchable apps on the phone", control.notification.extras.getCharSequence("android.text"))
@@ -217,7 +220,7 @@ class AndroidCenterProbeTest {
             assertEquals(1, aiTools.get())
             assertEquals(1, phoneMessages.get())
             assertEquals(1, shots)
-            assertFalse(manager.activeNotifications.any { it.notification.channelId == "yoke-projection" })
+            assertFalse(manager.activeNotifications.any { it.notification.channelId == ProjectionPromptNotification.CHANNEL })
         } finally {
             controller?.destroy()
             accessibility.destroy()

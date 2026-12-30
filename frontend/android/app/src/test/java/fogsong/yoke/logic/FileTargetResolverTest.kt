@@ -18,8 +18,8 @@ class FileTargetResolverTest {
 
     private val mainWs = WorkspaceInfo(
         id = "ws-main",
-        name = "agent-team",
-        project = "agent-team",
+        name = "yoke",
+        project = "yoke",
         hostId = "win",
         cwd = "D:/yoke",
         projectLink = ProjectLink("proj-a", "lead"),
@@ -27,7 +27,7 @@ class FileTargetResolverTest {
     private val worktreeWs = WorkspaceInfo(
         id = "ws-wt",
         name = "android-wt",
-        project = "agent-team",
+        project = "yoke",
         hostId = "win",
         cwd = "D:/yoke/worktrees/android",
         projectLink = ProjectLink("proj-a", "worker"),
@@ -35,7 +35,7 @@ class FileTargetResolverTest {
     private val offlineWs = WorkspaceInfo(
         id = "ws-offline",
         name = "offline-repo",
-        project = "agent-team",
+        project = "yoke",
         hostId = "win-old",
         cwd = "D:/yoke/sub",
         projectLink = ProjectLink("proj-a", "worker"),
@@ -58,7 +58,7 @@ class FileTargetResolverTest {
     )
     private val projA = ProjectInfo(
         id = "proj-a",
-        name = "Agent Team",
+        name = "Yoke",
         root = "D:/yoke",
         hostId = "win",
         leadWorkspaceId = "ws-main",
@@ -86,14 +86,14 @@ class FileTargetResolverTest {
     @Test
     fun absolutePathResolvesDeepestConnectedWorkspaceAcrossWorktreesAndHosts() {
         val mainTarget = FileTargetResolver.resolve(
-            "d:\\agent-team\\server\\local\\library\\library.ts#L10-L20",
+            "d:\\yoke\\server\\local\\library\\library.ts#L10-L20",
             sourceWorkspaceId = "ws-wt",
             state = state,
         )
         assertEquals(
             ResolvedFileTarget.Open(
                 rootId = "ws-main",
-                rootName = "agent-team",
+                rootName = "yoke",
                 path = "D:/yoke/server/local/library/library.ts",
                 isProject = false,
                 line = 10,
@@ -120,7 +120,7 @@ class FileTargetResolverTest {
             state = state,
         )
         assertEquals(
-            ResolvedFileTarget.Open("ws-main", "agent-team", "D:/yoke/sub/file.ts", false, null, null),
+            ResolvedFileTarget.Open("ws-main", "yoke", "D:/yoke/sub/file.ts", false, null, null),
             offlineSkip,
         )
 
@@ -140,7 +140,7 @@ class FileTargetResolverTest {
     fun prefixBoundaryPreventsSiblingDirectoryFalseMatch() {
         assertFalse(FileTargetResolver.isPathInside("D:/yoke-workbench/tmp/note.md", "D:/yoke"))
         assertFalse(FileTargetResolver.isPathInside("/srv/linux-app-2/a.md", "/srv/linux-app"))
-        assertTrue(FileTargetResolver.isPathInside("d:\\agent-team\\server\\a.ts", "D:/yoke"))
+        assertTrue(FileTargetResolver.isPathInside("d:\\yoke\\server\\a.ts", "D:/yoke"))
 
         val isolatedProj = ProjectInfo("proj-other", "Other", "D:/other", "win")
         val isolatedWs = WorkspaceInfo("ws-other", "other", "other", "win", cwd = "D:/other")
@@ -197,13 +197,13 @@ class FileTargetResolverTest {
     fun relativePathsHandleWorkspaceTaskAndProjectNotes() {
         val relWs = FileTargetResolver.resolve("src/Main.kt:8", sourceWorkspaceId = "ws-main", state = state)
         assertEquals(
-            ResolvedFileTarget.Open("ws-main", "agent-team", "src/Main.kt", false, 8, null),
+            ResolvedFileTarget.Open("ws-main", "yoke", "src/Main.kt", false, 8, null),
             relWs,
         )
 
         val relTaskWithProj = FileTargetResolver.resolve("notes/plan.md", sourceWorkspaceId = "ws-task", state = state)
         assertEquals(
-            ResolvedFileTarget.Open("proj-a", "Agent Team", "notes/plan.md", true, null, null),
+            ResolvedFileTarget.Open("proj-a", "Yoke", "notes/plan.md", true, null, null),
             relTaskWithProj,
         )
 

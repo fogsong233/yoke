@@ -80,7 +80,7 @@ internal class RemoteControlNotification(private val context: Context) {
     }
 
     companion object {
-        private const val CHANNEL = "arteam-control"
+        internal const val CHANNEL = "arteam-control"
         private const val ID = 82
     }
 }
