@@ -47,10 +47,10 @@ export interface DeviceServices {
     models: readonly ModelOption[],
     harnesses?: {
       editable: boolean;
-      statuses(config?: Record<string, HarnessConfig>): HarnessStatus[];
+      statuses(config?: Record<string, HarnessConfig>): Promise<HarnessStatus[]>;
       install(id: string): boolean;
     },
-  ): unknown;
+  ): Promise<unknown>;
   system(): { snapshot(): { cpuUsage: number; memUsed: number; memTotal: number } };
   openSource?: (
     base: string,

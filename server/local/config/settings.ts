@@ -449,7 +449,7 @@ export function patchStorage(raw: string, changes: { data_dir?: string; install_
 export type Scope = "center" | "device" | "all";
 export interface HarnessSettingsAccess {
   editable: boolean;
-  statuses(config?: Record<string, HarnessConfig>): HarnessStatus[];
+  statuses(config?: Record<string, HarnessConfig>): Promise<HarnessStatus[]>;
   install(id: string): boolean;
 }
 
@@ -495,11 +495,14 @@ function rewriteHarness(raw: string, id: string, config: HarnessConfig | undefin
   return remaining + newline + block.split("\n").join(newline);
 }
 
-function harnessSnapshot(raw: string, access: HarnessSettingsAccess): HarnessSettings {
+async function harnessSnapshot(
+  raw: string,
+  access: HarnessSettingsAccess,
+): Promise<HarnessSettings> {
   const harnesses = parseConfig(raw).harnesses ?? {};
   return {
     editable: access.editable,
-    entries: access.statuses(harnesses).map((status) => {
+    entries: (await access.statuses(harnesses)).map((status) => {
       const { env, proxy, ...config } = harnesses[status.id] ?? {};
       return {
         status,
@@ -552,7 +555,7 @@ function saveHarness(
   return next;
 }
 
-export function scopedSettings(
+export async function scopedSettings(
   base: string,
   scope: Scope,
   body?: unknown,
@@ -571,7 +574,7 @@ export function scopedSettings(
     return {
       ...data,
       groups: data.groups.filter((g) => allowed(g.section)),
-      harnesses: harnessSnapshot(next, access),
+      harnesses: await harnessSnapshot(next, access),
     };
   }
   if (body !== undefined && patchSchema.parse(body).changes.some((c) => !allowed(c.section)))
@@ -581,7 +584,10 @@ export function scopedSettings(
     ...data,
     groups: data.groups.filter((g) => allowed(g.section)),
     ...(access && {
-      harnesses: harnessSnapshot(body === undefined ? raw : fs.readFileSync(file, "utf8"), access),
+      harnesses: await harnessSnapshot(
+        body === undefined ? raw : fs.readFileSync(file, "utf8"),
+        access,
+      ),
     }),
   };
 }

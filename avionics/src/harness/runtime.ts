@@ -21,6 +21,7 @@ import {
   sdkEntry,
   sdkPackages,
   systemExecutable,
+  systemExecutables,
 } from "./executables";
 import { managedReleases } from "./releases";
 
@@ -115,6 +116,14 @@ export class HarnessRuntime {
   }
 
   status(id: DriverId, cfg = this.config(id)): HarnessStatus {
+    return this.resolveStatus(id, cfg, systemExecutable);
+  }
+
+  private resolveStatus(
+    id: DriverId,
+    cfg: HarnessConfig | undefined,
+    resolveSystem: (id: BuiltinDriverId) => string | undefined,
+  ): HarnessStatus {
     const mode = cfg?.mode ?? (cfg?.driver === "acp" ? "custom" : "auto");
     const installing = this.installs.has(id);
     const version = this.updater?.status()[id]?.currentVersion;
@@ -179,7 +188,7 @@ export class HarnessRuntime {
     }
 
     if (mode === "auto" || mode === "system") {
-      system = !cfg?.executable ? systemExecutable(id) : undefined;
+      system = !cfg?.executable ? resolveSystem(id) : undefined;
     }
     const environment =
       mode === "auto" || mode === "system" ? environmentExecutable(id) : undefined;
@@ -227,9 +236,21 @@ export class HarnessRuntime {
     };
   }
 
-  statuses(config = this.options.config?.()) {
+  async statuses(config = this.options.config?.()): Promise<HarnessStatus[]> {
+    const system = await systemExecutables(
+      builtinHarnesses.filter((id) => {
+        const cfg = config?.[id];
+        return (
+          id !== "cursor" &&
+          cfg?.driver !== "acp" &&
+          cfg?.enabled !== false &&
+          !cfg?.executable &&
+          (cfg?.mode === undefined || cfg.mode === "auto" || cfg.mode === "system")
+        );
+      }),
+    );
     return [...new Set([...builtinHarnesses, ...Object.keys(config ?? {})])].map((id) =>
-      this.status(id, config?.[id] ?? {}),
+      this.resolveStatus(id, config?.[id], (builtin) => system.get(builtin)),
     );
   }
 

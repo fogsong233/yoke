@@ -90,9 +90,9 @@ const services: DeviceServices = {
   loadDefaultAccount: (base) => loadSettings(base).defaultAccount ?? null,
   saveDefaultAccount: (base, account) =>
     saveSettings(base, { ...loadSettings(base), defaultAccount: account }),
-  settings: (base, body, models, harnesses) => {
+  settings: async (base, body, models, harnesses) => {
     try {
-      return scopedSettings(base, "device", body, models, harnesses);
+      return await scopedSettings(base, "device", body, models, harnesses);
     } catch (error) {
       if (!isHarnessRequest(body)) throw error;
       if (error instanceof SettingsError) {

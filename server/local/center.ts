@@ -226,8 +226,14 @@ export class LocalCenter extends LocalWorkspaces {
       async (id, body) => {
         const harnesses = this.execution?.harnesses;
         const access = harnesses && { ...harnesses, editable: !!this.config.auth };
-        const localSettings = (scope: Scope, host?: string) => {
-          const response = scopedSettings(baseDir, scope, body, this.modelsForHost(host), access);
+        const localSettings = async (scope: Scope, host?: string) => {
+          const response = await scopedSettings(
+            baseDir,
+            scope,
+            body,
+            this.modelsForHost(host),
+            access,
+          );
           if (isHarnessRequest(body)) {
             this.config.harnesses = loadConfig(baseDir).harnesses;
             harnesses?.reconcile();

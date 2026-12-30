@@ -510,14 +510,17 @@ export class ExecutionNode {
         return this.source.request(data);
       case "settings": {
         const body = (data as { body?: unknown }).body;
-        const result = this.services.settings(this.base, body, this.modelDiscovery.models, {
-          editable: this.config.node.allow_remote_harness_config === true,
-          statuses: (config) => this.harnesses.statuses(config),
-          install: (id) => this.harnesses.install(id),
-        });
-        if (body !== undefined && !harnessSettingsFailure.safeParse(result).success)
-          this.reloadConfig(true);
-        return result;
+        return this.services
+          .settings(this.base, body, this.modelDiscovery.models, {
+            editable: this.config.node.allow_remote_harness_config === true,
+            statuses: (config) => this.harnesses.statuses(config),
+            install: (id) => this.harnesses.install(id),
+          })
+          .then((result) => {
+            if (body !== undefined && !harnessSettingsFailure.safeParse(result).success)
+              this.reloadConfig(true);
+            return result;
+          });
       }
       case "refresh_models":
         return this.modelDiscovery.refresh().then((models) => {

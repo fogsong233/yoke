@@ -19,7 +19,7 @@ import {
 const dirs: string[] = [];
 
 describe("Harness settings", () => {
-  it("preserves independent TOML, supports nested ACP config, and does not return secrets", () => {
+  it("preserves independent TOML, supports nested ACP config, and does not return secrets", async () => {
     const { dir, file } = makeBase(
       [
         "# local information",
@@ -42,10 +42,11 @@ describe("Harness settings", () => {
     const runtime = new HarnessRuntime();
     const access: HarnessSettingsAccess = {
       editable: true,
-      statuses: (config) => (config?.fixture ? [runtime.status("fixture", config.fixture)] : []),
+      statuses: (config) =>
+        Promise.resolve(config?.fixture ? [runtime.status("fixture", config.fixture)] : []),
       install: () => false,
     };
-    const first = scopedSettings(dir, "device", undefined, undefined, access);
+    const first = await scopedSettings(dir, "device", undefined, undefined, access);
     const entry = first.harnesses?.entries.find(({ status }) => status.id === "fixture");
     expect(entry).toMatchObject({
       status: { source: "configured", available: true },
@@ -67,11 +68,13 @@ describe("Harness settings", () => {
         env: { OLD: null, FRESH: "new secret" },
       },
     };
-    expect(() => scopedSettings(dir, "center", body, undefined, access)).toThrow(SettingsError);
-    expect(() =>
+    await expect(scopedSettings(dir, "center", body, undefined, access)).rejects.toThrow(
+      SettingsError,
+    );
+    await expect(
       scopedSettings(dir, "device", body, undefined, { ...access, editable: false }),
-    ).toThrow(SettingsError);
-    const saved = scopedSettings(dir, "device", body, undefined, access);
+    ).rejects.toThrow(SettingsError);
+    const saved = await scopedSettings(dir, "device", body, undefined, access);
     const raw = fs.readFileSync(file, "utf8");
     expect(raw).toContain("enabled = false # keep this comment");
     expect(parseConfig(raw).harnesses?.fixture).toMatchObject({
@@ -81,8 +84,10 @@ describe("Harness settings", () => {
       models: [{ id: "new", label: "New ACP" }],
     });
     expect(JSON.stringify(saved)).not.toMatch(/new secret|secret-keep|someone:example/);
-    expect(() => scopedSettings(dir, "device", body, undefined, access)).toThrow(/changed on disk/);
-    scopedSettings(
+    await expect(scopedSettings(dir, "device", body, undefined, access)).rejects.toThrow(
+      /changed on disk/,
+    );
+    await scopedSettings(
       dir,
       "device",
       { harness: { action: "remove", id: "fixture", version: saved.version } },
@@ -94,7 +99,7 @@ describe("Harness settings", () => {
     ]);
   });
 
-  it("checks the version and permission for install requests", () => {
+  it("checks the version and permission for install requests", async () => {
     const { dir, file } = makeBase("[harnesses.cursor]\nmode = 'managed'\n");
     const runtime = new HarnessRuntime();
     const calls: string[] = [];
@@ -103,17 +108,17 @@ describe("Harness settings", () => {
       statuses: runtime.statuses.bind(runtime),
       install: (id: string) => (calls.push(id), true),
     };
-    const current = scopedSettings(dir, "device", undefined, undefined, access);
+    const current = await scopedSettings(dir, "device", undefined, undefined, access);
     const body = { harness: { action: "install", id: "cursor", version: current.version } };
-    expect(() =>
+    await expect(
       scopedSettings(dir, "device", body, undefined, { ...access, editable: false }),
-    ).toThrow();
-    scopedSettings(dir, "device", body, undefined, access);
+    ).rejects.toThrow();
+    await scopedSettings(dir, "device", body, undefined, access);
     expect(calls).toEqual(["cursor"]);
     expect(fs.readFileSync(file, "utf8")).toBe("[harnesses.cursor]\nmode = 'managed'\n");
   });
 
-  it("edits inline Harness tables without losing the neighboring entries", () => {
+  it("edits inline Harness tables without losing the neighboring entries", async () => {
     const { dir, file } = makeBase(
       "harnesses = { claude = { mode = 'system' }, agy = { mode = 'auto' } }\n",
     );
@@ -123,8 +128,8 @@ describe("Harness settings", () => {
       statuses: runtime.statuses.bind(runtime),
       install: () => false,
     };
-    const snapshot = scopedSettings(dir, "device", undefined, undefined, access);
-    scopedSettings(
+    const snapshot = await scopedSettings(dir, "device", undefined, undefined, access);
+    await scopedSettings(
       dir,
       "device",
       {
@@ -280,7 +285,7 @@ describe("scopedSettings expanded remote management", () => {
   const sampleAbs2 = process.platform === "win32" ? "D:\\Docs" : "/home/me/Docs";
   const nodeToken = "t".repeat(48);
 
-  it("enforces scope boundaries and never exposes or allows editing node identity/server.enabled", () => {
+  it("enforces scope boundaries and never exposes or allows editing node identity/server.enabled", async () => {
     const { dir, file } = makeBase(`
 [server]
 enabled = false
@@ -323,7 +328,7 @@ no_proxy = ["internal.example.com", "corp.local"]
 enabled = true
 `);
 
-    const all = scopedSettings(dir, "all");
+    const all = await scopedSettings(dir, "all");
     const serialized = JSON.stringify(all);
     expect(serialized).not.toContain(nodeToken);
     expect(serialized).not.toContain("wsl-box");
@@ -368,10 +373,10 @@ enabled = true
       turn_key_api_token: true,
     });
 
-    const center = scopedSettings(dir, "center");
+    const center = await scopedSettings(dir, "center");
     expect(center.groups.map((g) => g.section).sort()).toEqual(["rtc", "server", "workspace"]);
 
-    const device = scopedSettings(dir, "device");
+    const device = await scopedSettings(dir, "device");
     expect(device.groups.map((g) => g.section)).toContain("node");
     expect(device.groups.map((g) => g.section)).toContain("shares");
     expect(device.groups.map((g) => g.section)).toContain("harness_proxy");
@@ -381,18 +386,18 @@ enabled = true
     ).toBe(false);
 
     // Cross-scope PATCH rejected with 403.
-    expect(() =>
+    await expect(
       scopedSettings(dir, "device", {
         version: device.version,
         changes: [{ section: "rtc", values: { stun: "stun:other:3478" } }],
       }),
-    ).toThrow(expect.objectContaining({ status: 403 }));
-    expect(() =>
+    ).rejects.toThrow(expect.objectContaining({ status: 403 }));
+    await expect(
       scopedSettings(dir, "center", {
         version: center.version,
         changes: [{ section: "node", values: { debug: true } }],
       }),
-    ).toThrow(expect.objectContaining({ status: 403 }));
+    ).rejects.toThrow(expect.objectContaining({ status: 403 }));
 
     // Protected fields and non-removable node table are rejected.
     for (const change of [
@@ -403,16 +408,16 @@ enabled = true
       { section: "node", values: null },
       { section: "server", values: { enabled: true } },
     ]) {
-      expect(() => scopedSettings(dir, "all", { version: all.version, changes: [change] })).toThrow(
-        SettingsError,
-      );
+      await expect(
+        scopedSettings(dir, "all", { version: all.version, changes: [change] }),
+      ).rejects.toThrow(SettingsError);
     }
 
     // File untouched after rejections.
     expect(fs.readFileSync(file, "utf8")).toContain(nodeToken);
   });
 
-  it("round-trips node, shares, harness_proxy, live_browser, server, and rtc edits cleanly", () => {
+  it("round-trips node, shares, harness_proxy, live_browser, server, and rtc edits cleanly", async () => {
     const { dir, file } = makeBase(`
 [server]
 enabled = true
@@ -424,10 +429,10 @@ id = "node-a"
 url = "wss://center.example.com/api/node"
 token = "${nodeToken}"
 `);
-    let snap = scopedSettings(dir, "all");
+    let snap = await scopedSettings(dir, "all");
 
     // 1. Edit node fields without disturbing id/url/token/enabled.
-    snap = scopedSettings(dir, "device", {
+    snap = await scopedSettings(dir, "device", {
       version: snap.version,
       changes: [
         {
@@ -492,7 +497,7 @@ token = "${nodeToken}"
 
     // 2. Empty CSV removes allowlist and no_proxy; share label can be cleared; stale version fails with 409.
     const staleVersion = snap.version;
-    snap = scopedSettings(dir, "all", {
+    snap = await scopedSettings(dir, "all", {
       version: snap.version,
       changes: [
         { section: "node", values: { plugin_env_allowlist: "  ", proxy: null } },
@@ -512,12 +517,12 @@ token = "${nodeToken}"
         },
       ],
     });
-    expect(() =>
+    await expect(
       scopedSettings(dir, "all", {
         version: staleVersion,
         changes: [{ section: "node", values: { debug: false } }],
       }),
-    ).toThrow(expect.objectContaining({ status: 409 }));
+    ).rejects.toThrow(expect.objectContaining({ status: 409 }));
 
     expect(getGroup(snap, "node")?.values.plugin_env_allowlist).toBeUndefined();
     expect(getGroup(snap, "node")?.values.proxy).toBeUndefined();
@@ -537,7 +542,7 @@ token = "${nodeToken}"
     });
 
     // 3. Remove share, harness_proxy, live_browser, and rtc.
-    snap = scopedSettings(dir, "all", {
+    snap = await scopedSettings(dir, "all", {
       version: snap.version,
       changes: [
         { section: "shares", name: "docs", values: null },
@@ -559,13 +564,13 @@ token = "${nodeToken}"
     expect(parsed.node.token).toBe(nodeToken);
   });
 
-  it("validates share IDs, paths, proxy URLs, allowlist entries, and custom fields in live_browser", () => {
+  it("validates share IDs, paths, proxy URLs, allowlist entries, and custom fields in live_browser", async () => {
     const { dir } = makeBase(`
 [live_browser]
 enabled = true
 executable_path = "/usr/bin/chromium"
 `);
-    const snap = scopedSettings(dir, "all");
+    const snap = await scopedSettings(dir, "all");
     for (const change of [
       { section: "shares", name: "bad/id", values: { path: sampleAbs } },
       { section: "shares", name: "ok", values: { path: "relative/path" } },
@@ -579,13 +584,13 @@ executable_path = "/usr/bin/chromium"
       { section: "live_browser", values: { target_id: "tab" } },
       { section: "live_browser", values: { idle_seconds: 5 } },
     ]) {
-      expect(() =>
+      await expect(
         scopedSettings(dir, "all", { version: snap.version, changes: [change] }),
-      ).toThrow(SettingsError);
+      ).rejects.toThrow(SettingsError);
     }
 
     // Editing live_browser.enabled succeeds and preserves executable_path.
-    const updated = scopedSettings(dir, "device", {
+    const updated = await scopedSettings(dir, "device", {
       version: snap.version,
       changes: [{ section: "live_browser", values: { enabled: false } }],
     });

@@ -25,7 +25,7 @@ export type LocalExecution = {
   host(id: string, label: string): Host & { setIdleReapSeconds?(seconds: number): void };
   models: { refresh(): Promise<unknown>; close(): void };
   harnesses?: {
-    statuses(config?: Record<string, HarnessConfig>): HarnessStatus[];
+    statuses(config?: Record<string, HarnessConfig>): Promise<HarnessStatus[]>;
     install(id: string): boolean;
     reconcile(): void;
     close(): void;

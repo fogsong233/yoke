@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   BackgroundUpdater,
@@ -12,7 +12,7 @@ import {
   type HarnessConfigs,
   type ReleaseSource,
 } from "../src";
-import { exe } from "../src/harness/executables";
+import { exe, systemExecutables } from "../src/harness/executables";
 import { NativeMcpSocket } from "../src/mcp/native-tools";
 import { privateSocketAddress } from "../src/platform/ipc";
 
@@ -51,6 +51,7 @@ describe("harness sources", () => {
       source: "system",
       executable: system,
     });
+    expect(await harnesses.statuses()).toContainEqual(harnesses.status("codex"));
     config = {
       codex: { executable: legacy, args: ["--extra"], env: { TEST_HOME: alternate }, proxy: false },
     };
@@ -68,6 +69,23 @@ describe("harness sources", () => {
       source: "configured",
       code: "missing_executable",
     });
+  });
+
+  it("shares a PATH scan while keeping directory order and executable checks", async () => {
+    const root = workspace();
+    const alternate = join(root, "alternate");
+    mkdirSync(alternate);
+    mkdirSync(join(root, exe("agy")));
+    const codex = program(root, "codex");
+    program(alternate, "codex");
+    const agy = program(alternate, "agy");
+    const path = [join(root, "absent"), root, alternate].join(delimiter);
+    expect(await systemExecutables(["codex", "agy"], { PATH: path }, root)).toEqual(
+      new Map([
+        ["codex", codex],
+        ["agy", agy],
+      ]),
+    );
   });
 
   it("keeps the current slot when a staged update fails checksum and releases its lock", async () => {

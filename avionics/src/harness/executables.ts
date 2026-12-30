@@ -1,4 +1,5 @@
 import { accessSync, constants, statSync } from "node:fs";
+import { readdir } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { homedir } from "node:os";
 import { delimiter, dirname, extname, isAbsolute, join } from "node:path";
@@ -93,7 +94,7 @@ const names = {
   cursor: [],
 } as const satisfies Record<BuiltinDriverId, readonly string[]>;
 
-function npmExecutable(id: BuiltinDriverId, dir: string): string | undefined {
+function npmExecutable(id: "claude" | "codex", dir: string): string | undefined {
   if (
     !names[id].some((name) =>
       statSync(join(dir, `${name}.cmd`), { throwIfNoEntry: false })?.isFile(),
@@ -120,11 +121,7 @@ function npmExecutable(id: BuiltinDriverId, dir: string): string | undefined {
   }
 }
 
-export function systemExecutable(
-  id: BuiltinDriverId,
-  env: NodeJS.ProcessEnv = process.env,
-  home = homedir(),
-): string | undefined {
+function searchDirectories(env: NodeJS.ProcessEnv, home: string) {
   const pathValue = Object.entries(env).find(
     ([key]) => (windows ? key.toUpperCase() : key) === "PATH",
   )?.[1];
@@ -141,20 +138,74 @@ export function systemExecutable(
     if (env.npm_config_prefix && isAbsolute(env.npm_config_prefix))
       dirs.push(join(env.npm_config_prefix, "bin"));
   }
-  for (const dir of new Set(dirs.filter(isAbsolute))) {
-    for (const name of names[id]) {
-      const candidate = join(dir, exe(name));
-      if (executableFile(candidate)) return candidate;
-    }
-    if (windows) {
-      try {
-        const candidate = npmExecutable(id, dir);
-        if (candidate) return candidate;
-      } catch {
-        // A stale or inaccessible PATH directory is not an installed harness.
-      }
+  return [...new Set(dirs.filter(isAbsolute))];
+}
+
+function executableIn(
+  id: BuiltinDriverId,
+  dir: string,
+  entries?: ReadonlySet<string>,
+): string | undefined {
+  for (const name of names[id]) {
+    const entry = exe(name);
+    if (entries && !entries.has(entry)) continue;
+    const candidate = join(dir, entry);
+    if (executableFile(candidate)) return candidate;
+  }
+  if (windows && (id === "claude" || id === "codex") && (!entries || entries.has(`${id}.cmd`))) {
+    try {
+      return npmExecutable(id, dir);
+    } catch {
+      // A stale or inaccessible PATH directory is not an installed harness.
     }
   }
+}
+
+export function systemExecutable(
+  id: BuiltinDriverId,
+  env: NodeJS.ProcessEnv = process.env,
+  home = homedir(),
+): string | undefined {
+  for (const dir of searchDirectories(env, home)) {
+    const candidate = executableIn(id, dir);
+    if (candidate) return candidate;
+  }
+}
+
+export async function systemExecutables(
+  ids: readonly BuiltinDriverId[],
+  env: NodeJS.ProcessEnv = process.env,
+  home = homedir(),
+): Promise<ReadonlyMap<BuiltinDriverId, string>> {
+  const found = new Map<BuiltinDriverId, string>();
+  if (!ids.length) return found;
+  const dirs = searchDirectories(env, home);
+  // Share one directory read across providers and keep slow PATH mounts off the event loop.
+  const listing = await Promise.all(
+    dirs.map(async (dir) => {
+      try {
+        const entries = await readdir(dir);
+        return new Set(windows ? entries.map((entry) => entry.toLowerCase()) : entries);
+      } catch (error) {
+        // Search permission can allow a named executable in an unlistable directory.
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === "EACCES" || code === "EPERM") return undefined;
+        return new Set<string>();
+      }
+    }),
+  );
+  const remaining = new Set(ids);
+  for (const [index, dir] of dirs.entries()) {
+    for (const id of remaining) {
+      const candidate = executableIn(id, dir, listing[index]);
+      if (candidate) {
+        found.set(id, candidate);
+        remaining.delete(id);
+      }
+    }
+    if (!remaining.size) break;
+  }
+  return found;
 }
 
 export function environmentExecutable(id: BuiltinDriverId, env = process.env): string | undefined {
