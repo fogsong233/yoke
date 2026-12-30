@@ -49,13 +49,14 @@ $mock = $env:YOKE_INSTALL_PROFILE
 if ($Action -eq 'RemoveAutostart') {
     if (![IO.Path]::IsPathRooted($Path) -or $Path -match '["\r\n]') { throw 'Invalid startup executable path' }
     $command = '"' + $Path + '" --background'
+    $ordinal = [StringComparison]::Ordinal
     if ($mock) {
         $runFile = Join-Path $mock 'YokeDesktop.Run'
         $ownerFile = Join-Path $mock 'YokeDesktop.Owner'
         if ((Test-Path -LiteralPath $runFile -PathType Leaf) -and
             (Test-Path -LiteralPath $ownerFile -PathType Leaf) -and
-            [IO.File]::ReadAllText($runFile) -ceq $command -and
-            [IO.File]::ReadAllText($ownerFile) -ceq $command) {
+            [string]::Equals([IO.File]::ReadAllText($runFile), $command, $ordinal) -and
+            [string]::Equals([IO.File]::ReadAllText($ownerFile), $command, $ordinal)) {
             Remove-Item -LiteralPath $runFile, $ownerFile
         }
         return
@@ -66,9 +67,10 @@ if ($Action -eq 'RemoveAutostart') {
         $owner = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Software\Yoke\Desktop', $true)
         $plain = [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames
         if ($run -and $owner -and
-            $run.GetValue('YokeDesktop', $null, $plain) -ceq $command -and
-            $owner.GetValue('AutostartCommand', $null, $plain) -ceq $command -and
-            $run.GetValueKind('YokeDesktop') -eq [Microsoft.Win32.RegistryValueKind]::String) {
+            [string]::Equals($run.GetValue('YokeDesktop', $null, $plain), $command, $ordinal) -and
+            [string]::Equals($owner.GetValue('AutostartCommand', $null, $plain), $command, $ordinal) -and
+            $run.GetValueKind('YokeDesktop') -eq [Microsoft.Win32.RegistryValueKind]::String -and
+            $owner.GetValueKind('AutostartCommand') -eq [Microsoft.Win32.RegistryValueKind]::String) {
             $run.DeleteValue('YokeDesktop', $false)
             $owner.DeleteValue('AutostartCommand', $false)
         }

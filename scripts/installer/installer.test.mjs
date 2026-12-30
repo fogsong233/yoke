@@ -480,9 +480,11 @@ if (windows) {
     const owner = join(f.home, "YokeDesktop.Owner");
     const current = `"${join(f.root, "current", "yoke-desktop.exe")}" --background`;
     const other = `"${join(f.home, "Another Yoke", "current", "yoke-desktop.exe")}" --background`;
+    const similar = `"${join(f.root, "cur\u00adrent", "yoke-desktop.exe")}" --background`;
     for (const [value, marker, removed] of [
       [other, other, false],
       [current, null, false],
+      [similar, current, false],
       [current, current, true],
     ]) {
       f.invoke([...f.argsFor(f.packageDir), ...f.paths]);
