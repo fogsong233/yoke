@@ -12,7 +12,7 @@ description: >-
 
 If the user delegated a Yoke browser through `use_surface`, use that tool for the target. Observe before acting. Stop when the user takes over or the grant expires. Do not reconnect to that target through the CLI.
 
-Automate and inspect the user's running Chrome through the `chrome-devtools` CLI bundled with `agent-team`. Required arguments are **positional** (no flag name); optional arguments use `--flag`.
+Automate and inspect the user's running Chrome through the `chrome-devtools` CLI bundled with Yoke. Required arguments are **positional** (no flag name); optional arguments use `--flag`.
 
 ## Shared-Browser Etiquette
 
@@ -66,7 +66,7 @@ Run `chrome-devtools <command> --help` for exact positional arguments and flags.
 
 ## Daemon & Troubleshooting
 
-The CLI keeps a single shared background daemon per user (`~/.config/cd4a/config.json`, written by `agent-team` from `[browser]` in `config.toml`), so all agent sessions share one Chrome debugging authorization.
+The CLI keeps a single shared background daemon per user (`~/.config/cd4a/config.json`, written by Yoke from `[browser]` in `config.toml`), so all agent sessions share one Chrome debugging authorization.
 
 ```bash
 chrome-devtools status

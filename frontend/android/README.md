@@ -1,6 +1,6 @@
 # Yoke Android
 
-正式应用包名为 `fogsong.yoke`。已安装的 Arteam 与 Yoke 使用各自的 Android 私有数据和系统授权。可在 Yoke 中连接原有 Center，继续访问 Center 上的项目和历史。
+正式应用包名为 `fogsong.yoke`。使用相同包名和签名的版本可以原地升级，继续使用应用私有数据与系统授权。可在 Yoke 中连接原有 Center，继续访问 Center 上的项目和历史。
 
 ## 源码与工具
 
@@ -104,7 +104,7 @@ AI 首次调用看屏、操作或应用管理工具时会等待手机确认。�
 
 - 项目目录以共享存储为根，未授予所有文件访问权限时改用应用私有的 `filesDir/workspaces`。新建项目允许在已有父目录下创建最后一级文件夹。Inspector 可查看授权范围内的文件。手机能识别 `.git` 目录，未内置 Git 和 GitHub CLI。
 - 项目会话可使用 Center 授予的面板工具和本机 Android 工具。文件工具在私有项目中只能读取当前项目，在共享存储中实时检查系统权限。上传附件按回合保存在应用私有缓存中。
-- 独立对话在获权时使用共享存储的 `Arteam/conversations/<会话标识>`，否则使用 `filesDir/tasks/<标识摘要>/workspace`。临时对话和目录项目均可发送图片、通过 Android MCP 读写授权目录中的文本文件，并在工具调用时向手机申请 AI 控屏。面板工具按角色授权。凭证、配置与 Codex 线程记录始终留在私有目录。
+- 独立对话在获权时使用共享存储的 `.yoke/tasks/<会话标识>`，已有对话沿用原 `Arteam/conversations/<会话标识>` 目录。未获权时使用 `filesDir/tasks/<标识摘要>/workspace`。临时对话和目录项目均可发送图片、通过 Android MCP 读写授权目录中的文本文件，并在工具调用时向手机申请 AI 控屏。面板工具按角色授权。凭证、配置与 Codex 线程记录始终留在私有目录。
 
 手机与桌面采用单用户信任模型。仅在信任的设备和中心上使用。每个工作区有独立的工作目录。`android_shell` 在该目录中调用 `/system/bin/sh`，可执行 `python3`、编辑文件和访问网络。单次命令限时 50 秒，合并返回前 48 KiB 的标准输出和错误。默认 HTTP 代理过滤私网地址，命令仍具有应用账号的文件和网络权限，可绕过代理并访问该账号的其他目录。
 
@@ -112,7 +112,7 @@ AI 首次调用看屏、操作或应用管理工具时会等待手机确认。�
 
 ## 同机接口
 
-`window.__ARTEAM_LOCAL_NODE__` 在受信任 Center 的主文档启动时注入。Surface 消息遵循架构契约，所有连接可看到 `controlMode`，租约只发送给持有连接。画面以 `surface_frame` 的 `meta` 和 Base64 `data` 发送。输入的坐标以 `SurfaceInfo.width` 和 `height` 所描述的屏幕像素为准。每个文档连接可订阅一条画面流。
+受信任 Center 的主文档启动时注入 `window.__ARTEAM_LOCAL_NODE__`，与已发布的 Center 页面保持兼容。Surface 消息遵循架构契约，所有连接可看到 `controlMode`，租约只发送给持有连接。画面以 `surface_frame` 的 `meta` 和 Base64 `data` 发送。输入的坐标以 `SurfaceInfo.width` 和 `height` 所描述的屏幕像素为准。每个文档连接可订阅一条画面流。
 
 网页 Settings 可调用 `openSettings()` 打开原生设置，`startLogin("chatgpt")` 或 `startLogin("device")` 打开相应的原生订阅登录流程。这两个方法返回 `Promise<boolean>`。用 `getStatus()` 读取 Center、Codex、任务及权限状态。需要主动结束同机控制会话时调用 `disconnect()`，该文档的观看和租约随即释放。
 

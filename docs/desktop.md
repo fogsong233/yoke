@@ -33,7 +33,7 @@ Linux 桌面可在状态页启用 `yoke-desktop.service`，它在下次启动 sy
 
 ## 构建与校验
 
-在目标操作系统上准备 Node.js 26、npm、稳定版 Rust 和原生桌面辅助程序的构建工具。Windows 建议使用 MSVC、Windows SDK 和 WebView2。Linux 需要 WebKitGTK 4.1、GTK 3、Ayatana AppIndicator、librsvg 的开发包，以及应用打包工具。构建前确认可访问 npm、crates.io 和各签名工具或 SDK 的官方下载地址。
+在目标操作系统上准备 Node.js 26、npm、Rust 1.97 或更新版本和原生桌面辅助程序的构建工具。Windows 使用 MSVC、Windows SDK 和 WebView2。Linux 需要 WebKitGTK 4.1、GTK 3、Ayatana AppIndicator、librsvg 的开发包，以及应用打包工具。构建前确认可访问 npm、crates.io 和各签名工具或 SDK 的官方下载地址。
 
 在仓库根目录依次执行以下命令。桌面端有独立 npm 锁文件，根目录的 `package.json` 保持 CommonJS。
 
