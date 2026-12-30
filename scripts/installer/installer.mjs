@@ -5,6 +5,7 @@ import {
   copyFileSync,
   cpSync,
   existsSync,
+  linkSync,
   lstatSync,
   mkdirSync,
   mkdtempSync,
@@ -312,7 +313,7 @@ function verifyPayload(root, mode) {
   if (mode === "desktop" && !lstatSync(join(root, shell)).isFile())
     throw Error("Missing desktop executable");
 }
-function stage(versions, state) {
+function stage(versions, state, extracted) {
   const first = join(versions, state.version);
   const firstInfo = existsSync(first) ? readJson(join(first, receipt)) : undefined;
   const target =
@@ -334,13 +335,25 @@ function stage(versions, state) {
   const next = mkdtempSync(join(versions, ".stage-"));
   try {
     atomic(join(next, receipt), JSON.stringify(state));
-    cpSync(runtime, join(next, "runtime"), {
-      recursive: true,
-      verbatimSymlinks: true,
-      filter: (path) =>
-        state.mode === "desktop" ||
-        ![join(runtime, "bin"), join(runtime, "sidecar.cjs")].includes(path),
-    });
+    const destination = join(next, "runtime");
+    mkdirSync(destination);
+    for (const entry of readdirSync(runtime, { withFileTypes: true })) {
+      const { name } = entry;
+      if (state.mode === "cli" && (name === "bin" || name === "sidecar.cjs")) continue;
+      const from = join(runtime, name);
+      const to = join(destination, name);
+      if (extracted && (entry.isDirectory() || name === binary)) {
+        try {
+          // The installer and `bootstrap` may still need to run the bundled Node.
+          if (name === binary) linkSync(from, to);
+          else renameSync(from, to);
+          continue;
+        } catch (error) {
+          if (!["EXDEV", "EPERM", "ENOTSUP", "EACCES"].includes(error.code)) throw error;
+        }
+      }
+      cpSync(from, to, { recursive: true, verbatimSymlinks: true });
+    }
     if (state.mode === "desktop") {
       copyFileSync(join(payload, shell), join(next, shell));
       const loader = join(payload, "WebView2Loader.dll");
@@ -380,6 +393,18 @@ export async function locked(settings, callback) {
     db.close();
   }
 }
+function installLocation(settings, data, installDir) {
+  if (data !== undefined && !isAbsolute(data)) throw Error("Choose an absolute data directory");
+  const selected = data ? bootstrap("get", "--data-dir", data) : settings;
+  const preferred = installDir ?? selected.install_dir ?? settings.install_dir;
+  const root = rootPath(
+    preferred ??
+      (windows
+        ? join(process.env.LOCALAPPDATA, "Programs", "Yoke")
+        : join(homedir(), ".local", "opt", "yoke")),
+  );
+  return { root, selected };
+}
 async function install(args) {
   const { values } = parseArgs({
     args,
@@ -406,18 +431,22 @@ async function install(args) {
       .digest("hex");
   if (!/^[a-f0-9]{64}$/.test(digest)) throw Error("Invalid release digest");
   verifyPayload(payload, mode);
+  const extracted = Boolean(
+    values.digest &&
+    process.env.YOKE_INSTALL_STAGING &&
+    resolve(process.env.YOKE_INSTALL_STAGING) === payload &&
+    basename(dirname(payload)).startsWith(windows ? ".yoke-install-" : ".yoke-install.") &&
+    basename(payload) === "release",
+  );
+  if (extracted) {
+    plainDirectory(dirname(payload));
+    plainDirectory(payload);
+    plainDirectory(runtime);
+  }
   await locked(bootstrap("get"), async () => {
     const settings = bootstrap("get");
     const data = values["data-dir"];
-    if (data !== undefined && !isAbsolute(data)) throw Error("Choose an absolute data directory");
-    const selected = data ? bootstrap("get", "--data-dir", data) : settings;
-    const preferred = values["install-dir"] ?? selected.install_dir ?? settings.install_dir;
-    const root = rootPath(
-      preferred ??
-        (windows
-          ? join(process.env.LOCALAPPDATA, "Programs", "Yoke")
-          : join(homedir(), ".local", "opt", "yoke")),
-    );
+    const { root, selected } = installLocation(settings, data, values["install-dir"]);
     if (inside(runtime, root)) throw Error("Cannot install inside the runtime");
     separateData(root, settings);
     if (data) separateData(root, selected);
@@ -451,7 +480,7 @@ async function install(args) {
       previous.version === requested &&
       previous.mode === mode &&
       previous.digest === digest;
-    const target = reuse ? previous.target : stage(versions, state);
+    const target = reuse ? previous.target : stage(versions, state, extracted);
     const restart =
       ((!reuse || data !== undefined) &&
         (await stopDesktop(previous, settings, () => save({ ...previous, restart: true })))) ||
@@ -591,6 +620,11 @@ async function main([command, ...args]) {
   switch (command) {
     case "install":
       return install(args);
+    case "staging-root": {
+      const { values } = parseArgs({ args, options: { "data-dir": { type: "string" } } });
+      console.log(installLocation(bootstrap("get"), values["data-dir"]).root);
+      return;
+    }
     case "update":
       return update(args);
     case "uninstall":
