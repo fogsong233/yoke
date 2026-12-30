@@ -9,9 +9,9 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  rmSync,
   writeFileSync,
 } from "node:fs";
+import { rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { createInterface } from "node:readline";
@@ -526,5 +526,10 @@ try {
     await done;
     clearTimeout(force);
   }
-  rmSync(root, { recursive: true, force: true, maxRetries: 4 });
+  // WebView2 can release profile handles after the tray process has exited.
+  await rm(root, {
+    recursive: true,
+    force: true,
+    maxRetries: process.platform === "win32" ? 20 : 4,
+  });
 }
