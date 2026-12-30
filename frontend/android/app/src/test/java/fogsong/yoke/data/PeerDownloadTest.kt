@@ -22,6 +22,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
 import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Test
@@ -58,9 +59,48 @@ class PeerDownloadTest {
         for (code in listOf(FailureCode.CHECKSUM, FailureCode.DENIED, FailureCode.SOURCE_CHANGED)) {
             assertEquals(code, TransferFailure.http(410, json("code" to code.wire)).code)
         }
-        assertTrue(TransferFailure.http(502, null).retryRoute)
-        for (code in listOf("denied", "unknown", "offline", "checksum", null)) {
-            assertFalse(TransferFailure.http(502, json("code" to code, "error" to "WebRTC connection lost")).retryRoute)
+        for (status in listOf(502, 503, 504)) {
+            assertTrue(TransferFailure.http(status, null).retryRoute)
+            for (code in listOf("denied", "unknown", "offline", "checksum", null)) {
+                assertFalse(TransferFailure.http(status, json("code" to code, "error" to "WebRTC connection lost")).retryRoute)
+            }
+        }
+    }
+
+    @Test fun onlyAnEmptyOrInterruptedGatewayFailureCanRetryTheOfferWithoutACode() {
+        val ctx = RuntimeEnvironment.getApplication()
+        val file = File(ctx.cacheDir, "gateway-" + System.nanoTime())
+        val server = MockWebServer()
+        server.start()
+        try {
+            val target = TransferTarget(server.url("/api/transfer?ws=w"), "file")
+            val download = PeerDownload(ctx, OkHttpClient(), server.url("/").toString().trimEnd('/'), target,
+                { _, _, _, _ -> error("No offer should succeed") }, {})
+            fun checkOffer(response: MockResponse, retry: Boolean) {
+                server.enqueue(MockResponse().setBody("""{"op":"open","id":"file","size":1,"rtc":true}"""))
+                server.enqueue(response)
+                if (retry) server.enqueue(MockResponse().setResponseCode(503).setBody("""{"code":"denied"}"""))
+                server.enqueue(MockResponse().setBody("""{"op":"cancel"}"""))
+                val failure = assertThrows(TransferFailure::class.java) { download.save(file) { _, _ -> } }
+                if (retry) assertEquals(FailureCode.DENIED, failure.code)
+                assertFalse(file.exists())
+                fun request() = JSONObject(server.takeRequest(2, TimeUnit.SECONDS)!!.body.readUtf8())
+                assertEquals("open", request().getString("op"))
+                assertEquals("direct", request().getString("route"))
+                if (retry) assertEquals("relay", request().getString("route"))
+                assertEquals("cancel", request().getString("op"))
+            }
+            for (status in listOf(502, 503, 504)) checkOffer(MockResponse().setResponseCode(status), true)
+            for (status in listOf(409, 410, 504)) {
+                checkOffer(MockResponse().setResponseCode(status).setBody("""{"code":"unknown"}""")
+                    .setSocketPolicy(SocketPolicy.DISCONNECT_DURING_RESPONSE_BODY), status == 504)
+            }
+            for (body in listOf("null", "invalid", "{}", """{"code":"unknown"}""")) {
+                checkOffer(MockResponse().setResponseCode(502).setBody(body), false)
+            }
+        } finally {
+            server.shutdown()
+            file.delete()
         }
     }
 

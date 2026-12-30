@@ -1,6 +1,6 @@
 import { RELAY } from "../kernel/bindings";
 import { kernel } from "../kernel/runtime";
-import { PeerFailure } from "../transport/route";
+import { GatewayUnavailable, PeerFailure } from "../transport/route";
 
 export function startRoute(
   size: number,
@@ -23,10 +23,11 @@ export function startRoute(
 // Pooled connections and AdaptivePath already try both direct and TURN.
 export function recoverRoute(error: unknown, resume: boolean, peerOnly = false) {
   const retryable =
-    error instanceof PeerFailure &&
-    (error.code === "link_lost" ||
-      error.code === "channel_lost" ||
-      error.code === "capacity" ||
-      error.code === "relay_unavailable");
+    error instanceof GatewayUnavailable ||
+    (error instanceof PeerFailure &&
+      (error.code === "link_lost" ||
+        error.code === "channel_lost" ||
+        error.code === "capacity" ||
+        error.code === "relay_unavailable"));
   return kernel().recoverRoute(RELAY, Number(retryable), Number(resume), 1, Number(peerOnly));
 }

@@ -18,6 +18,12 @@ rule!(startRoute(size, peer, local, cooling, peerOnly, centerAllowed) {
     if peerOnly == 0 && centerAllowed == 1 { CENTER } else { STOP }
 });
 
+// Without an error body only transient gateway failures can change peer routes.
+// A reported failure must go through the protocol's code/status checks instead.
+rule!(retryEmptyHttp(status) {
+    i32::from(matches!(status, 502..=504))
+});
+
 rule!(recoverRoute(route, retryable, resumable, reopen, peerOnly) {
     if retryable != 1 { return STOP; }
     match route {

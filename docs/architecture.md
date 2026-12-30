@@ -86,6 +86,8 @@
 
 [传输错误契约](../wire/src/protocol/failure.ts)区分 `TransferFailure` 和 `PeerFailure`。设备 RPC 携带受限的 `code` 字段。[中心](../server/core/transfer/http.ts)和 [Web](../wire/src/transport/route.ts)共用 HTTP 映射。带错误码的响应只有在状态与可恢复的连接错误一致时才能触发换路。401、403 立即拒绝，409 和 410 均停止换路。410 遇到冲突的连接错误时按过期处理，明确的校验和失败仍按原错误展示。错误文案只供展示。Android 和中心校验[同一组错误样例](../wire/tests/device-failures.json)。
 
+Web 和 Android 在对等传输时遇到空响应体或读取中断，会调用 [Rust 的 `retryEmptyHttp`](../wire/rust/src/routing.rs)。仅 502、503、504 允许按现有路由恢复。直连失败可尝试 TURN，后续仍受续传能力和仅限对等传输等条件约束。网关故障不作废其他通道复用的连接。完整收到的非空响应若缺少错误码、错误码未知或内容无法解析，则停止换路。
+
 Node 在 [transport/device-pool.ts](../node/src/transport/device-pool.ts) 按设备会话共享连接池。Web 在 [transport/browser-peer-pool.ts](../frontend/webview/src/transport/browser-peer-pool.ts) 管理预连接。画面与文件可以使用同一连接，分别验证权限、建立通道和释放资源。桌面和 Android 优先使用原生视频轨，浏览器通过 DataChannel 发送 CDP 画面。
 
 - **连接复用**。Wire 的 `pool.ts`、`multiplex.ts` 和 `device-pool.ts` 管理长连接。每个文件使用独立的有序 DataChannel。接收方安装处理器后才确认通道绑定，取消文件传输只关闭对应通道。节点之间任一方都能在已建连接上发起新通道。

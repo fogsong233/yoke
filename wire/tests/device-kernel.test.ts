@@ -48,3 +48,17 @@ it("uses the failure code across localized, reordered and conflicting HTTP respo
   expect(recoverRoute(readPeerFailure(403, transient), true)).toBe(STOP);
   expect(recoverRoute(readPeerFailure(502, { error: "WebRTC connection lost" }), true)).toBe(STOP);
 });
+
+it.each([502, 503, 504])("recovers only a missing HTTP %i error body", (status) => {
+  const failure = readPeerFailure(status, null);
+  expect(recoverRoute(failure, true)).toBe(CENTER);
+  expect(recoverRoute(failure, false)).toBe(REOPEN);
+  expect(recoverRoute(failure, true, true)).toBe(STOP);
+  for (const body of [{}, { error: "link_lost" }, { code: "unknown" }, { code: "checksum" }])
+    expect(recoverRoute(readPeerFailure(status, body), true)).toBe(STOP);
+});
+
+it("does not retry other statuses when no error body is available", () => {
+  for (const status of [400, 401, 403, 409, 410, 429, 500, 501, 505])
+    expect(recoverRoute(readPeerFailure(status, null), true)).toBe(STOP);
+});

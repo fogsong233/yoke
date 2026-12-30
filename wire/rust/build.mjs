@@ -50,7 +50,8 @@ function compile(file, options) {
       "--crate-type=cdylib",
       "--crate-name=yoke_kernel",
       "-Cpanic=abort",
-      mode === "wasm" ? "-Copt-level=z" : "-Copt-level=3",
+      // Match the release profile for JNI so unused core unwinding symbols are removed.
+      ...(mode === "wasm" ? ["-Copt-level=z"] : ["-Copt-level=3", "-Clto=fat"]),
       "-Cstrip=symbols",
       ...options,
       src,

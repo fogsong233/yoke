@@ -126,7 +126,7 @@ internal class TransferFailure(
                 FailureCode.LINK_LOST, FailureCode.CHANNEL_LOST -> status == 502
                 FailureCode.CAPACITY -> status == 429
                 FailureCode.RELAY_UNAVAILABLE -> status == 503
-                null -> data == null && status in listOf(502, 503, 504)
+                null -> data == null && DeviceKernel.retryEmptyHttp(status) == 1
                 else -> false
             }
             val message = (data?.opt("error") as? String)?.takeIf(String::isNotBlank)
@@ -157,7 +157,11 @@ internal class PeerDownload(
         val call = http.newCall(request)
         if (op == "cancel") call.timeout().timeout(2, TimeUnit.SECONDS)
         return call.execute().use {
-            val data = runCatching { JSONObject(it.body!!.string()) }.getOrNull()
+            val text = try { it.body?.string() } catch (_: IOException) { null }
+            // Reserve null for empty or interrupted bodies. Invalid replies are terminal.
+            val data = text?.takeUnless { body -> body.isBlank() }?.let { body ->
+                try { JSONObject(body) } catch (_: org.json.JSONException) { JSONObject() }
+            }
             if (!it.isSuccessful || data == null || data.optString("op") != op)
                 throw TransferFailure.http(it.code, data)
             data

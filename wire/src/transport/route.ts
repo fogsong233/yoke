@@ -20,6 +20,9 @@ export interface Path {
   close(): void;
 }
 
+// A missing gateway response says nothing about the health of a shared peer link.
+export class GatewayUnavailable extends Error {}
+
 // HTTP is an adapter boundary. Display text may be localized or untrusted.
 // A retryable body must agree with the status issued by the center.
 export function readPeerFailure(
@@ -27,6 +30,8 @@ export function readPeerFailure(
   body: unknown,
   fallback = "Peer negotiation failed",
 ): Error {
+  if (body == null && (status | 0) === status && kernel().retryEmptyHttp(status) === 1)
+    return new GatewayUnavailable(fallback);
   const data = body && typeof body === "object" ? body : {};
   const message = "error" in data && typeof data.error === "string" ? data.error : fallback;
   if (status === 401 || status === 403) return new PeerFailure("denied", message);
@@ -42,7 +47,8 @@ export function readPeerFailure(
 }
 
 function retryDirect(error: unknown) {
-  return kernel().recoverRoute(DIRECT, Number(error instanceof LinkLost), 0, 0, 1) === RELAY;
+  const retryable = error instanceof LinkLost || error instanceof GatewayUnavailable;
+  return kernel().recoverRoute(DIRECT, Number(retryable), 0, 0, 1) === RELAY;
 }
 
 const maxRtt = 250;

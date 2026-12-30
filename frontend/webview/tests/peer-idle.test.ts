@@ -116,7 +116,7 @@ it("binds only the winning link and shuts down a stalled direct accept", async (
   }
 });
 
-it.each(["connection", "channel"])("replaces only the lost %s on a rejected bind", async (lost) => {
+it.each(["connection", "channel", "gateway"])("scopes a failed bind to the %s", async (lost) => {
   vi.stubGlobal(
     "RTCPeerConnection",
     class {
@@ -133,6 +133,8 @@ it.each(["connection", "channel"])("replaces only the lost %s on a rejected bind
     }
     if (request.op === "bind") {
       binds.push(request.link);
+      if (lost === "gateway" && binds.length === 1)
+        return Promise.resolve(new Response(null, { status: 503 }));
       if (binds.length === 1 || (lost === "connection" && request.link === binds[0]))
         return Promise.resolve(
           Response.json(
@@ -157,7 +159,7 @@ it.each(["connection", "channel"])("replaces only the lost %s on a rejected bind
     expect((await file.read(42, 1)).data).toEqual(Uint8Array.of(42));
     expect(exchanges).toEqual([[42]]);
     expect(binds).toHaveLength(2);
-    expect(binds[0] === binds[1]).toBe(lost === "channel");
+    expect(binds[0] === binds[1]).toBe(lost !== "connection");
   } finally {
     file.close();
   }

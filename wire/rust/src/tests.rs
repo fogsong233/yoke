@@ -86,6 +86,24 @@ fn every_window_can_be_reconstructed_from_its_blocks() {
 }
 
 #[test]
+fn missing_gateway_responses_allow_only_bounded_peer_recovery() {
+    for status in 100..=599 {
+        let retry = retryEmptyHttp(status);
+        let gateway = [502, 503, 504].contains(&status);
+        assert_eq!(
+            recoverRoute(DIRECT, retry, 1, 1, 0),
+            if gateway { RELAY } else { STOP }
+        );
+        assert_eq!(
+            recoverRoute(RELAY, retry, 1, 1, 0),
+            if gateway { CENTER } else { STOP }
+        );
+        assert_eq!(recoverRoute(RELAY, retry, 1, 1, 1), STOP);
+        assert_eq!(recoverRoute(CENTER, retry, 1, 1, 0), STOP);
+    }
+}
+
+#[test]
 fn terminal_errors_and_peer_only_transfers_never_fall_back_to_the_center() {
     for route in [LOCAL, DIRECT, RELAY, CENTER, REOPEN, STOP] {
         for resume in 0..=1 {

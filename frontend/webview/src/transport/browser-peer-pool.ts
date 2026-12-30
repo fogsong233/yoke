@@ -15,6 +15,7 @@ import { channelClient, peerId } from "agent-team-wire/transport/pooled-client";
 import { peerClientHeader, parsePeerReply } from "agent-team-wire/transport/peer-reply";
 import type { PeerRequest } from "agent-team-wire/transport/pool-signal";
 import {
+  GatewayUnavailable,
   LinkLost,
   PeerFailure,
   type Route,
@@ -129,6 +130,7 @@ async function post(ws: PeerTarget, request: PeerRequest, signal?: AbortSignal, 
   if (response.type === "opaqueredirect") throw new PeerFailure("denied", "Sign in again.");
   if (!response.ok) {
     const failure = await responseFailure(response);
+    if (failure instanceof GatewayUnavailable) throw new LinkLost(failure.message);
     if (failure instanceof PeerFailure) {
       switch (failure.code) {
         case "link_lost":

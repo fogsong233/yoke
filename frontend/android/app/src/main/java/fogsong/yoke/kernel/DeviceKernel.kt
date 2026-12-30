@@ -197,6 +197,7 @@ internal object DeviceKernel {
 
     external fun centerHandshakeMs(): Int
     external fun startRoute(size: Int, peer: Int, local: Int, cooling: Int, peerOnly: Int, centerAllowed: Int): Int
+    external fun retryEmptyHttp(status: Int): Int
     external fun recoverRoute(route: Int, retryable: Int, resumable: Int, reopen: Int, peerOnly: Int): Int
     external fun retryDelay(attempt: Int): Int
     external fun cooldownMs(): Int
