@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { once } from "node:events";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -243,6 +244,56 @@ test("piped installer and archive checksum against an offline release directory"
   });
   assert.equal(f.run(["--version"]), "1.0.0");
   f.run(["uninstall"]);
+});
+
+test("native assets keep stable download names and checksums", (t) => {
+  const f = workspace(t);
+  const bundles = join(f.home, "native bundles");
+  const releases = join(f.home, "releases");
+  const formats = windows
+    ? [
+        ["nsis", ".exe", "-setup.exe"],
+        ["msi", ".msi", ".msi"],
+      ]
+    : [
+        ["appimage", ".AppImage", ".AppImage"],
+        ["deb", ".deb", ".deb"],
+      ];
+  for (const [folder, extension] of formats) {
+    mkdirSync(join(bundles, folder), { recursive: true });
+    writeFileSync(join(bundles, folder, "Yoke Desktop_1.0.0" + extension), folder);
+  }
+  f.call(process.execPath, [
+    join(scripts, "installer", "package.mjs"),
+    "--runtime",
+    f.runtime,
+    "--desktop",
+    join(f.packageDir, windows ? "yoke-desktop.exe" : "yoke-desktop"),
+    "--desktop-only",
+    "--out",
+    releases,
+    "--bundles",
+    bundles,
+    "--release-url",
+    "https://github.com/fogsong233/yoke/releases/latest/download",
+  ]);
+  const checksums = readFileSync(join(releases, `SHA256SUMS-${process.platform}.txt`), "utf8");
+  for (const [folder, , suffix] of formats) {
+    const name = `yoke-1.0.0-${process.platform}-x64${suffix}`;
+    assert.equal(readFileSync(join(releases, name), "utf8"), folder);
+    assert.match(
+      checksums,
+      new RegExp(createHash("sha256").update(folder).digest("hex") + "  " + name),
+    );
+  }
+  assert.equal(readFileSync(join(releases, "LATEST"), "utf8"), "1.0.0\n");
+  for (const script of ["install.sh", "install.ps1"]) {
+    assert.ok(
+      readFileSync(join(releases, script), "utf8").includes(
+        "https://github.com/fogsong233/yoke/releases/latest/download",
+      ),
+    );
+  }
 });
 
 test("reinstallation reuses the selected data directory's own installation path", (t) => {
