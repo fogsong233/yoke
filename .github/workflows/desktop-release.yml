@@ -94,7 +94,23 @@ jobs:
       - run: npm ci
       - run: npm ci --prefix frontend/desktop
       - run: npm run check
-      - run: npm test
+      - name: Run Node tests on Linux
+        if: runner.os == 'Linux'
+        run: npm test
+      - name: Run Node tests on Windows
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          VITEST_MAX_WORKERS: "4"
+        run: |
+          $msysTools = 'C:\msys64\usr\bin'
+          foreach ($tool in 'bash.exe', 'ps.exe', 'cat.exe', 'kill.exe') {
+            if (!(Test-Path -LiteralPath (Join-Path $msysTools $tool) -PathType Leaf)) {
+              throw "MSYS2 is required for the process group tests: $tool was not found."
+            }
+          }
+          $env:Path = "$msysTools;$env:Path"
+          npm.cmd test
       - run: cargo test --locked --manifest-path wire/rust/Cargo.toml
       - run: npm run build:node
       - run: npm run build:server
