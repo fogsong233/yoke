@@ -28,10 +28,18 @@ export async function handleSettings(
     if (!origin || req.headers["content-type"] !== "application/json")
       throw new SettingsError("Expected same-origin JSON.", 403);
     let data = "";
+    let oversized = false;
     req.setEncoding("utf8");
-    for await (const chunk of req) {
-      data += String(chunk);
-      if (data.length > 65536) throw new SettingsError("Settings update too large.", 413);
+    for await (const chunk of req.iterator({ destroyOnReturn: false }) as AsyncIterable<string>) {
+      data += chunk;
+      if (data.length > 65536) {
+        oversized = true;
+        break;
+      }
+    }
+    if (oversized) {
+      req.resume();
+      throw new SettingsError("Settings update too large.", 413);
     }
     if (!auth.isAuthenticated(req)) throw new SettingsError("Sign in again.", 401);
     const body: unknown = JSON.parse(data);

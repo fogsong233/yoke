@@ -35,6 +35,7 @@ pub enum UiError {
     ReadInstallFailed,
     InstalledUpdaterRequired,
     InstallerFailed,
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
     LinuxServiceOnly,
     Utf8PathRequired,
     PlainPathRequired,

@@ -181,7 +181,7 @@ jobs:
           "$ANDROID_HOME/build-tools/34.0.0/zipalign" -c -v 4 "$OUT_DIR/$APK_NAME" > /dev/null
 
           MAIN=frontend/android/app/src/main
-          unzip -p "$OUT_DIR/$APK_NAME" lib/arm64-v8a/libyoke_kernel.so | cmp - +            frontend/android/app/build/generated/kernel/jniLibs/arm64-v8a/libyoke_kernel.so
+          unzip -p "$OUT_DIR/$APK_NAME" lib/arm64-v8a/libyoke_kernel.so | cmp - frontend/android/app/build/generated/kernel/jniLibs/arm64-v8a/libyoke_kernel.so
           unzip -p "$OUT_DIR/$APK_NAME" assets/python.zip | cmp - "$MAIN/assets/python.zip"
           for file in "$MAIN"/jniLibs/arm64-v8a/{libpy*,lib*_python,libcodexmode_host}.so; do
             unzip -p "$OUT_DIR/$APK_NAME" "lib/arm64-v8a/$(basename "$file")" | cmp - "$file"

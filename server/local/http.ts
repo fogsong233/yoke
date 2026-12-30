@@ -115,12 +115,18 @@ export class HttpHandler {
       return json(res, 415, { error: "Expected JSON." });
     const chunks: Buffer[] = [];
     let total = 0;
-    for await (const part of req) {
-      const bytes = part as Buffer;
-      total += bytes.length;
-      if (total > transferBodyLimit)
-        return json(res, 413, { error: "Transfer request too large." });
-      chunks.push(bytes);
+    let oversized = false;
+    for await (const part of req.iterator({ destroyOnReturn: false }) as AsyncIterable<Buffer>) {
+      total += part.length;
+      if (total > transferBodyLimit) {
+        oversized = true;
+        break;
+      }
+      chunks.push(part);
+    }
+    if (oversized) {
+      req.resume();
+      return json(res, 413, { error: "Transfer request too large." });
     }
     const session = this.auth.transferSession(req);
     if (!session) return json(res, 401, { error: "Sign in again." });

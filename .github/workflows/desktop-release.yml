@@ -69,6 +69,9 @@ jobs:
       run:
         shell: bash
     steps:
+      - name: Preserve LF line endings on Windows
+        if: runner.os == 'Windows'
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.version.outputs.commit }}
@@ -86,7 +89,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libx11-dev libxtst-dev libxcb1-dev patchelf
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libx11-dev libxtst-dev libxcb1-dev patchelf libfuse2 file desktop-file-utils xdg-utils squashfs-tools
       - name: Install the distributable FFmpeg build
         run: |
           npm install --prefix "$RUNNER_TEMP/yoke-ffmpeg" --no-save --no-audit --no-fund ffmpeg-static@5.3.0
@@ -118,7 +121,20 @@ jobs:
       - run: npm run build:desktop-native
         env:
           YOKE_FFMPEG_RELEASE: https://github.com/eugeneware/ffmpeg-static/releases/tag/b6.1.1
-      - run: npm run build:desktop
+      - name: Free intermediate Rust targets before Linux desktop bundling
+        if: runner.os == 'Linux'
+        run: |
+          rm -rf wire/rust/target node/desktop-native/target
+          df -h
+      - name: Build desktop installers on Linux
+        if: runner.os == 'Linux'
+        env:
+          NO_STRIP: "true"
+          APPIMAGE_EXTRACT_AND_RUN: "1"
+        run: npm run build:desktop -- --verbose
+      - name: Build desktop installers on Windows
+        if: runner.os == 'Windows'
+        run: npm run build:desktop
       - run: npm run smoke:desktop
       - run: node --test scripts/installer/installer.test.mjs scripts/installer/runtime.test.mjs
       - name: Package and verify release assets

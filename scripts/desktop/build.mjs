@@ -28,9 +28,17 @@ const npm = process.env.npm_execpath;
 const { YOKE_UPDATE_URL: endpoint, YOKE_UPDATE_PUBKEY: pubkey } = process.env;
 
 function run(script, ...args) {
+  const env = windows
+    ? process.env
+    : {
+        ...process.env,
+        NO_STRIP: process.env.NO_STRIP ?? "true",
+        APPIMAGE_EXTRACT_AND_RUN: process.env.APPIMAGE_EXTRACT_AND_RUN ?? "1",
+      };
   const result = spawnSync(process.execPath, [script, ...args], {
     stdio: "inherit",
     cwd: desktop,
+    env,
     windowsHide: true,
   });
   if (result.error) throw result.error;

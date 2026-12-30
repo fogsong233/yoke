@@ -530,3 +530,52 @@ it.each(["bytes", "offset", "checksum", "permission"])(
     }
   },
 );
+
+it("returns 413 without resetting the socket on repeated oversized transfer and settings requests", async () => {
+  const base = mkdtempSync(join(tmpdir(), "panel-oversized-"));
+  writeFileSync(join(base, "config.toml"), "");
+  const server = new Server(0, base, base, { AGENT_TEAM_STUN: "" });
+  try {
+    const port = await server.listening;
+    const origin = "http://127.0.0.1:" + port;
+    const ws = server["makeWorkspace"]("Local", base, "local");
+    for (const size of [400_000, 1_500_000, 400_000]) {
+      const response = await fetch(origin + "/api/transfer?ws=" + ws.id, {
+        method: "POST",
+        headers: { Origin: origin, "Content-Type": "application/json" },
+        body: JSON.stringify({ pad: "a".repeat(size) }),
+      });
+      expect(response.status).toBe(413);
+      expect(await response.json()).toEqual({ error: "Transfer request too large." });
+    }
+    const oversizedSettings = await fetch(origin + "/api/settings", {
+      method: "PATCH",
+      headers: {
+        Origin: origin,
+        "Content-Type": "application/json",
+        "X-Agent-Team": "settings",
+      },
+      body: JSON.stringify({ pad: "b".repeat(200_000) }),
+    });
+    expect(oversizedSettings.status).toBe(413);
+    expect(await oversizedSettings.json()).toEqual({ error: "Settings update too large." });
+    const followUp = await fetch(origin + "/api/transfer?ws=" + ws.id, {
+      method: "POST",
+      headers: { Origin: origin, "Content-Type": "application/json" },
+      body: JSON.stringify({ op: "create", dir: ".", name: "after-413.txt", size: 0 }),
+    });
+    expect(followUp.status).toBe(200);
+    const created = transferReply.parse(await followUp.json());
+    expect(created.op).toBe("create");
+    if (created.op === "create") {
+      await fetch(origin + "/api/transfer?ws=" + ws.id, {
+        method: "POST",
+        headers: { Origin: origin, "Content-Type": "application/json" },
+        body: JSON.stringify({ op: "cancel", id: created.id }),
+      });
+    }
+  } finally {
+    server.close();
+    rmSync(base, { force: true, recursive: true, maxRetries: 5 });
+  }
+});
