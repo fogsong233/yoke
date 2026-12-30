@@ -44,6 +44,10 @@ type Props = {
   apply: (request: HarnessRequest) => Promise<void>;
 };
 
+type FieldLabel =
+  "harnessId" | "harnessLabel" | "harnessExecutable" | "harnessArgs" | "harnessModels" | "proxyUrl";
+type EditorError = "harnessInvalidFields" | "couldNotLoadSettings" | "saveFailedReloadAndTryAgain";
+
 export function HarnessSettings({ settings, version, disabled, refresh, apply }: Props) {
   const [selection, setSelection] = useState<string>(settings.entries[0]?.status.id ?? "");
   const [creating, setCreating] = useState(false);
@@ -131,7 +135,7 @@ function HarnessEditor({
   );
   const [proxy, setProxy] = useState(typeof config?.proxy === "string" ? config.proxy : "");
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<MessageKey>();
+  const [error, setError] = useState<EditorError>();
   const locked = disabled || busy;
 
   async function act(action: HarnessRequest["harness"]["action"] | "refresh") {
@@ -184,7 +188,7 @@ function HarnessEditor({
     }
   }
 
-  function field(key: MessageKey, value: string, set: (value: string) => void, type = "text") {
+  function field(key: FieldLabel, value: string, set: (value: string) => void, type = "text") {
     return (
       <label className="dialog-field">
         <span>{t(key)}</span>
@@ -279,7 +283,7 @@ function HarnessEditor({
         )}
         <div className="settings-group-head">
           <button type="button" className="btn-primary" onClick={() => void act("save")}>
-            {t("save")}
+            {t("harnessSave")}
           </button>
           {status?.canInstall && (
             <button

@@ -13,6 +13,8 @@ import {
 import type { z } from "zod";
 import type { SearchGrant, SearchRun } from "yoke-wire/protocol/task-search";
 import type { PdfResult } from "yoke-wire/protocol/task-pdf";
+import type { ModelOption } from "yoke-wire/presets";
+export type { ModelOption } from "yoke-wire/presets";
 import { Outbox, isExpired } from "./outbox";
 import { mergeWorkspace, reconcile, reconcileRows, updateRow } from "./reconcile";
 import { Delivery, type MessageDelivery } from "./delivery";
@@ -443,17 +445,6 @@ export interface AgentPreset {
   name: string;
   avatar: string;
   color: string;
-}
-
-export interface ModelOption {
-  id: string;
-  label: string;
-  backend: "claude" | "codex" | "cursor" | "agy" | "qoder";
-  // The effort levels it takes (none: it takes none), and the one it runs at
-  // when none is chosen (`effort` the panel sets, else the backend's own).
-  effortLevels?: string[];
-  effort?: string;
-  defaultEffort?: string;
 }
 
 export interface CommandInfo {
