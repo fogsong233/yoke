@@ -15,7 +15,11 @@ it("reads final JSON-RPC output without waiting for an independent child holding
     input.once("line", () => {
       const child = spawn(process.execPath, [
         "-e", "setTimeout(()=>process.stdout.write('independent output',()=>require('node:fs').writeFileSync(process.argv[1],'alive')),800)", process.argv[1],
-      ], { detached: true, stdio: ["ignore", 1, 2], windowsHide: true });
+      ], {
+        // The independent writer must not hold the test directory open on Windows.
+        cwd: require("node:os").tmpdir(),
+        detached: true, stdio: ["ignore", 1, 2], windowsHide: true,
+      });
       child.unref();
       process.stdout.write('{"jsonrpc":"2.0","id":1,"result":"last frame"}\\n', () => process.exit(0));
     });

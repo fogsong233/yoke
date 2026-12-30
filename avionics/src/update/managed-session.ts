@@ -24,12 +24,12 @@ export class ManagedSession implements Session, UpdateSession {
   private inner: Session;
   private launch: DriverLaunchOptions;
   private slot?: HarnessSlot;
-  private untrack: () => void;
+  private untrack: () => Promise<void>;
   private unsubscribe?: () => void;
   private events = new Set<(event: AvionicsEvent) => void>();
   private active?: ActiveTurn;
   private queued?: ActiveTurn;
-  private switching?: Promise<void>;
+  private switching?: Promise<void | "deferred">;
   private readiness?: Promise<void>;
   private verified?: { session: Session; epoch?: number };
   private closed = false;
@@ -62,6 +62,29 @@ export class ManagedSession implements Session, UpdateSession {
   get startupEpoch() {
     return this.inner.startupEpoch;
   }
+  get hasPendingWork() {
+    return this.inner.hasPendingWork;
+  }
+
+  private hasWork(): boolean {
+    if (this.active || this.readiness || this.hasPendingWork) return true;
+    const state = this.inner.state();
+    return (
+      state.runState !== "idle" ||
+      state.isRunning ||
+      state.backgroundTasks.length > 0 ||
+      !!state.wake
+    );
+  }
+
+  canSwitch(): boolean {
+    return !this.closed && !this.switching && !this.queued && !this.hasWork();
+  }
+
+  usesSlot(slot: HarnessSlot): boolean {
+    // A handshake can still need either executable until it settles.
+    return this.closed || !!this.switching || this.slot?.directory === slot.directory;
+  }
 
   send(input: TurnInput): BaseTurnHandle {
     if (this.closed) throw new Error("Session is closed");
@@ -76,9 +99,12 @@ export class ManagedSession implements Session, UpdateSession {
       const target = this.updater.current(this.driver);
       if (target?.directory !== this.slot?.directory) {
         this.queued = turn;
-        void this.switchVersion(target, 0)
+        void this.switchVersion(target, this.updater.backgroundDrain === "idle" ? "idle" : 0)
           .then(
-            () => target && this.updater.launchResult(this.driver, target),
+            (result) => {
+              if (target && result !== "deferred")
+                return this.updater.launchResult(this.driver, target);
+            },
             (error: unknown) =>
               target &&
               this.updater.launchResult(this.driver, target, new Error(errorMessage(error))),
@@ -168,14 +194,16 @@ export class ManagedSession implements Session, UpdateSession {
     };
   }
 
-  switchVersion(slot: HarnessSlot | undefined, drainTimeoutMs: number): Promise<void> {
+  switchVersion(slot: HarnessSlot | undefined, drain: number | "idle"): Promise<void | "deferred"> {
     const previous = this.switching;
     const isTarget = () => this.updater.current(this.driver)?.directory === slot?.directory;
-    const switcher = async () => {
+    const switcher = async (): Promise<void | "deferred"> => {
       await previous?.catch(() => {});
       if (this.closed || this.slot?.directory === slot?.directory || !isTarget()) return;
-      const deadline = Date.now() + Math.max(0, drainTimeoutMs);
-      while (!this.closed && (this.active || this.inner.state().isRunning)) {
+      // A driver can wake after the updater checked the entire group.
+      if (drain === "idle" && this.hasWork()) return "deferred";
+      const deadline = Date.now() + (drain === "idle" ? 0 : Math.max(0, drain));
+      while (drain !== "idle" && !this.closed && (this.active || this.inner.state().isRunning)) {
         const remaining = deadline - Date.now();
         if (remaining <= 0) {
           await this.abortActive("swap");
@@ -233,6 +261,7 @@ export class ManagedSession implements Session, UpdateSession {
       const next = this.queued;
       this.queued = undefined;
       if (next && !this.closed) this.start(next);
+      return this.updater.collectRetired(this.driver);
     });
     this.switching = switching;
     return switching;
@@ -282,7 +311,6 @@ export class ManagedSession implements Session, UpdateSession {
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
-    this.untrack();
     this.cancelQueue();
     if (this.active) this.active.cancelled = true;
     this.unsubscribe?.();
@@ -290,6 +318,7 @@ export class ManagedSession implements Session, UpdateSession {
     await this.inner.close();
     await this.switching?.catch(() => {});
     await this.active?.handle.result;
+    await this.untrack();
   }
 
   async configure(patch: SessionPatch) {

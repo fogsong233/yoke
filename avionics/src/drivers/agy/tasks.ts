@@ -1,4 +1,5 @@
-import type { TaskEnd } from "../shared/session-state";
+import { isUtf8 } from "node:buffer";
+import type { PendingTaskNote, TaskEnd } from "../shared/session-state";
 import type { ChildProcess } from "child_process";
 import * as fs from "fs";
 import { z } from "zod";
@@ -15,6 +16,7 @@ import type { NativeTool } from "../shared/tools";
 export const WAIT_DEFAULT_S = 30;
 export const WAIT_MAX_S = 50;
 const KILL_AFTER_MS = 3_000;
+const SUCCESS_PREVIEW_BYTES = 512;
 
 export class ShellTask {
   readonly startedAt = Date.now();
@@ -147,7 +149,7 @@ export function finishedText(end: TaskEnd): string {
   return `The command ${exitText(end)} after ${seconds(end.durationMs)}.\n\nOutput (its last lines; all of it in ${end.log}):\n${out}`;
 }
 
-// What agy is told when a task it left running ended.
+// Explicit task_output requests retain the full saved tail.
 export function endedText(id: string, command: string, end: TaskEnd): string {
   const header = end.log
     ? `Output (its last lines; all of it in ${end.log}):`
@@ -157,6 +159,23 @@ export function endedText(id: string, command: string, end: TaskEnd): string {
     header,
     end.output || "(no output)",
   ].join("\n");
+}
+
+function notificationEnd(end: TaskEnd): TaskEnd {
+  // On restart the saved tail can be the only remaining copy of the output.
+  if (end.stopped || end.exitCode !== 0 || end.signal !== null || !end.log) return end;
+  const bytes = Buffer.from(end.output);
+  if (bytes.length <= SUCCESS_PREVIEW_BYTES) return end;
+  const omitted = "…";
+  let tail = bytes.subarray(bytes.length - SUCCESS_PREVIEW_BYTES + Buffer.byteLength(omitted));
+  while (!isUtf8(tail)) tail = tail.subarray(1);
+  return { ...end, output: `${omitted}${tail.toString()}` };
+}
+
+export function taskNotifications(notes: readonly PendingTaskNote[]): string {
+  return notes
+    .map(({ id, command, end }) => endedText(id, command, notificationEnd(end)))
+    .join("\n\n");
 }
 
 export const TASK_INSTRUCTIONS = `Run a shell command with the panel's \`run\` tool, not run_command, whenever it may take more than a few seconds or is meant to keep running (builds, tests, installs, downloads, servers, watchers, waits). \`run\` waits up to \`wait_seconds\` (${WAIT_DEFAULT_S} by default, at most ${WAIT_MAX_S}; 0 leaves it in the background at once) and returns its exit code and output. One still running by then goes on in the background as a panel task, and the panel sends you its exit code and output in a new message when it ends: never poll a task, sleep or wait for it, or set a timer for it, and end your turn when nothing else is left to do. \`task_output\` shows a task's output so far, \`task_stop\` ends it. Keep run_command for quick commands, with a WaitMsBeforeAsync they finish within.`;

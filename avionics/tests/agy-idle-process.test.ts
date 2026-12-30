@@ -2,9 +2,50 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
+import { createAvionics, createAgyDriver } from "../src";
 import { AgySession } from "../src/drivers/agy/session";
 import { spawnJsonRpc } from "../src/platform/json-rpc-process";
 import type { RpcMessage } from "../src/transport/json-rpc";
+
+it("keeps a warm process on an equivalent patch but restarts for a changed environment", async () => {
+  const cwd = await mkdtemp(join(tmpdir(), "avionics-config-"));
+  const processes: Array<ReturnType<typeof spawnJsonRpc>> = [];
+  AgySession.hooks = {
+    transport: () => {
+      const transport = spawnJsonRpc(process.execPath, [join(__dirname, "fixtures", "acp.mjs")], {
+        cwd,
+      });
+      processes.push(transport);
+      return transport;
+    },
+  };
+  const app = createAvionics({ drivers: [createAgyDriver()] });
+  try {
+    const env = { A: "1", B: "2" };
+    const session = app.open({ driver: "agy", cwd, env });
+    expect((await session.send({ text: "one" }).result).error).toBeUndefined();
+    const saved = session.snapshot();
+    await session.configure({ env: { B: "2", A: "1" }, goal: null });
+    expect((await session.send({ text: "two" }).result).error).toBeUndefined();
+    expect(processes).toHaveLength(1);
+    env.A = "3";
+    expect(saved.spec.env?.A).toBe("1");
+    expect(session.snapshot().spec.env?.A).toBe("1");
+    await session.configure({ env });
+    env.A = "4";
+    expect(session.snapshot().spec.env?.A).toBe("3");
+    await expect(session.configure({ policy: { shell: "deny" } })).rejects.toThrow(
+      "cannot enforce",
+    );
+    expect((await session.send({ text: "three" }).result).error).toBeUndefined();
+    expect(processes).toHaveLength(2);
+  } finally {
+    AgySession.hooks = null;
+    await app.dispose();
+    await Promise.all(processes.map((process) => process.exited));
+    await rm(cwd, { recursive: true, force: true });
+  }
+});
 
 it("closes the idle ACP subprocess and resumes its session in a new process", async () => {
   const cwd = await mkdtemp(join(tmpdir(), "avionics-agy-idle-"));

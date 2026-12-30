@@ -118,6 +118,53 @@ function makeFakeDriver(id: string, closedIds: string[]): Driver {
 }
 
 describe("avionics facade", () => {
+  it("opens by exact model id or custom route and keeps the resolved target across resume", async () => {
+    const drivers = [makeFakeDriver("codex", []), makeFakeDriver("local", [])];
+    const app = createAvionics({
+      drivers,
+      routes: { review: { driver: "local", model: "custom-v1" } },
+    });
+    try {
+      const cwd = process.cwd();
+      const session = app.open({ model: "review", cwd, effort: "low" });
+      expect(session.driver).toBe("local");
+      const saved = session.snapshot();
+      expect(saved.spec).toMatchObject({ driver: "local", model: "custom-v1", effort: "low" });
+      await session.close();
+      expect(app.resume(saved).snapshot().spec).toEqual(saved.spec);
+      expect(app.open({ driver: "codex", model: "review", cwd }).snapshot().spec.model).toBe(
+        "review",
+      );
+      expect(() => app.open({ model: "gpt-not-in-catalog", cwd })).toThrow(/Unknown model/);
+      expect(() => app.open({ model: "constructor", cwd })).toThrow(/Unknown model/);
+    } finally {
+      await app.dispose();
+    }
+  });
+
+  it("rejects unknown route owners and resolves only registered built-in models", async () => {
+    expect(() =>
+      createAvionics({
+        drivers: [],
+        routes: { review: { driver: "missing", model: "test" } },
+      }),
+    ).toThrow(/Unknown avionics driver/);
+    const app = createAvionics();
+    const selected = createAvionics({ drivers: [] });
+    try {
+      for (const id of app.drivers()) {
+        const [model] = await app.driver(id).models();
+        const options = { model: model.id, cwd: process.cwd() };
+        const session = app.open(options);
+        expect(session.driver).toBe(id);
+        expect(session.snapshot().spec.model).toBe(model.id);
+        expect(() => selected.open(options)).toThrow(/Unknown model/);
+      }
+    } finally {
+      await Promise.all([app.dispose(), selected.dispose()]);
+    }
+  });
+
   it("registers drivers, rejects duplicates, probes, and streams turns via both AsyncIterable and result", async () => {
     const closed: string[] = [];
     const avionics = createAvionics({ drivers: [makeFakeDriver("codex", closed)] });

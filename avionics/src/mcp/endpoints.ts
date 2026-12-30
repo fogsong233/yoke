@@ -252,7 +252,7 @@ function httpEndpoint(source: Http): McpEndpoint {
   };
 }
 
-export function createEndpoint(name: string, source: McpServerSpec): McpEndpoint {
+function connectEndpoint(name: string, source: McpServerSpec): McpEndpoint {
   switch (source.transport) {
     case "in_process":
       return localEndpoint(name, source);
@@ -261,4 +261,25 @@ export function createEndpoint(name: string, source: McpServerSpec): McpEndpoint
     case "http":
       return httpEndpoint(source);
   }
+}
+
+export function createEndpoint(name: string, source: McpServerSpec): McpEndpoint {
+  const endpoint = connectEndpoint(name, source);
+  if (source.allowedTools === undefined) return endpoint;
+  const names = new Set(source.allowedTools);
+  const allowed = (tool: unknown) => {
+    const id = asRecord(tool).name;
+    return typeof id === "string" && names.has(id);
+  };
+  return {
+    async request(method, params, signal) {
+      if (method === "tools/call" && !allowed(params)) return toolResult("Unknown MCP tool", true);
+      const result = await endpoint.request(method, params, signal);
+      if (method !== "tools/list") return result;
+      const page = asRecord(result);
+      const tools = Array.isArray(page.tools) ? page.tools.filter(allowed) : [];
+      return { ...page, tools };
+    },
+    close: () => endpoint.close(),
+  };
 }

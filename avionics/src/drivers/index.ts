@@ -119,10 +119,9 @@ export function createClaudeDriver(): Driver {
     "claude",
     (state) => ClaudeSession.fromState(state),
     () => {
+      require.resolve("@anthropic-ai/claude-agent-sdk");
       const executable = process.env.AGENT_TEAM_CLAUDE_EXECUTABLE?.trim();
-      return executable
-        ? accessSync(executable)
-        : require.resolve("@anthropic-ai/claude-agent-sdk");
+      if (executable) accessSync(executable);
     },
   );
 }

@@ -4,14 +4,25 @@ import { BackgroundUpdater, NoopUpdater, type HarnessUpdater } from "./update/up
 import type { DriverId, DriverProbe, SessionSnapshot, SessionSpec, TurnInput } from "./types";
 import { ManagedSession } from "./update/managed-session";
 import { selectProxy, type ProxyOptions } from "./proxy";
+import { createBuiltinDrivers } from "./drivers";
+import { MODEL_OPTIONS } from "./models";
 
 export type { SchedulingOptions } from "./scheduler";
+
+export interface ModelRoute {
+  readonly driver: DriverId;
+  readonly model: string;
+}
+
+export type OpenSpec =
+  | SessionSpec
+  | (Omit<SessionSpec, "driver" | "model"> & { readonly driver?: never; readonly model: string });
 
 export interface Avionics {
   drivers(): readonly DriverId[];
   driver(id: DriverId): Driver;
   probe(id?: DriverId): Promise<readonly DriverProbe[]>;
-  open(spec: SessionSpec, launch?: DriverLaunchOptions): Session;
+  open(spec: OpenSpec, launch?: DriverLaunchOptions): Session;
   resume(snapshot: SessionSnapshot, launch?: DriverLaunchOptions): Session;
   dispatch(
     session: Session,
@@ -23,14 +34,16 @@ export interface Avionics {
 }
 
 export interface AvionicsOptions extends ProxyOptions {
-  readonly drivers: readonly Driver[];
+  readonly drivers?: readonly Driver[];
+  /** Exact model names for open(). Explicit driver requests and snapshots are already resolved. */
+  readonly routes?: Readonly<Record<string, ModelRoute>>;
   readonly updater?: HarnessUpdater;
   readonly scheduling?: SchedulingOptions;
 }
 
-export function createAvionics(options: AvionicsOptions): Avionics {
+export function createAvionics(options: AvionicsOptions = {}): Avionics {
   const registry = new Map<DriverId, Driver>();
-  for (const drv of options.drivers) {
+  for (const drv of options.drivers ?? createBuiltinDrivers()) {
     if (registry.has(drv.id)) {
       throw new Error(`Duplicate avionics driver: ${drv.id}`);
     }
@@ -49,6 +62,24 @@ export function createAvionics(options: AvionicsOptions): Avionics {
     return drv;
   };
 
+  const routes = new Map<string, ModelRoute>();
+  for (const { id, backend } of MODEL_OPTIONS) {
+    if (registry.has(backend)) routes.set(id, { driver: backend, model: id });
+  }
+  for (const [name, { driver, model }] of Object.entries(options.routes ?? {})) {
+    getDriver(driver);
+    if (!name.trim() || !model.trim()) throw new Error("Model routes require a name and model");
+    routes.set(name, { driver, model });
+  }
+
+  const resolve = (spec: OpenSpec): SessionSpec => {
+    if (spec.driver !== undefined) return spec;
+    const route = routes.get(spec.model);
+    if (!route)
+      throw new Error(`Unknown model: ${spec.model}. Specify a driver or configure a route.`);
+    return { ...spec, ...route };
+  };
+
   const track = (session: Session): Session => {
     const turns = scheduler.attach(session);
     const wrapped: Session = {
@@ -63,6 +94,9 @@ export function createAvionics(options: AvionicsOptions): Avionics {
       },
       get startupEpoch() {
         return session.startupEpoch;
+      },
+      get hasPendingWork() {
+        return session.hasPendingWork;
       },
       send: turns.send,
       steer: (input) => session.steer(input),
@@ -113,7 +147,7 @@ export function createAvionics(options: AvionicsOptions): Avionics {
       const targets = id ? [getDriver(id)] : [...registry.values()];
       return Promise.all(targets.map((drv) => drv.probe()));
     },
-    open: (spec, launch) => create(spec, launch),
+    open: (spec, launch) => create(resolve(spec), launch),
     resume: (snapshot, launch) => create(snapshot.spec, launch, snapshot),
     dispatch: (session, input, options) =>
       active.get(session)?.dispatch(input, options?.signal) ??

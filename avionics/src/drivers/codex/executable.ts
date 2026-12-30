@@ -1,4 +1,5 @@
 import * as fs from "fs";
+import { createRequire } from "node:module";
 import * as path from "path";
 
 const PLATFORM_PACKAGES: Record<string, [string, string]> = {
@@ -23,7 +24,10 @@ export function codexBinary(): string {
   const target = PLATFORM_PACKAGES[`${process.platform}-${process.arch}`];
   if (!target) throw new Error(`Codex has no binary for ${process.platform}-${process.arch}`);
   const [pkg, triple] = target;
-  const root = path.dirname(require.resolve(`${pkg}/package.json`));
+  // Resolve at runtime even when a host bundles this adapter into its own entry point.
+  const host = createRequire(__filename);
+  const fromCodex = createRequire(host.resolve("@openai/codex/package.json"));
+  const root = path.dirname(fromCodex.resolve(`${pkg}/package.json`));
   const bin = path.join(
     root,
     "vendor",

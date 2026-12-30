@@ -13,6 +13,7 @@ import type {
   SessionSnapshot,
   SessionSpec,
   TurnInput,
+  TurnMetrics,
   TurnResult,
   AvionicsEvent,
 } from "./types";
@@ -21,6 +22,8 @@ import type { ProxySetting } from "./proxy";
 export interface TurnHandle extends AsyncIterable<AvionicsEvent> {
   readonly id: string;
   readonly result: Promise<TurnResult>;
+  /** Snapshot of elapsed times observed so far, when supported by the driver. */
+  readonly metrics?: TurnMetrics;
 }
 
 export interface Session {
@@ -41,6 +44,8 @@ export interface Session {
   on(listener: (event: AvionicsEvent) => void): () => void;
   ready?(): Promise<void>;
   readonly startupEpoch?: number;
+  /** Driver work that could be lost by replacing an otherwise idle session. */
+  readonly hasPendingWork?: boolean;
 }
 
 export interface DriverLaunchOptions {
@@ -63,6 +68,8 @@ export interface Driver {
 export class BaseTurnHandle implements TurnHandle {
   readonly id: string;
   readonly result: Promise<TurnResult>;
+  private readonly startedAt = performance.now();
+  private readonly times: Partial<Record<keyof TurnMetrics, number>> = {};
   private readonly buffer: AvionicsEvent[] = [];
   private readonly waiters = new Set<() => void>();
   private closed = false;
@@ -76,11 +83,22 @@ export class BaseTurnHandle implements TurnHandle {
     });
   }
 
+  get metrics(): TurnMetrics {
+    return { ...this.times };
+  }
+
   emit(event: AvionicsEvent): void {
     if (this.closed) return;
-    if (event.kind === "text_delta" || event.kind === "text") {
-      this.textParts.push(event.content);
+    const isText = event.kind === "text_delta" || event.kind === "text";
+    const firstText = isText && this.times.firstTextMs === undefined && event.content.trim() !== "";
+    const firstTool = event.kind === "tool_use" && this.times.firstToolMs === undefined;
+    if (this.times.firstEventMs === undefined || firstText || firstTool) {
+      const elapsed = performance.now() - this.startedAt;
+      this.times.firstEventMs ??= elapsed;
+      if (firstText) this.times.firstTextMs = elapsed;
+      if (firstTool) this.times.firstToolMs = elapsed;
     }
+    if (isText) this.textParts.push(event.content);
     this.buffer.push(event);
     this.wakeAll();
     if (event.kind === "result") {
@@ -103,6 +121,7 @@ export class BaseTurnHandle implements TurnHandle {
   finish(result: TurnResult): void {
     if (this.closed) return;
     this.closed = true;
+    this.times.durationMs = performance.now() - this.startedAt;
     this.textParts.length = 0;
     this.resolveResult(result);
     this.wakeAll();

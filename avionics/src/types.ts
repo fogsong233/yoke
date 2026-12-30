@@ -76,7 +76,10 @@ export interface InProcessTool {
   call(args: Record<string, unknown>, signal: AbortSignal): Promise<string>;
 }
 
-export type McpServerSpec =
+export type McpServerSpec = {
+  /** Exact tool names exposed by the bridge. Omit for all tools, use [] for none. */
+  readonly allowedTools?: readonly string[];
+} & (
   | {
       readonly transport: "stdio";
       readonly command: string;
@@ -94,7 +97,8 @@ export type McpServerSpec =
       readonly transport: "in_process";
       readonly instructions?: string;
       readonly tools: readonly InProcessTool[];
-    };
+    }
+);
 
 export interface Attachment {
   readonly kind: AttachmentKind;
@@ -107,6 +111,21 @@ export interface TurnInput {
   readonly text: string;
   readonly attachments?: readonly Attachment[];
   readonly inputId?: string;
+}
+
+/**
+ * Milliseconds since the handle was created, including any startup it waits for.
+ * A milestone stays absent until it occurs. Scheduler wait before send is excluded.
+ */
+export interface TurnMetrics {
+  /** First event of any kind, including notices and terminal events. */
+  readonly firstEventMs?: number;
+  /** First non-whitespace text or text_delta from the main agent. */
+  readonly firstTextMs?: number;
+  /** First tool_use from the main agent. */
+  readonly firstToolMs?: number;
+  /** Time to completion, interruption or failure. */
+  readonly durationMs?: number;
 }
 
 export interface ContextUsage {

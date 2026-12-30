@@ -4,7 +4,7 @@ import { readFile } from "node:fs/promises";
 import { extname } from "node:path";
 import { pathToFileURL } from "node:url";
 import { bridgeMcpServers, type McpBridge } from "../mcp/bridge";
-import { unsupportedPolicy } from "../policy";
+import { configureSession, openSessionSpec, snapshotSpec } from "../session-spec";
 import { proxyEnv } from "../proxy";
 import { asRecord, errorMessage, type Transport } from "../transport/json-rpc";
 import { spawnJsonRpc } from "../platform/json-rpc-process";
@@ -135,8 +135,7 @@ class AcpSession implements Session {
     private readonly launch: DriverLaunchOptions,
     snapshot?: SessionSnapshot,
   ) {
-    const policyError = unsupportedPolicy(spec.policy);
-    if (policyError) throw policyError;
+    this.spec = openSessionSpec(spec, launch.mcpServers);
     this.sessionId = snapshot?.sessionId ?? null;
     this.usage = snapshot?.usage ?? EMPTY_USAGE;
     this.opaque = snapshot?.opaque;
@@ -521,17 +520,11 @@ class AcpSession implements Session {
   }
 
   configure(patch: SessionPatch): ReturnType<Session["configure"]> {
-    const policyError = unsupportedPolicy(patch.policy);
-    if (policyError) return Promise.reject(policyError);
-    const { goal, env, ...settings } = patch;
-    this.spec = {
-      ...this.spec,
-      ...settings,
-      ...(goal !== undefined && { goal: goal ?? undefined }),
-      ...(env !== undefined && { env: env ?? undefined }),
-    };
-    if (env !== undefined || settings.systemPrompt !== undefined) this.reconnect = true;
-    return Promise.resolve({ applied: "next_turn" });
+    return configureSession(this.spec, patch, (next) => {
+      if (next.env !== this.spec.env || next.systemPrompt !== this.spec.systemPrompt)
+        this.reconnect = true;
+      this.spec = next;
+    });
   }
 
   setMcpServers(mcpServers: Readonly<Record<string, McpServerSpec>>): Promise<void> {
@@ -566,7 +559,7 @@ class AcpSession implements Session {
   }
 
   snapshot(): SessionSnapshot {
-    const { mcpServers: _, ...spec } = this.spec;
+    const spec = snapshotSpec(this.spec);
     return {
       driver: this.driver,
       sessionId: this.sessionId,
@@ -591,12 +584,7 @@ export function createAcpDriver(definition: AcpDriverSpec): Driver {
   ) => {
     if (spec.driver !== id || (snapshot && snapshot.driver !== id))
       throw new Error("ACP driver mismatch");
-    return new AcpSession(
-      definition,
-      { ...spec, mcpServers: launch.mcpServers ?? spec.mcpServers },
-      launch,
-      snapshot,
-    );
+    return new AcpSession(definition, spec, launch, snapshot);
   };
   return {
     id,
