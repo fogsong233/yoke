@@ -78,6 +78,7 @@ class WorkspaceCreationTest {
         assertEquals(models, host.taskModels(models))
         assertEquals("codex", host.copy(codexOnly = true).taskModels(models).single().id)
         assertEquals(models.takeLast(1), host.copy(models = models.takeLast(1)).taskModels(models))
+        assertTrue(host.copy(modelsAdvertised = true).taskModels(models).isEmpty())
     }
 
     @Test fun fileIconsUseNameThenLongestSuffixAndDevicePaths() {

@@ -556,10 +556,10 @@ internal data class HostInfo(
     val peerPool: Boolean = false,
     val peerMedia: Boolean = false,
     val shares: List<SharedFolder> = emptyList(),
-    val modelsAdvertised: Boolean = models.isNotEmpty(),
+    val modelsAdvertised: Boolean = false,
 ) {
     fun availableModels(globalModels: List<ModelOption>): List<ModelOption> {
-        val base = if (modelsAdvertised) models else globalModels
+        val base = if (modelsAdvertised || models.isNotEmpty()) models else globalModels
         return if (codexOnly) base.filter { it.backend == "codex" } else base
     }
 
