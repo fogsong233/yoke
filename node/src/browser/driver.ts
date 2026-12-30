@@ -25,7 +25,7 @@ import { cd4aConfigPath } from "./setup";
 
 type CdpParams = Record<string, unknown>;
 type CdpEvent = { method: string; params?: CdpParams; sessionId?: string };
-type CdpCommandOptions = { signal?: AbortSignal; sessionId?: string; timeoutMs?: number };
+type CdpCommandOptions = { signal?: AbortSignal; sessionId?: string };
 
 export interface CdpTransport {
   send<T = unknown>(method: string, params?: CdpParams, options?: CdpCommandOptions): Promise<T>;
@@ -45,6 +45,7 @@ function record(value: unknown): value is CdpParams {
 class JsonCdp implements CdpTransport {
   private nextId = 0;
   private closed = false;
+  private ready = false;
   private readonly pending = new Map<number, (response?: CdpParams) => void>();
   private readonly events = new Set<(event: CdpEvent) => void>();
   private readonly closes = new Set<() => void>();
@@ -52,12 +53,13 @@ class JsonCdp implements CdpTransport {
   constructor(
     private readonly write: (packet: string) => void,
     private readonly shutdown: () => void,
+    private readonly startupTimeoutMs = cdpTimeout,
   ) {}
 
   send<T>(
     method: string,
     params?: CdpParams,
-    { signal, sessionId, timeoutMs }: CdpCommandOptions = {},
+    { signal, sessionId }: CdpCommandOptions = {},
   ): Promise<T> {
     return new Promise((resolve, reject) => {
       if (this.closed) throw Error("CDP disconnected");
@@ -74,7 +76,7 @@ class JsonCdp implements CdpTransport {
         else reject(Error("CDP command failed: " + method));
       };
       const abort = () => finish();
-      const timer = setTimeout(finish, timeoutMs ?? cdpTimeout);
+      const timer = setTimeout(finish, this.ready ? cdpTimeout : this.startupTimeoutMs);
       timer.unref();
       this.pending.set(id, finish);
       signal?.addEventListener("abort", abort, { once: true });
@@ -96,6 +98,7 @@ class JsonCdp implements CdpTransport {
       return;
     }
     if (!record(message)) return;
+    this.ready = true;
     if (typeof message.id === "number") {
       this.pending.get(message.id)?.(message);
     } else if (typeof message.method === "string") {
@@ -348,6 +351,7 @@ function launchChrome(
         child.once("exit", () => clearTimeout(timer));
       }
     },
+    browserStartupTimeout,
   );
   child.once("error", () => transport.close());
   child.once("exit", () => transport.close());
@@ -563,14 +567,10 @@ export class BrowserDriver implements SurfaceDriver<BrowserAction, BrowserSnapsh
           throw Error("Selected browser page unavailable");
         targetId = selected;
       } else
-        ({ targetId } = await cdp.send<{ targetId: string }>(
-          "Target.createTarget",
-          {
-            url: "about:blank",
-            background,
-          },
-          connection.mode === "isolated" ? { timeoutMs: browserStartupTimeout } : undefined,
-        ));
+        ({ targetId } = await cdp.send<{ targetId: string }>("Target.createTarget", {
+          url: "about:blank",
+          background,
+        }));
       const { sessionId } = await cdp.send<{ sessionId: string }>("Target.attachToTarget", {
         targetId,
         flatten: true,

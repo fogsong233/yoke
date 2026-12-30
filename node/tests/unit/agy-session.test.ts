@@ -1502,7 +1502,10 @@ describe("the panel's tasks", () => {
       wait_seconds: 0,
     });
     const log = /its output in (.+?)\. The panel/.exec(text)![1];
-    await until(() => /ready/.test(fs.readFileSync(log, "utf8")));
+    await until(() => {
+      const content = fs.readFileSync(log, "utf8");
+      return /ready/.test(content) && /pid=\d+/.test(content);
+    });
     const child = Number(/pid=(\d+)/.exec(fs.readFileSync(log, "utf8"))![1]);
     const groups = vi.spyOn(ProcessGroup.prototype, "kill");
     const kill = vi.spyOn(process, "kill");
