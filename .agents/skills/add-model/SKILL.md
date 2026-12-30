@@ -1,6 +1,6 @@
 ---
 name: add-model
-description: Add or rename a Claude, Codex, Cursor or agy model in agent-team — presets entry, verifying the binary the server actually runs supports it, SDK/CLI bumps, smoke tests. Read BEFORE editing avionics/src/models.ts.
+description: Add or rename a Claude, Codex, Cursor or agy model in Yoke — presets entry, verifying the binary the server actually runs supports it, SDK/CLI bumps, smoke tests. Read BEFORE editing avionics/src/models.ts.
 ---
 
 # Adding a model
@@ -16,7 +16,7 @@ grep -hoaE "claude-(fable|opus|sonnet|haiku)-[0-9a-z-]+" \
   node_modules/@anthropic-ai/claude-agent-sdk-linux-x64/claude | sort -u
 ```
 
-If the id is missing: `npm install @anthropic-ai/claude-agent-sdk@latest -w yoke`. CLI and SDK move in lockstep on the patch number (CLI 2.1.x ↔ SDK 0.3.x), so the system CLI's version hints what to bump _to_ — never what is supported now. The SDK is `external` in `scripts/build.mjs`, so the new version is picked up at runtime after a restart (deploy skill).
+If the id is missing: `npm install -w avionics --save-exact @anthropic-ai/claude-agent-sdk@<version>`. CLI and SDK move in lockstep on the patch number (CLI 2.1.x ↔ SDK 0.3.x), so the system CLI's version hints what to bump _to_ — never what is supported now. The SDK is `external` in `scripts/build.mjs`, so the new version is picked up at runtime after a restart (deploy skill).
 
 Smoke test through the same path the server uses:
 

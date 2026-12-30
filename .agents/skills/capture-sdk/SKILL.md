@@ -33,12 +33,13 @@ export default fixture({
     send("Reply with the single word two."),
     wait("idle"),
   ],
-  files: { ".claude/skills/hello/SKILL.md": "…" }, // materialised in the recording cwd
   verify(r) {
     expect(agentMessages(r)[1].content.trim()).toBe("two");
   },
 });
 ```
+
+When a fixture needs a skill recognized by Claude CLI, materialize it at that CLI?s own skill path in the recording cwd. Repository agent instructions live in AGENTS.md.
 
 Steps: `send`, `wait`, `end`, `abort` (the user's Stop), `interrupt`, `stopTask`, and for codex `compact` (`thread/compact/start`) and `requeued` (a message the panel sends by itself, such as a steered one its stopped turn never read: the recorder sends it, the replay only expects the session to). Codex: a `send` while a turn runs is `turn/steer`, `interrupt` is `turn/interrupt`, `end` stops the app-server and the next step resumes the thread in a new one. `tools` declares client-defined tools (`dynamicTools`) the recorder answers with each one's `reply` (`success: false` for a refusal); the replay serves the same replies as the session's panel tools. Cursor: `end` closes the agent handle and the next `send` resumes the agent by id; `interrupt` is `run.cancel()`. agy: the recorder drives the server's own `AgySession` (its requests are the recording's `sent` lines), `interrupt` is `session/cancel`, `end` kills `agy acp` and the next `send` resumes the conversation in a new one; `tools` (and `instructions`) are served by the session's panel MCP server, each answer taped as a `toolAnswer` control (agy's update for an MCP call carries no result); each time the session finds a subagent's conversation a `subagent` control (taskId = the call, response = the conversation), each time it ends its turn on a prompt agy holds a `release` control, each time one of the panel's tasks goes to the background a `taskBackground` one and at its end a `taskEnd` one: the replay calls `checkHeld()`, `backgroundTask()` and `taskEnded()` there (its timers and the tasks' processes do not run). A task's end goes to agy as the workspace sends it: the recorder sends it once nothing runs, the replay's workspace on its own. Message and thought texts are taped whole.
 
