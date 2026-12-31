@@ -10,6 +10,7 @@ import { proxyEnv } from "../../proxy";
 import { sdkMcpServers, type NativeLaunch } from "../shared/launch";
 import type { Daemon } from "@qodercn-ai/qodercn-agent-sdk";
 import { qoderTelemetry } from "./telemetry";
+import { hasInlineThinkMarkup, inspectRoute } from "../../fingerprint/route";
 import { withTimeout } from "../../lifetime";
 
 async function startQoderDaemon(launch?: NativeLaunch) {
@@ -156,13 +157,24 @@ export class QoderSession extends EventEmitter {
       throw error;
     }
   }
-  async stopped() {
+  private stopping?: Promise<void>;
+
+  async stopped(): Promise<void> {
     this.daemonGeneration++;
     this.verified = undefined;
     const daemon = this.daemon;
     this.daemon = undefined;
-    const instance = await daemon?.catch(() => undefined);
-    await instance?.stop();
+    if (!daemon) return this.stopping ?? Promise.resolve();
+    const stop = (async () => {
+      const instance = await daemon.catch(() => undefined);
+      await instance?.stop();
+    })();
+    this.stopping = stop;
+    try {
+      await stop;
+    } finally {
+      if (this.stopping === stop) this.stopping = undefined;
+    }
   }
   setModel(model: string) {
     this.config = { ...this.config, model };
@@ -205,8 +217,8 @@ export class QoderSession extends EventEmitter {
 
   private async *run(prompt: string, abortController: AbortController) {
     const { query, tool, createSdkMcpServer } = await import("@qodercn-ai/qodercn-agent-sdk");
-    const { cwd, systemPrompt, model } = this.config;
-    const panel = this.panel;
+    const { cwd, systemPrompt, model, probeMode } = this.config;
+    const panel = probeMode ? null : this.panel;
     const tools = panel?.tools.map((t) =>
       tool(t.name, t.description, t.shape, async (args: Record<string, unknown>) => {
         try {
@@ -228,7 +240,7 @@ export class QoderSession extends EventEmitter {
         abortController,
         permissionMode: "bypassPermissions",
         allowDangerouslySkipPermissions: true,
-        model: model?.slice("qoder/".length),
+        model: model?.startsWith("qoder/") ? model.slice("qoder/".length) : model,
         resume: this.sessionId ?? undefined,
         includePartialMessages: true,
         systemPrompt: {
@@ -236,14 +248,32 @@ export class QoderSession extends EventEmitter {
           preset: "qodercli",
           append: [systemPrompt, panel?.instructions].filter(Boolean).join("\n\n"),
         },
-        mcpServers: tools
-          ? {
-              ...sdkMcpServers(this.launch?.mcpServers),
-              panel: createSdkMcpServer({ name: "panel", tools }),
-            }
-          : sdkMcpServers(this.launch?.mcpServers),
-        allowedTools: panel?.tools.map((t) => "mcp__panel__" + t.name),
-        disallowedTools: panel?.tools.some((t) => t.subagentRefusal) ? ["Agent"] : undefined,
+        mcpServers: probeMode
+          ? undefined
+          : tools
+            ? {
+                ...sdkMcpServers(this.launch?.mcpServers),
+                panel: createSdkMcpServer({ name: "panel", tools }),
+              }
+            : sdkMcpServers(this.launch?.mcpServers),
+        allowedTools: probeMode ? [] : panel?.tools.map((t) => "mcp__panel__" + t.name),
+        disallowedTools: probeMode
+          ? [
+              "Agent",
+              "Bash",
+              "Edit",
+              "Write",
+              "MultiEdit",
+              "NotebookEdit",
+              "Read",
+              "Glob",
+              "Grep",
+              "WebFetch",
+              "WebSearch",
+            ]
+          : panel?.tools.some((t) => t.subagentRefusal)
+            ? ["Agent"]
+            : undefined,
       },
     });
     try {
@@ -286,6 +316,14 @@ export class QoderSession extends EventEmitter {
     let step = 0;
     const requestedModel = this.config.model;
     const observed = new Set<string>();
+    let reasoningObserved = false;
+    let replySample = "";
+    let inlineThinkMarkup = false;
+    const noteReply = (chunk: string) => {
+      if (inlineThinkMarkup || replySample.length >= 4096) return;
+      replySample += chunk.slice(0, 4096 - replySample.length);
+      if (hasInlineThinkMarkup(replySample)) inlineThinkMarkup = true;
+    };
     try {
       for await (const f of (this.constructor as typeof QoderSession).replay?.() ??
         this.run(message, controller)) {
@@ -298,20 +336,28 @@ export class QoderSession extends EventEmitter {
             { type?: string; text?: string; thinking?: string } | undefined;
           if (d?.type === "text_delta" && d.text) {
             streamed = true;
+            noteReply(d.text);
             send({ kind: "text_delta", content: d.text });
           }
-          if (d?.type === "thinking_delta" && d.thinking)
+          if (d?.type === "thinking_delta" && d.thinking) {
+            reasoningObserved = true;
             send({ kind: "thinking_delta", content: d.thinking });
+          }
         }
         if (f.type === "assistant" || f.type === "user") {
           if (f.type === "assistant" && f.message.model) observed.add(f.message.model);
           const blocks = f.message.content;
           if (!Array.isArray(blocks)) continue;
           for (const b of blocks) {
-            if (b.type === "thinking" && typeof b.thinking === "string")
+            if (b.type === "thinking" && typeof b.thinking === "string") {
+              reasoningObserved = true;
               send({ kind: "thinking", content: b.thinking });
+            }
             if (b.type === "text" && f.type === "assistant") {
-              if (!streamed) send({ kind: "text_delta", content: b.text ?? "" });
+              if (!streamed) {
+                noteReply(b.text ?? "");
+                send({ kind: "text_delta", content: b.text ?? "" });
+              }
               streamed = false;
             }
             if (b.type === "tool_use") {
@@ -344,7 +390,15 @@ export class QoderSession extends EventEmitter {
         }
         if (f.type === "result") {
           this.sessionId = f.session_id;
-          const telemetry = qoderTelemetry(f, requestedModel, observed);
+          const route = inspectRoute({
+            env: { ...process.env, ...this.launch?.runtimeEnv, ...this.config.providerEnv },
+            proxy: this.launch?.proxy,
+          });
+          const telemetry = qoderTelemetry(f, requestedModel, observed, {
+            route,
+            reasoning: reasoningObserved ? "reasoning-present" : null,
+            inlineThinkMarkup,
+          });
           const [tokens] = telemetry.usage;
           this.usage.input_tokens += tokens.inputTokens ?? 0;
           this.usage.output_tokens += tokens.outputTokens ?? 0;

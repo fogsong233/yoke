@@ -1,4 +1,5 @@
 import { reportedTokens, turnTelemetry, usageFor } from "../../telemetry";
+import { hasInlineThinkMarkup, inspectRoute } from "../../fingerprint/route";
 import { randomBytes } from "crypto";
 import { EventEmitter } from "events";
 import { emitTool } from "../shared/tool-event";
@@ -314,6 +315,9 @@ export class AgySession extends EventEmitter {
   private textEmitted = false;
   private afterText = false;
   private thinking = "";
+  private thinkingObserved = false;
+  private replySample = "";
+  private inlineThinkMarkup = false;
   private thinkingSince = 0;
   private thinkingMs = 0;
   // agy's last usage_update (1.5.8+): tokens in the context and its window.
@@ -602,7 +606,7 @@ export class AgySession extends EventEmitter {
   }
 
   private async open(): Promise<AcpConnection> {
-    const args = this.hostTasks ? ["--dangerously-skip-permissions"] : [];
+    const args = this.hostTasks && !this.config.probeMode ? ["--dangerously-skip-permissions"] : [];
     let client: AcpConnection | null = null;
     const onLogLine = (line: string) => {
       if (client && client === this.client) this.onLogLine(line);
@@ -688,9 +692,9 @@ export class AgySession extends EventEmitter {
   // What session/new, resume and load are given: the panel's tools as an
   // MCP server and its instructions appended to agy's system prompt.
   private async sessionParams(): Promise<{ mcpServers: StdioServer[]; _meta: Obj }> {
-    if (!this.hostTasks) {
+    if (!this.hostTasks || this.config.probeMode) {
       return {
-        mcpServers: acpStdioServers(this.launch?.mcpServers),
+        mcpServers: this.config.probeMode ? [] : acpStdioServers(this.launch?.mcpServers),
         _meta: { antigravity: { systemPrompt: { append: this.config.systemPrompt ?? "" } } },
       };
     }
@@ -951,7 +955,11 @@ export class AgySession extends EventEmitter {
       // agy ends the prompt it holds as this one goes in.
       this.heldPrompt = 0;
       this.prompting = true;
-      const approve = this.hostTasks ? approveHostTool : this.launch?.approve;
+      const approve = this.config.probeMode
+        ? undefined
+        : this.hostTasks
+          ? approveHostTool
+          : this.launch?.approve;
       if (approve) {
         this.permissions = new AcpPermissions("agy", this.sessionId, approve, (id) => {
           const call = this.calls.get(id);
@@ -972,13 +980,21 @@ export class AgySession extends EventEmitter {
       if (client === this.client) {
         this.countUsage(res.usage);
         const u = res.usage;
+        const reasoning =
+          u?.thoughtTokens || this.thinkingObserved ? ("reasoning-present" as const) : null;
+        const route = inspectRoute({
+          env: { ...process.env, ...this.launch?.runtimeEnv, ...this.config.providerEnv },
+          proxy: this.launch?.proxy,
+        });
+        const anomalies =
+          this.inlineThinkMarkup && !reasoning ? (["inline-think-markup"] as const) : undefined;
         this.emit(
           "turnTelemetry",
           turnTelemetry(
             "agy",
             "acp",
             requestedModel,
-            null,
+            requestedModel ? agyModelId(requestedModel) : null,
             [
               usageFor(
                 null,
@@ -991,10 +1007,11 @@ export class AgySession extends EventEmitter {
                 }),
               ),
             ],
-            [],
+            this.applied.model ? [this.applied.model] : [],
             res.stopReason,
-            u?.thoughtTokens ? "reasoning-present" : null,
+            reasoning,
             held ? "prompt-with-wakeups" : "turn",
+            { route, ...(anomalies && { anomalies }) },
           ),
         );
       }
@@ -1122,6 +1139,9 @@ export class AgySession extends EventEmitter {
     this.textEmitted = false;
     this.afterText = false;
     this.thinking = "";
+    this.thinkingObserved = false;
+    this.replySample = "";
+    this.inlineThinkMarkup = false;
     this.retryActivity = null;
   }
 
@@ -1502,6 +1522,10 @@ export class AgySession extends EventEmitter {
 
   private text(delta: string): void {
     if (!delta) return;
+    if (!this.inlineThinkMarkup && this.replySample.length < 4096) {
+      this.replySample += delta.slice(0, 4096 - this.replySample.length);
+      if (hasInlineThinkMarkup(this.replySample)) this.inlineThinkMarkup = true;
+    }
     this.flushThought();
     let content = delta;
     // Text after a tool call or a thought is a new paragraph.
@@ -1513,6 +1537,7 @@ export class AgySession extends EventEmitter {
 
   private thought(delta: string): void {
     if (!delta) return;
+    this.thinkingObserved = true;
     if (!this.thinking) this.thinkingSince = Date.now();
     this.thinking += delta;
     this.afterText = false;

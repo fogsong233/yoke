@@ -1,4 +1,5 @@
 import { claudeTelemetry, ClaudeUsageTotals } from "./telemetry";
+import { hasInlineThinkMarkup, inspectRoute } from "../../fingerprint/route";
 import {
   backgroundTaskLabel,
   extractToolInput,
@@ -172,6 +173,9 @@ export class ClaudeSession extends EventEmitter {
   private readonly observedModels = new Set<string>();
   private readonly modelUsageTotals = new ClaudeUsageTotals();
   private reasoningStructure: "signature-present" | "reasoning-present" | null = null;
+  private replySample = "";
+  private inlineThinkMarkup = false;
+  private streamedTextInStep = false;
   private turnThinking: ThinkingStats = { tokens: 0, durationMs: 0 };
   // Subagent parent-child tracking: SDK only gives us flat task events, so we
   // reconstruct the hierarchy from tool_use IDs to route nested events correctly.
@@ -687,6 +691,9 @@ export class ClaudeSession extends EventEmitter {
     this.initModel = undefined;
     this.observedModels.clear();
     this.reasoningStructure = null;
+    this.replySample = "";
+    this.inlineThinkMarkup = false;
+    this.streamedTextInStep = false;
     this.modelUsageTotals.reset();
     this.iterating = false;
     this.processing = false;
@@ -1374,6 +1381,11 @@ export class ClaudeSession extends EventEmitter {
 
       if (blockType === "thinking") {
         const text = b.thinking as string;
+        if (typeof b.signature === "string" && b.signature.length > 0) {
+          this.reasoningStructure = "signature-present";
+        } else if (this.reasoningStructure === null) {
+          this.reasoningStructure = "reasoning-present";
+        }
         const durationMs = this.thinkingStartedAt ? Date.now() - this.thinkingStartedAt : undefined;
         this.thinkingStartedAt = 0;
         if (durationMs != null) this.turnThinking.durationMs += durationMs;
@@ -1388,6 +1400,7 @@ export class ClaudeSession extends EventEmitter {
       } else if (blockType === "text") {
         const text = (b.text as string)?.trim();
         if (text) {
+          if (!this.streamedTextInStep) this.noteReplyText(text);
           this.emit("event", { kind: "text", content: text, step });
         }
       } else if (blockType === "tool_use") {
@@ -1536,6 +1549,7 @@ export class ClaudeSession extends EventEmitter {
 
     if (eventType === "message_start") {
       this.thinkingInCall = false;
+      this.streamedTextInStep = false;
       const m = (
         event as unknown as { message?: { model?: string; usage?: Record<string, number> } }
       ).message;
@@ -1576,6 +1590,8 @@ export class ClaudeSession extends EventEmitter {
       } else if (deltaType === "text_delta") {
         const text = delta.text as string;
         if (text) {
+          this.streamedTextInStep = true;
+          this.noteReplyText(text);
           this.emit("event", { kind: "text_delta", content: text });
         }
       }
@@ -1593,6 +1609,16 @@ export class ClaudeSession extends EventEmitter {
     if (result.num_turns === 0 && result.origin && this.expectingTurn && this.awaitingFirstOutput) {
       return;
     }
+    const effectiveEnv = {
+      ...process.env,
+      ...this.launch?.runtimeEnv,
+      ...this.config.providerEnv,
+    };
+    const route = inspectRoute({
+      env: effectiveEnv,
+      proxy: this.launch?.proxy,
+      baseUrlVars: ["ANTHROPIC_BASE_URL"],
+    });
     this.emit(
       "turnTelemetry",
       claudeTelemetry(
@@ -1601,10 +1627,14 @@ export class ClaudeSession extends EventEmitter {
         this.observedModels,
         this.reasoningStructure,
         modelUsage,
+        { route, inlineThinkMarkup: this.inlineThinkMarkup },
       ),
     );
     this.observedModels.clear();
     this.reasoningStructure = null;
+    this.replySample = "";
+    this.inlineThinkMarkup = false;
+    this.streamedTextInStep = false;
     if (msg.subtype === "success") {
       const usage = result.usage as Record<string, number> | undefined;
       if (usage) {
@@ -1867,20 +1897,29 @@ export class ClaudeSession extends EventEmitter {
     return session;
   }
 
+  private noteReplyText(text: string): void {
+    if (this.inlineThinkMarkup || this.replySample.length >= 4096) return;
+    this.replySample += text.slice(0, 4096 - this.replySample.length);
+    if (hasInlineThinkMarkup(this.replySample)) this.inlineThinkMarkup = true;
+  }
+
   private buildOptions(sdk: SdkModule): Options {
+    const probe = Boolean(this.config.probeMode);
     const opts: Options = {
       cwd: this.config.cwd,
       abortController: this.abortController ?? undefined,
-      systemPrompt: {
-        type: "preset" as const,
-        preset: "claude_code" as const,
-        append: [WAKEUP_NOTE, this.config.systemPrompt].filter(Boolean).join("\n\n"),
-      },
-      skills: "all",
+      systemPrompt: probe
+        ? (this.config.systemPrompt ?? "")
+        : {
+            type: "preset" as const,
+            preset: "claude_code" as const,
+            append: [WAKEUP_NOTE, this.config.systemPrompt].filter(Boolean).join("\n\n"),
+          },
+      skills: probe ? [] : "all",
       includePartialMessages: true,
-      forwardSubagentText: true,
-      settingSources: ["user", "project", "local"],
-      disallowedTools: DISALLOWED_TOOLS,
+      forwardSubagentText: !probe,
+      settingSources: probe ? [] : ["user", "project", "local"],
+      ...(probe ? { tools: [] } : { disallowedTools: DISALLOWED_TOOLS }),
       // No fallbackModel: if the model is overloaded, fail rather than
       // silently downgrading.
     };
@@ -1904,7 +1943,7 @@ export class ClaudeSession extends EventEmitter {
       // Fable 5 / Opus 4.7+ omit thinking text by default, so a long think
       // (minutes at high effort) looks like a hang. Request summarized
       // thinking so the UI can stream reasoning progress.
-      if (supportsAdaptiveThinking(this.config.model)) {
+      if (supportsAdaptiveThinking(this.config.model) && (!probe || this.config.effort)) {
         opts.thinking = { type: "adaptive", display: "summarized" };
       }
     }
@@ -1931,8 +1970,8 @@ export class ClaudeSession extends EventEmitter {
         ...this.config.providerEnv,
       });
     }
-    if (this.launch?.mcpServers) opts.mcpServers = sdkMcpServers(this.launch.mcpServers);
-    if (this.panelTools) {
+    if (this.launch?.mcpServers && !probe) opts.mcpServers = sdkMcpServers(this.launch.mcpServers);
+    if (this.panelTools && !probe) {
       // The CLI cuts an MCP server's instructions, and each tool's
       // description, at this many characters (2048 unless set).
       opts.env = {
@@ -1940,7 +1979,7 @@ export class ClaudeSession extends EventEmitter {
         CLAUDE_CODE_MAX_MCP_DESCRIPTION_LENGTH: String(MCP_TEXT_LIMIT),
       };
     }
-    const panelTools = this.panelTools?.tools ?? [];
+    const panelTools = probe ? [] : (this.panelTools?.tools ?? []);
     if (this.panelTools && panelTools.length && sdk.createSdkMcpServer && sdk.tool) {
       const { createSdkMcpServer, tool } = sdk;
       opts.mcpServers = {
@@ -1968,7 +2007,7 @@ export class ClaudeSession extends EventEmitter {
       };
     }
     const refused = new Map<string, string>();
-    for (const t of this.panelTools?.tools ?? []) {
+    for (const t of panelTools) {
       if (t.subagentRefusal) refused.set(`mcp__panel__${t.name}`, t.subagentRefusal);
     }
     if (refused.size > 0) {

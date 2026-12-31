@@ -112,6 +112,7 @@ function nativeConfig(spec: SessionSpec, panelInstructions?: string): SessionCon
     systemPrompt: spec.systemPrompt,
     providerEnv: spec.env && { ...spec.env },
     panelInstructions,
+    ...(spec.probeMode && { probeMode: true }),
   };
 }
 

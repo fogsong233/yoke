@@ -164,3 +164,44 @@ it("keeps restricted panel tools on the parent and respects an explicit shell pa
     disallowedTools: ["Agent"],
   });
 });
+
+it("passes unprefixed model id and empty tools in probeMode, and awaits daemon stop across abort()", async () => {
+  vi.stubEnv("VITEST", undefined);
+  let releaseStop!: () => void;
+  let stopFinished = false;
+  let stopStarted!: () => void;
+  const stopStartedPromise = new Promise<void>((res) => {
+    stopStarted = res;
+  });
+  vi.mocked(startDaemon).mockResolvedValueOnce({
+    state: "ready",
+    stop: vi.fn(() => {
+      stopStarted();
+      return new Promise<void>((res) => {
+        releaseStop = () => {
+          stopFinished = true;
+          res();
+        };
+      });
+    }),
+    getUsageInfo: vi.fn(() => Promise.resolve({ userQuota: { remaining: 3, total: 5 } })),
+  } as unknown as Awaited<ReturnType<typeof startDaemon>>);
+  const session = new QoderSession({
+    cwd: process.cwd(),
+    backend: "qoder",
+    model: "qmodel_latest",
+    probeMode: true,
+  });
+  await session.send("hi");
+  expect(vi.mocked(query).mock.calls[0]?.[0].options).toMatchObject({
+    model: "qmodel_latest",
+    allowedTools: [],
+  });
+  session.abort();
+  const stopPromise = session.stopped();
+  await stopStartedPromise;
+  expect(stopFinished).toBe(false);
+  releaseStop();
+  await stopPromise;
+  expect(stopFinished).toBe(true);
+});

@@ -1,4 +1,13 @@
-import { label, reportedTokens, tokenFields, turnTelemetry, usageFor } from "../../telemetry";
+import {
+  label,
+  reportedTokens,
+  tokenFields,
+  turnTelemetry,
+  usageFor,
+  type FingerprintAnomaly,
+  type FingerprintEvidence,
+  type FingerprintRoute,
+} from "../../telemetry";
 
 export function qoderTelemetry(
   result: {
@@ -14,6 +23,11 @@ export function qoderTelemetry(
   },
   requested?: string,
   observed: ReadonlySet<string> = new Set(),
+  extra?: {
+    route?: FingerprintRoute;
+    reasoning?: FingerprintEvidence["reasoning"];
+    inlineThinkMarkup?: boolean;
+  },
 ) {
   const upstream = result.usage;
   const tokens = reportedTokens({
@@ -29,13 +43,26 @@ export function qoderTelemetry(
     tokenFields.every((key) => tokens[key] === 0 || tokens[key] === null);
   const reportedModel = observed.size === 1 ? [...observed][0] : null;
   const model = reportedModel === "auto" ? null : label(reportedModel);
+  const rawExpected = requested?.startsWith("qoder/")
+    ? requested.slice("qoder/".length)
+    : requested;
+  const expected = rawExpected && rawExpected !== "auto" ? label(rawExpected) : null;
+  const reasoning = extra?.reasoning ?? null;
+  const anomalies: FingerprintAnomaly[] = [];
+  if (extra?.inlineThinkMarkup && !reasoning) anomalies.push("inline-think-markup");
   return turnTelemetry(
     "qoder",
     "agent-sdk",
     requested,
-    null,
+    expected,
     [usageFor(model, padded ? reportedTokens() : tokens)],
     observed,
     result.stop_reason,
+    reasoning,
+    "turn",
+    {
+      ...(extra?.route && { route: extra.route }),
+      ...(anomalies.length > 0 && { anomalies }),
+    },
   );
 }

@@ -1,12 +1,14 @@
 import {
   addTokens,
   count,
+  label,
   reportedTokens,
   turnTelemetry,
   uncachedInput,
   usageFor,
   type Tokens,
 } from "../../telemetry";
+import { hasInlineThinkMarkup, inspectRoute } from "../../fingerprint/route";
 import type {
   RateLimitSnapshot,
   RateLimitWindow,
@@ -122,7 +124,11 @@ export class CodexSession extends EventEmitter {
   private measuredTokens?: Tokens;
   private usageWatermark: number | null = null;
   private measuredModel?: string;
+  private observedModel?: string;
+  private observedProvider?: string;
   private reasoningObserved = false;
+  private replySample = "";
+  private inlineThinkMarkup = false;
   private turnStartedAt = 0;
   private interruptRequested = false;
   private interruptSent = false;
@@ -266,6 +272,7 @@ export class CodexSession extends EventEmitter {
     this.config.model = model;
     this.config.effort = effort;
     this.config.fast = fast || undefined;
+    this.observedModel = undefined;
   }
 
   setGoal(goal: string | null): void {
@@ -398,13 +405,16 @@ export class CodexSession extends EventEmitter {
   private threadParams(extra: Record<string, unknown> = {}): Record<string, unknown> {
     const model = this.config.model;
     const window = model ? codexContextWindow(model, this.models?.()) : null;
-    const additionalMcp = Object.entries(this.launch?.mcpServers ?? {}).map(([name, server]) => {
-      if (server.transport !== "stdio") throw new Error("Expected a stdio MCP bridge for Codex");
-      return [
-        name,
-        { command: server.command, args: server.args, env: server.env, required: true },
-      ];
-    });
+    const additionalMcp = this.config.probeMode
+      ? []
+      : Object.entries(this.launch?.mcpServers ?? {}).map(([name, server]) => {
+          if (server.transport !== "stdio")
+            throw new Error("Expected a stdio MCP bridge for Codex");
+          return [
+            name,
+            { command: server.command, args: server.args, env: server.env, required: true },
+          ];
+        });
     if (additionalMcp.length)
       extra = {
         ...extra,
@@ -413,7 +423,7 @@ export class CodexSession extends EventEmitter {
     return {
       cwd: this.config.cwd,
       ...(model && { model: codexModelId(model) }),
-      sandbox: "danger-full-access",
+      sandbox: this.config.probeMode ? "read-only" : "danger-full-access",
       approvalPolicy: "never",
       serviceTier: this.serviceTier(),
       ...((window || Object.keys(extra).length) && {
@@ -444,6 +454,7 @@ export class CodexSession extends EventEmitter {
           excludeTurns: true,
         });
         if (res.thread.id !== this.sessionId) throw new Error("Codex resumed a different thread.");
+        this.noteThreadMetadata(res);
         return this.sessionId;
       } catch (e) {
         // MCP startup errors can also contain "thread not found". Only
@@ -475,14 +486,19 @@ export class CodexSession extends EventEmitter {
     // Keep per-turn grants out of the immutable tool set persisted on the thread.
     const stable = this.panelTools?.tools.filter((t) => !t.transient);
     const dynamic =
-      this.config.task || !stable?.length || !this.panelTools
+      this.config.probeMode || this.config.task || !stable?.length || !this.panelTools
         ? null
         : { ...this.panelTools, tools: stable };
     this.initialInstructions = dynamic?.instructions;
     this.dynamicReporting = !!dynamic?.workerReporting;
-    const config = this.needsBridge() ? await this.workerBridge(client, null) : {};
+    const config =
+      !this.config.probeMode && this.needsBridge() ? await this.workerBridge(client, null) : {};
     const definitions = toolDefinitions(dynamic?.tools ?? []);
-    const res = await client.request<{ thread: CodexThread }>("thread/start", {
+    const res = await client.request<{
+      thread: CodexThread;
+      model?: string;
+      modelProvider?: string;
+    }>("thread/start", {
       ...this.threadParams(config),
       ...(dynamic && {
         developerInstructions: dynamic.instructions,
@@ -494,6 +510,7 @@ export class CodexSession extends EventEmitter {
           developerInstructions: this.config.systemPrompt,
         }),
     });
+    this.noteThreadMetadata(res);
     if (this.client === client) {
       this.installed = {
         threadId: res.thread.id,
@@ -508,7 +525,11 @@ export class CodexSession extends EventEmitter {
     const backoff = [50, 150, 300, 500, 1000];
     for (;;) {
       try {
-        return await client.request<{ thread: CodexThread }>("thread/resume", params);
+        return await client.request<{
+          thread: CodexThread;
+          model?: string;
+          modelProvider?: string;
+        }>("thread/resume", params);
       } catch (e) {
         const wait = backoff.shift();
         if (
@@ -526,6 +547,7 @@ export class CodexSession extends EventEmitter {
   }
 
   private needsBridge() {
+    if (this.config.probeMode) return false;
     return this.config.task
       ? !!this.panelTools
       : (!!this.panelTools?.workerReporting && !this.dynamicReporting) ||
@@ -787,6 +809,8 @@ export class CodexSession extends EventEmitter {
 
   private detach(): void {
     this.client = null;
+    this.observedModel = undefined;
+    this.observedProvider = undefined;
     this.closeBridge();
     this.runningCommands.clear();
     this.runningAgents.clear();
@@ -810,6 +834,8 @@ export class CodexSession extends EventEmitter {
     this.measuredTokens = undefined;
     this.measuredModel = this.config.model;
     this.reasoningObserved = false;
+    this.replySample = "";
+    this.inlineThinkMarkup = false;
     this.generation++;
     this.busy = true;
     this.turnId = null;
@@ -833,20 +859,37 @@ export class CodexSession extends EventEmitter {
   // on that event and checks isRunning.
   private endTurn(terminal?: StreamEvent, stopReason?: CodexTurn["status"]): void {
     if (this.measuredTokens || this.turnStarted) {
+      const expected = this.measuredModel ? codexModelId(this.measuredModel) : null;
+      const route = inspectRoute({
+        env: this.env(),
+        proxy: this.launch?.proxy,
+        baseUrlVars: ["OPENAI_BASE_URL", "OPENAI_API_BASE"],
+        reportedProvider: this.observedProvider,
+      });
+      const reasoning =
+        this.reasoningObserved || (this.measuredTokens?.reasoningTokens ?? 0) > 0
+          ? ("reasoning-present" as const)
+          : null;
+      const anomalies =
+        this.inlineThinkMarkup && !reasoning ? (["inline-think-markup"] as const) : undefined;
       this.emit(
         "turnTelemetry",
         turnTelemetry(
           "codex",
           "app-server",
           this.measuredModel,
-          null,
-          [usageFor(null, this.measuredTokens ?? reportedTokens())],
-          [],
+          expected,
+          [usageFor(this.observedModel ?? null, this.measuredTokens ?? reportedTokens())],
+          this.observedModel ? [this.observedModel] : [],
           stopReason,
-          this.reasoningObserved ? "reasoning-present" : null,
+          reasoning,
+          "turn",
+          { route, ...(anomalies && { anomalies }) },
         ),
       );
     }
+    this.replySample = "";
+    this.inlineThinkMarkup = false;
     this.measuredTokens = undefined;
     this.turnStarted = false;
     this.busy = false;
@@ -1027,6 +1070,17 @@ export class CodexSession extends EventEmitter {
       return;
     }
     switch (method) {
+      case "thread/started":
+        this.noteThreadMetadata(params);
+        break;
+      case "thread/settings/updated": {
+        const settings = asRecord(params.threadSettings);
+        const model = label(settings.model);
+        const provider = label(settings.modelProvider);
+        if (model) this.observedModel = model;
+        if (provider) this.observedProvider = provider;
+        break;
+      }
       case "thread/goal/updated": {
         const status = asRecord(params.goal).status;
         this.goalMayRun = status !== "complete" && status !== "completed";
@@ -1104,9 +1158,25 @@ export class CodexSession extends EventEmitter {
     }
   }
 
+  private noteThreadMetadata(source: {
+    model?: unknown;
+    modelProvider?: unknown;
+    thread?: unknown;
+  }): void {
+    const thread = asRecord(source.thread);
+    const model = label(source.model) ?? label(thread.model);
+    const provider = label(source.modelProvider) ?? label(thread.modelProvider);
+    if (model) this.observedModel = model;
+    if (provider) this.observedProvider = provider;
+  }
+
   // Several agent messages in a turn are paragraphs of one reply.
   private text(itemId: string, delta: string): void {
     if (!delta) return;
+    if (!this.inlineThinkMarkup && this.replySample.length < 4096) {
+      this.replySample += delta.slice(0, 4096 - this.replySample.length);
+      if (hasInlineThinkMarkup(this.replySample)) this.inlineThinkMarkup = true;
+    }
     const sent = this.itemText.get(itemId);
     const lead = sent === undefined && this.textEmitted ? "\n\n" : "";
     this.itemText.set(itemId, (sent ?? 0) + delta.length);

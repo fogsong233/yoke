@@ -290,6 +290,8 @@ export interface SessionSpec {
   readonly mcpServers?: Readonly<Record<string, McpServerSpec>>;
   readonly env?: Readonly<Record<string, string>>;
   readonly account?: string;
+  /** Isolated probe session: disables tools, user settings files and heavy system prompt presets. */
+  readonly probeMode?: boolean;
 }
 
 export interface SessionPatch {
