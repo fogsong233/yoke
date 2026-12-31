@@ -6,7 +6,7 @@ import { validAck, windowEnd } from "yoke-wire/transfer/core";
 import { MultiplexPeer } from "yoke-wire/transport/multiplex";
 import { encodePeerPacket, receivePeerPacket } from "yoke-wire/transport/peer-packet";
 import { blockSize, transferWindow, type Block, type RtcFactory } from "yoke-wire/transport/peer";
-import { PeerPool, untilAborted } from "yoke-wire/transport/pool";
+import { PeerPool, untilAborted, type PooledPath } from "yoke-wire/transport/pool";
 import { channelClient, peerId } from "yoke-wire/transport/pooled-client";
 import {
   dedicatedSurfacePeer,
@@ -22,7 +22,8 @@ import {
   type Route,
   type StatusCallback,
 } from "yoke-wire/transport/route";
-import { connectPooledSurface, type ConnectSurfacePeer } from "../surface/transport";
+import type { ConnectSurfacePeer, SurfacePeer } from "../surface/transport";
+import type { SurfacePeerRef, SurfaceTarget } from "../surface/types";
 import { responseFailure } from "./peer-http";
 
 type BrowserPath = Pick<MultiplexPeer, "route" | "available" | "open" | "close"> & {
@@ -343,6 +344,45 @@ function inputSender(path: BrowserPath, channel: ReturnType<BrowserPath["open"]>
   };
 }
 
+export function connectPooledSurface<Path extends PooledPath>(
+  acquire: (hostId: string) => ReturnType<PeerPool<string, Path>["acquire"]>,
+  attach: (
+    path: Path,
+    target: SurfaceTarget,
+    receive: (packet: unknown) => void,
+    disconnected: () => void,
+    signal: AbortSignal,
+  ) => Promise<
+    (() => void) | { close(): void; ref: SurfacePeerRef; sendInput?: SurfacePeer["sendInput"] }
+  >,
+): ConnectSurfacePeer {
+  return async (target, receive, disconnected, signal) => {
+    const lease = acquire(target.hostId);
+    let detach: (() => void) | undefined;
+    const release = () => lease.close();
+    const close = () => {
+      signal.removeEventListener("abort", release);
+      detach?.();
+      release();
+    };
+    signal.addEventListener("abort", release, { once: true });
+    try {
+      const path = await lease.ready(undefined, signal);
+      const stream = await attach(path, target, receive, disconnected, signal);
+      detach = typeof stream === "function" ? stream : () => stream.close();
+      signal.throwIfAborted();
+      return {
+        route: path.route,
+        close,
+        ...(typeof stream === "function" ? {} : { ref: stream.ref, sendInput: stream.sendInput }),
+      };
+    } catch (error) {
+      close();
+      throw error;
+    }
+  };
+}
+
 const pooledSurface = connectPooledSurface<BrowserPath>(
   (host) => pool.acquire(host, dial({ surfaceHost: host }, host)),
   async (path, _target, receive, disconnected, signal) => {
@@ -411,7 +451,6 @@ async function connectSurfaceMedia(
       : await lease!.ready(undefined, signal);
     if (closed) dedicated?.close();
     signal.throwIfAborted();
-    options?.selected?.(path.route);
     const label = peerId();
     channel = path.open(
       label,

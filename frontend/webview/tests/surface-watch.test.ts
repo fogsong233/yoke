@@ -111,7 +111,7 @@ function fixture() {
 
 afterEach(() => vi.useRealTimers());
 
-it("shares exactly one outstanding full snapshot across two views of the same desktop", () => {
+it("shares the initial and subsequent full snapshots across two views of the same desktop", () => {
   vi.useFakeTimers();
   const replies: Array<(packet: unknown) => void> = [];
   const transport = createSurfaceTransport({
@@ -129,6 +129,7 @@ it("shares exactly one outstanding full snapshot across two views of the same de
   });
   const first = transport.watch(target, vi.fn(), { surface, onControl: vi.fn() });
   const second = transport.watch(target, vi.fn(), { surface, onControl: vi.fn() });
+  expect(replies).toHaveLength(1);
   const settled = vi.fn();
   for (let seq = 1; seq <= 4; seq++) {
     expect(first.snapshot(undefined, settled)).toBe(true);

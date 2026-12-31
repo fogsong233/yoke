@@ -14,6 +14,8 @@ import {
 const model = vi.hoisted(() => ({
   notify: vi.fn<(data: Uint8Array) => boolean>(() => true),
   ready: undefined as (() => void) | undefined,
+  readyByRoute: new Map<string, () => void>(),
+  closed: vi.fn<(route: string) => void>(),
   disconnect: undefined as (() => void) | undefined,
   openChannel: vi.fn<() => Promise<void>>(() => Promise.resolve()),
 }));
@@ -51,12 +53,14 @@ vi.mock("yoke-wire/transport/multiplex", () => ({
           this.connection.iceConnectionState = "connected";
           resolve();
         };
+        model.readyByRoute.set(this.route, model.ready);
       });
     }
     close() {
       if (!this.available) return;
       this.available = false;
       this.connection.iceConnectionState = "closed";
+      model.closed(this.route);
       this.ended();
     }
   },
@@ -64,6 +68,8 @@ vi.mock("yoke-wire/transport/multiplex", () => ({
 
 afterEach(() => {
   closePeerConnections();
+  model.readyByRoute.clear();
+  model.closed.mockClear();
   syncPeerWorkspaces([], [], false);
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -238,7 +244,7 @@ it.each([401, 403])(
   },
 );
 
-it("tries TURN when the selected direct path loses its surface channel before ready", async () => {
+it("keeps the TURN candidate when direct loses its surface channel before the first frame", async () => {
   vi.useFakeTimers();
   vi.stubGlobal(
     "RTCPeerConnection",
@@ -285,17 +291,19 @@ it("tries TURN when the selected direct path loses its surface channel before re
   });
   try {
     await vi.advanceTimersByTimeAsync(0);
-    expect(offers).toEqual(["direct"]);
-    model.ready!();
-    await vi.advanceTimersByTimeAsync(0);
     expect(offers).toEqual(["direct", "relay"]);
+    model.readyByRoute.get("direct")!();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(model.closed.mock.calls).toEqual([["direct"]]);
     expect(send).not.toHaveBeenCalled();
-    model.ready!();
+    model.readyByRoute.get("relay")!();
     await vi.advanceTimersByTimeAsync(0);
     expect(send).toHaveBeenCalledExactlyOnceWith(
-      expect.objectContaining({ type: "surface_watch", tier: "relay" }),
+      expect.objectContaining({ type: "surface_watch", tier: "relay", candidate: true }),
     );
+    expect(model.closed.mock.calls).toEqual([["direct"]]);
   } finally {
     watch.close();
   }
+  expect(model.closed.mock.calls).toEqual([["direct"], ["relay"]]);
 });

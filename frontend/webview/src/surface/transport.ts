@@ -11,7 +11,7 @@ import * as K from "yoke-wire/kernel/bindings";
 import { kernel } from "yoke-wire/kernel/runtime";
 import { peerId } from "yoke-wire/transport/pooled-client";
 import { LinkLost, PeerFailure, type Route } from "yoke-wire/transport/route";
-import { untilAborted, type PeerPool, type PooledPath } from "yoke-wire/transport/pool";
+import { untilAborted } from "yoke-wire/transport/pool";
 import { monitorVideo, type ObserveVideo, type probeVideoFrame } from "../transport/desktop-video";
 import { connectLanSurface } from "./lan";
 import {
@@ -139,48 +139,8 @@ export type ConnectSurfacePeer = (
     stream?: "av" | "video";
     kind?: SurfaceInfo["kind"];
     route?: Route;
-    selected?: (route: Route) => void;
   },
 ) => Promise<SurfacePeer>;
-
-export function connectPooledSurface<Path extends PooledPath>(
-  acquire: (hostId: string) => ReturnType<PeerPool<string, Path>["acquire"]>,
-  attach: (
-    path: Path,
-    target: SurfaceTarget,
-    receive: ReceivePacket,
-    disconnected: () => void,
-    signal: AbortSignal,
-  ) => Promise<
-    (() => void) | { close(): void; ref: SurfacePeerRef; sendInput?: SurfacePeer["sendInput"] }
-  >,
-): ConnectSurfacePeer {
-  return async (target, receive, disconnected, signal) => {
-    const lease = acquire(target.hostId);
-    let detach: (() => void) | undefined;
-    const release = () => lease.close();
-    const close = () => {
-      signal.removeEventListener("abort", release);
-      detach?.();
-      release();
-    };
-    signal.addEventListener("abort", release, { once: true });
-    try {
-      const path = await lease.ready(undefined, signal);
-      const stream = await attach(path, target, receive, disconnected, signal);
-      detach = typeof stream === "function" ? stream : () => stream.close();
-      signal.throwIfAborted();
-      return {
-        route: path.route,
-        close,
-        ...(typeof stream === "function" ? {} : { ref: stream.ref, sendInput: stream.sendInput }),
-      };
-    } catch (error) {
-      close();
-      throw error;
-    }
-  };
-}
 
 interface Options {
   center: SurfaceCenter;
@@ -420,9 +380,9 @@ function watchRemote(
     if (!sendWatch(next)) return;
     receive({ type: "route", tier: next, ...(peer?.connection?.lan && { lan: true }) });
     if (next === "server") {
-      const { projection, revision } = events.snapshotState();
-      if (projection === undefined) write({ type: "surface_snapshot", ...target });
-      else if (projection === "active") snapshot(revision);
+      const { kind, projection, revision } = events.snapshotState();
+      if (kind === "desktop" || projection === "active") snapshot(revision);
+      else if (!projection) write({ type: "surface_snapshot", ...target });
     }
   }
 
@@ -488,10 +448,10 @@ function watchRemote(
         if (packet.requestId !== watchId || (tier === "server" && packet.code === "media")) return;
         if (peer) peer.lost(packet.code);
         else if (packet.code !== "media") {
-          clearTimeout(retryTimer);
           recovery.step(K.VIDEO_DENIED);
           invalidateReplies();
           tier = undefined;
+          stopPeer();
           if (!unwatch()) disconnect();
           else receive({ type: "disconnected" });
           receive({ type: "error", operation: "surface_watch", code: packet.code });
@@ -558,6 +518,7 @@ function watchRemote(
     const desktop = kind === "desktop" && stream === "video";
     const racing = desktop || (kind === "android" && stream !== undefined);
     const dial = connectPeer;
+    let staged = false;
     if (racing) {
       if (lan) open("lan");
       open("direct");
@@ -568,6 +529,7 @@ function watchRemote(
       if (peer === attempt || !attempt.connection || !attempts.has(attempt)) return;
       recovery.step(K.VIDEO_FRAME);
       attempt.monitor?.decoded();
+      attempt.requestId = undefined;
       peer = attempt;
       provisional = undefined;
       attempt.probe?.abort();
@@ -624,7 +586,7 @@ function watchRemote(
       }
       if (action === K.VIDEO_STOP) return;
       if (!background) advertise("server");
-      else if (!sendWatch("server")) return;
+      else if (staged && !sendWatch("server")) return;
       if (action === K.VIDEO_WAIT && online) {
         retryTimer = setTimeout(() => {
           if (recovery.step(K.VIDEO_TIMER) === K.VIDEO_DIAL) negotiate();
@@ -687,6 +649,7 @@ function watchRemote(
       if (route === "lan") {
         const requestId = peerId();
         watchSent = true;
+        staged = true;
         const timeout = AbortSignal.any([
           signal,
           AbortSignal.timeout(kernel().peerDialMs(K.DIRECT)),
@@ -750,6 +713,7 @@ function watchRemote(
             if (connection.ref) {
               const requestId = (attempt.requestId = peerId());
               watchSent = true;
+              staged = true;
               if (
                 !write({
                   type: "surface_watch",

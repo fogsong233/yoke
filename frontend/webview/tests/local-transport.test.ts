@@ -3,7 +3,6 @@ import { VIDEO_STALL_MS } from "yoke-wire/kernel/bindings";
 import { PeerPool } from "yoke-wire/transport/pool";
 import { LinkLost, type Route } from "yoke-wire/transport/route";
 import {
-  connectPooledSurface,
   createSurfaceTransport,
   detectLocalNode,
   type ConnectSurfacePeer,
@@ -17,6 +16,7 @@ import type {
   SurfaceInfo,
   SurfaceRequest,
 } from "../src/surface/types";
+import { connectPooledSurface } from "../src/transport/browser-peer-pool";
 
 const anyWatchId: unknown = expect.stringMatching(/^\S{1,256}$/);
 const local = { hostId: "phone", surfaceId: "android:screen" };
@@ -546,15 +546,18 @@ it.each(["mismatch leaves", "compatible stays", "compatible leaves", "pending st
     vi.useFakeTimers();
     const central = center();
     const close = vi.fn();
+    const closeRelay = vi.fn();
     const connectPeer = vi
       .fn<ConnectSurfacePeer>()
-      .mockResolvedValue({ route: "direct", close, media: desktopMedia });
+      .mockResolvedValueOnce({ route: "direct", close, media: desktopMedia })
+      .mockResolvedValueOnce({ route: "relay", close: closeRelay });
     const transport = createSurfaceTransport({ center: central.link, connectPeer });
     const open = () => transport.watch(monitor, vi.fn(), { surface: desktop, onControl: vi.fn() });
     const first = open();
     const second = open();
     await vi.advanceTimersByTimeAsync(0);
     first.videoFrame!(desktopMedia, "compatible");
+    expect(closeRelay).toHaveBeenCalledOnce();
     if (caseName !== "pending stays") second.videoFrame!(desktopMedia, "compatible");
     first.videoFrame!(desktopMedia, "mismatch");
     if (caseName === "mismatch leaves" || caseName === "pending stays") first.close();
@@ -579,10 +582,15 @@ it("redials a lost desktop without replacing its snapshot watch on failed attemp
   const central = center();
   const seen = vi.fn<(event: SurfaceEvent) => void>();
   const first = { route: "direct" as const, close: vi.fn(), media: desktopMedia };
-  const second = { route: "relay" as const, close: vi.fn() };
+  const firstRelay = { route: "relay" as const, close: vi.fn() };
+  const turnMedia = { getTracks: () => desktopMedia.getTracks() } as unknown as MediaStream;
+  const second = { route: "relay" as const, close: vi.fn(), media: turnMedia };
   const connectPeer = vi
     .fn<ConnectSurfacePeer>()
     .mockResolvedValueOnce(first)
+    .mockResolvedValueOnce(firstRelay)
+    .mockRejectedValueOnce(new LinkLost())
+    .mockRejectedValueOnce(new LinkLost())
     .mockRejectedValueOnce(new LinkLost())
     .mockResolvedValueOnce(second);
   const watch = createSurfaceTransport({ center: central.link, connectPeer }).watch(monitor, seen, {
@@ -591,9 +599,12 @@ it("redials a lost desktop without replacing its snapshot watch on failed attemp
   });
   await vi.advanceTimersByTimeAsync(0);
   const [, , lost, signal, options] = connectPeer.mock.calls[0];
-  expect(options).toMatchObject({ kind: "desktop", stream: "video" });
-  expect(options?.selected).toBeTypeOf("function");
+  expect(options).toMatchObject({ kind: "desktop", stream: "video", route: "direct" });
+  expect(connectPeer.mock.calls[1][4]?.route).toBe("relay");
+  expect(connectPeer.mock.calls[1][3].aborted).toBe(false);
   watch.videoFrame!(desktopMedia, "compatible");
+  expect(firstRelay.close).toHaveBeenCalledOnce();
+  expect(connectPeer.mock.calls[1][3].aborted).toBe(true);
   const requestId = central.watchId();
   lost();
   expect(signal.aborted).toBe(true);
@@ -612,10 +623,12 @@ it("redials a lost desktop without replacing its snapshot watch on failed attemp
     code: "media",
   });
   await vi.advanceTimersByTimeAsync(1000);
-  expect(connectPeer).toHaveBeenCalledTimes(2);
+  expect(connectPeer).toHaveBeenCalledTimes(4);
   expect(central.packets()).toHaveLength(4);
   expect(watch.snapshot()).toBe(true);
   await vi.advanceTimersByTimeAsync(3000);
+  expect(central.packets().at(-1)?.type).toBe("surface_snapshot");
+  watch.videoFrame!(turnMedia, "compatible");
   expect(central.packets().at(-1)).toEqual({
     type: "surface_watch",
     requestId: anyWatchId,
@@ -623,13 +636,22 @@ it("redials a lost desktop without replacing its snapshot watch on failed attemp
     tier: "relay",
   });
   central.reply("surface_snapshot", { ...frame(monitor, "server", 1), data: "KBUK" });
+  const events = seen.mock.calls.length;
   lost();
-  expect(seen).toHaveBeenLastCalledWith({ type: "route", tier: "relay" });
+  expect(seen.mock.calls).toHaveLength(events);
+  expect(seen).toHaveBeenCalledWith({ type: "route", tier: "relay" });
   expect(watch.snapshot()).toBe(false);
-  connectPeer.mock.calls[2][2]();
+  connectPeer.mock.calls[5][2]();
   watch.close();
   await vi.advanceTimersByTimeAsync(30_000);
-  expect(connectPeer).toHaveBeenCalledTimes(3);
+  expect(connectPeer.mock.calls.map((call) => call[4]?.route)).toEqual([
+    "direct",
+    "relay",
+    "direct",
+    "relay",
+    "direct",
+    "relay",
+  ]);
   expect(second.close).toHaveBeenCalledOnce();
 });
 
@@ -640,19 +662,16 @@ it.each(["media", "denied"] as const)(
     const central = center();
     const first = { route: "direct" as const, media: desktopMedia, close: vi.fn() };
     const second = { route: "direct" as const, media: desktopMedia, close: vi.fn() };
+    let connect!: (peer: typeof second) => void;
+    const pending = new Promise<typeof second>((resolve) => {
+      connect = resolve;
+    });
     const connectPeer = vi
       .fn<ConnectSurfacePeer>()
       .mockResolvedValueOnce(first)
-      .mockImplementationOnce(() => {
-        central.receive({
-          type: "surface_error",
-          operation: "surface_watch",
-          ...monitor,
-          requestId: central.watchId(),
-          code,
-        });
-        return Promise.resolve(second);
-      });
+      .mockRejectedValueOnce(new LinkLost())
+      .mockReturnValueOnce(pending)
+      .mockRejectedValue(new LinkLost());
     const watch = createSurfaceTransport({ center: central.link, connectPeer }).watch(
       monitor,
       vi.fn(),
@@ -662,6 +681,19 @@ it.each(["media", "denied"] as const)(
     watch.videoFrame!(desktopMedia, "compatible");
     connectPeer.mock.calls[0][2]();
     await vi.advanceTimersByTimeAsync(1000);
+    const signal = connectPeer.mock.calls[2][3];
+    expect(signal.aborted).toBe(false);
+    central.receive({
+      type: "surface_error",
+      operation: "surface_watch",
+      ...monitor,
+      requestId: central.watchId(),
+      code,
+    });
+    expect(signal.aborted).toBe(code === "denied");
+    connect(second);
+    await vi.advanceTimersByTimeAsync(0);
+    watch.videoFrame!(desktopMedia, "compatible");
     expect(second.close).toHaveBeenCalledTimes(code === "denied" ? 1 : 0);
     expect(central.packets().at(-1)?.type).toBe(
       code === "denied" ? "surface_unwatch" : "surface_watch",
@@ -700,8 +732,9 @@ it.each(["offline", "unavailable", "denied", "never started", "exhausted"])(
     if (reason === "unavailable")
       central.receive({ type: "surface_state", surface: { ...desktop, available: false } });
     await vi.advanceTimersByTimeAsync(60_000);
-    expect(connectPeer).toHaveBeenCalledTimes(
-      reason === "exhausted" ? 4 : reason === "never started" ? 2 : 1,
+    const race = ["direct", "relay"];
+    expect(connectPeer.mock.calls.map((call) => call[4]?.route)).toEqual(
+      reason === "exhausted" ? [...race, ...race, ...race, ...race] : race,
     );
     expect(central.packets().filter(({ type }) => type === "surface_snapshot")).toHaveLength(
       reason === "denied" ? 0 : 1,
@@ -994,35 +1027,75 @@ it.each([
 );
 
 it.each(["media", "denied"] as const)(
-  "recovers the selected direct desktop by failure code (%s)",
+  "handles a direct candidate failure while the TURN candidate is starting (%s)",
   async (code) => {
     vi.useFakeTimers();
     const central = center();
-    const close = vi.fn();
+    const page = crypto.randomUUID();
+    const ref = () => ({ page, link: crypto.randomUUID(), channel: crypto.randomUUID() });
+    const direct = { route: "direct" as const, close: vi.fn(), ref: ref() };
+    const relay = { route: "relay" as const, media: desktopMedia, close: vi.fn(), ref: ref() };
     const connectPeer = vi
       .fn<ConnectSurfacePeer>()
-      .mockResolvedValueOnce({ route: "direct", close })
-      .mockResolvedValueOnce({ route: "relay", media: desktopMedia, close: vi.fn() });
+      .mockResolvedValueOnce(direct)
+      .mockResolvedValueOnce(relay);
     const watch = createSurfaceTransport({ center: central.link, connectPeer }).watch(
       monitor,
       vi.fn(),
       { surface: desktop, onControl: vi.fn() },
     );
     await vi.advanceTimersByTimeAsync(0);
+    const candidates = central.packets().filter((packet) => packet.type === "surface_watch");
+    expect(candidates).toEqual([
+      {
+        ...monitor,
+        type: "surface_watch",
+        requestId: anyWatchId,
+        peer: direct.ref,
+        tier: "direct",
+        candidate: true,
+      },
+      {
+        ...monitor,
+        type: "surface_watch",
+        requestId: anyWatchId,
+        peer: relay.ref,
+        tier: "relay",
+        candidate: true,
+      },
+    ]);
     central.receive({
       type: "surface_error",
       operation: "surface_watch",
-      requestId: central.watchId(),
+      requestId: candidates[0].requestId,
       ...monitor,
       code,
       message: "Same display text",
     });
-    await vi.advanceTimersByTimeAsync(30_000);
-    expect(close).toHaveBeenCalledOnce();
-    expect(connectPeer).toHaveBeenCalledTimes(code === "media" ? 2 : 1);
-    if (code === "media") {
-      expect(connectPeer.mock.calls[1][4]?.route).toBe("relay");
-      expect(central.packets().at(-1)).toMatchObject({ type: "surface_watch", tier: "relay" });
+    expect(direct.close).toHaveBeenCalledOnce();
+    expect(connectPeer.mock.calls[0][3].aborted).toBe(true);
+    if (code === "denied") {
+      expect(relay.close).toHaveBeenCalledOnce();
+      expect(connectPeer.mock.calls[1][3].aborted).toBe(true);
+      expect(central.packets().at(-1)).toEqual({ type: "surface_unwatch", ...monitor });
+    } else {
+      expect(relay.close).not.toHaveBeenCalled();
+      watch.videoFrame!(desktopMedia, "compatible");
+      expect(central.packets().at(-1)).toEqual({
+        ...monitor,
+        type: "surface_watch",
+        requestId: anyWatchId,
+        peer: relay.ref,
+        tier: "relay",
+      });
+      central.receive({
+        ...monitor,
+        type: "surface_error",
+        operation: "surface_watch",
+        requestId: candidates[1].requestId,
+        code,
+      });
+      expect(relay.close).not.toHaveBeenCalled();
     }
     expect(central.packets().some((p) => p.type === "surface_snapshot")).toBe(false);
     watch.close();
