@@ -14,27 +14,50 @@ let install = null;
 let errorCode;
 let busy = false;
 let choosing = false;
+let inspectConnection = false;
+
+function showPage(status) {
+  // A configured device exposes connection details, never the first-run credential form.
+  const storage = !status.bound || choosing;
+  const canPair = !status.configured && ["setup", "invalid", "stopped"].includes(status.phase);
+  const canInspect = status.configured || status.phase === "failed";
+  const details = !storage && inspectConnection && status.configured;
+  const overview = !storage && !details && canInspect;
+  byId("storage").hidden = !storage;
+  byId("cancel").hidden = !status.bound;
+  form.hidden = storage || !canPair;
+  byId("status").hidden = !overview;
+  byId("details").hidden = !details;
+  byId("paths").hidden = !status.bound || !(storage || details);
+  byId("location").hidden = !overview && form.hidden;
+  byId("tray").hidden = !overview;
+  byId("overview").disabled = !status.bound || !canInspect;
+  byId("connection").disabled = !status.bound || !(canPair || status.configured);
+  byId("change").disabled = storage;
+  const active = storage ? "change" : overview ? "overview" : "connection";
+  for (const tab of document.querySelectorAll("nav button")) {
+    if (tab.id === active) tab.setAttribute("aria-current", "page");
+    else tab.removeAttribute("aria-current");
+  }
+  if (form.hidden) stopCamera();
+}
 
 function display(status, force = false) {
   if (!force && current && Object.keys(status).every((key) => current[key] === status[key])) return;
   current = status;
   byId("version").textContent = status.version;
-  const storage = !status.bound || choosing;
-  byId("storage").hidden = !storage;
-  byId("cancel").hidden = !status.bound;
-  byId("location").hidden = storage;
-  byId("title").textContent = t(storage ? "chooseDirectory" : status.phase);
+  showPage(status);
+  byId("title").textContent = t(status.phase);
   byId("title").dataset.phase = status.phase;
-  form.hidden =
-    storage || !["setup", "invalid", "stopped"].includes(status.phase) || status.configured;
-  byId("status").hidden =
-    storage || !form.hidden || (!status.configured && status.phase !== "failed");
-  if (form.hidden) stopCamera();
-  if (!storage && status.configured) {
+  if (status.configured && !choosing) {
     form.reset();
     selectMode(form);
   }
-  byId("summary").textContent = [status.origin, status.id].filter(Boolean).join(" · ");
+  byId("machine").textContent = status.id || "Yoke Desktop";
+  byId("origin").textContent = status.origin || "—";
+  byId("address").textContent = status.origin || "—";
+  byId("device-id").textContent = status.id || "—";
+  byId("device-id").closest(".setting").hidden = !status.id;
   byId("detail").textContent =
     {
       online: status.execute ? t("hostOnline") : t("centerOnline"),
@@ -42,13 +65,12 @@ function display(status, force = false) {
       failed: t("failedDetail"),
       unsafe: t("unsafeDetail"),
     }[status.phase] ?? "";
-  byId("folder").textContent = t("dataPath", { path: status.folder });
-  byId("paths").textContent = [
-    t("configPath", { path: status.config_path }),
-    status.install_dir && t("installPath", { path: status.install_dir }),
-  ]
-    .filter(Boolean)
-    .join("\n");
+  byId("folder").textContent = status.folder;
+  byId("manage").title = t("dataPath", { path: status.folder });
+  byId("data-path").textContent = status.folder;
+  byId("config-path").textContent = status.config_path;
+  byId("install-path").textContent = status.install_dir ?? "";
+  byId("install-path").closest(".setting").hidden = !status.install_dir;
   byId("toggle").textContent = t(status.running ? "stopService" : "startService");
   byId("studio").disabled = !status.origin;
   byId("screen").hidden = !status.execute;
@@ -184,17 +206,22 @@ async function choose(file) {
 }
 byId("browse").onclick = () => choose(false);
 byId("config").onclick = () => choose(true);
-byId("change").onclick = () => {
+byId("manage").onclick = byId("change").onclick = () => {
+  if (!current || choosing || busy) return;
   choosing = true;
   directory.value = current.folder;
-  current = null;
-  void refresh();
+  showPage(current);
+  directory.focus();
 };
-byId("cancel").onclick = () => {
+function navigate(inspect) {
+  if (!current || busy) return;
   choosing = false;
-  current = null;
-  void refresh();
-};
+  inspectConnection = inspect;
+  showPage(current);
+}
+byId("overview").onclick = () => navigate(false);
+byId("connection").onclick = () => navigate(current?.configured === true);
+byId("cancel").onclick = () => navigate(inspectConnection);
 byId("storage").onsubmit = async (event) => {
   event.preventDefault();
   if (busy) return;
@@ -207,6 +234,7 @@ byId("storage").onsubmit = async (event) => {
     });
     form.reset();
     selectMode(form);
+    inspectConnection = false;
     choosing = false;
     current = null;
     await refresh();

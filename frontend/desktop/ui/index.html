@@ -8,127 +8,261 @@
     <script src="setup.js" defer></script>
   </head>
   <body>
+    <svg class="symbols" aria-hidden="true">
+      <defs>
+        <path
+          id="icon-device"
+          d="M3.5 4.5h17q1.5 0 1.5 1.5v10q0 1.5-1.5 1.5h-17Q2 17.5 2 16V6q0-1.5 1.5-1.5ZM12 18v3m-4 0h8"
+        />
+        <path
+          id="icon-folder"
+          d="M2.5 8.5h19v10q0 1.5-1.5 1.5H4q-1.5 0-1.5-1.5v-13Q2.5 4 4 4h5l2.5 3H20q1.5 0 1.5 1.5"
+        />
+        <path
+          id="icon-connection"
+          d="M9 12.5l6.4-6.4a2 2 0 0 1 2.8 2.8L9 18a4 4 0 0 1-5.7-5.7l8.4-8.4a5.8 5.8 0 0 1 8.2 8.2l-8.1 8"
+        />
+        <path
+          id="icon-server"
+          d="M4 3.5h16q1.5 0 1.5 1.5v4q0 1.5-1.5 1.5H4q-1.5 0-1.5-1.5V5q0-1.5 1.5-1.5Zm0 10h16q1.5 0 1.5 1.5v4q0 1.5-1.5 1.5H4q-1.5 0-1.5-1.5v-4q0-1.5 1.5-1.5ZM6 7h.3M6 17h.3"
+        />
+        <path
+          id="icon-scan"
+          d="M3 9V5q0-2 2-2h4m6 0h4q2 0 2 2v4M3 15v4q0 2 2 2h4m6 0h4q2 0 2-2v-4M2 12h20"
+        />
+        <path id="icon-file" d="M5 2h9l5 5v15H5ZM14 2v6h5M9 13h6m-6 4h4" />
+        <path id="icon-share" d="M10 17H3V4h18v8M8 20h3m2-9 9 4-4 1.5-2 4.5Zm5 6 4 4" />
+        <path id="icon-power" d="M12 2v10m-5-7a9 9 0 1 0 10 0" />
+        <path id="icon-restart" d="M20 10a8.3 8.3 0 1 0-1 6M20 4v6h-6" />
+        <path id="icon-next" d="m10 7 5 5-5 5" />
+        <path id="icon-info" d="M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0ZM12 11v5M12 7.5v.1" />
+      </defs>
+    </svg>
+    <header>
+      <div class="identity">
+        <img src="yoke-icon.svg" width="34" alt="" />
+        <strong>Yoke Desktop</strong><span id="version"></span>
+        <h1 id="title" aria-live="polite"></h1>
+      </div>
+      <nav>
+        <button id="overview" disabled>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><use href="#icon-device" /></svg
+          ><span data-text="overview"></span>
+        </button>
+        <button id="change" disabled>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><use href="#icon-folder" /></svg
+          ><span data-text="directory"></span>
+        </button>
+        <button id="connection" disabled>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><use href="#icon-connection" /></svg
+          ><span data-text="connection"></span>
+        </button>
+      </nav>
+    </header>
     <main>
-      <header>
-        <img src="yoke-icon.svg" width="30" alt="" />Yoke Desktop <span id="version"></span>
-      </header>
-      <h1 id="title"></h1>
       <form id="storage" hidden>
+        <div class="heading"><h2 data-text="chooseDirectory"></h2></div>
         <p data-text="storageIntro"></p>
-        <label>
-          <span data-text="location"></span>
+        <label for="directory" data-text="location"></label>
+        <div class="row">
           <input
             id="directory"
             required
             autocomplete="off"
+            spellcheck="false"
             data-placeholder="directoryPlaceholder"
           />
-        </label>
-        <div class="row">
-          <button type="button" id="browse" data-text="browse"></button>
-          <button type="button" id="config" data-text="chooseConfig"></button>
+          <button type="button" id="browse">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><use href="#icon-folder" /></svg
+            ><span data-text="browse"></span>
+          </button>
+          <button type="button" id="config">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><use href="#icon-file" /></svg
+            ><span data-text="chooseConfig"></span>
+          </button>
         </div>
-        <p data-text="storageReuse"></p>
-        <div class="row">
+        <div class="note">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><use href="#icon-info" /></svg>
+          <p data-text="storageReuse"></p>
+        </div>
+        <div class="actions">
+          <button type="button" id="cancel" data-text="back"></button>
           <button class="primary" id="reuse" type="submit" data-text="reuse"></button>
           <button type="submit" id="create" data-text="create"></button>
-          <button type="button" id="cancel" data-text="back"></button>
         </div>
       </form>
       <form id="setup" hidden>
-        <div class="choice">
-          <label
-            ><input type="radio" name="mode" value="join" checked /> <span data-text="join"></span
-          ></label>
-          <label
-            ><input type="radio" name="mode" value="local" /> <span data-text="local"></span
-          ></label>
+        <div class="heading">
+          <h2 data-text="connection"></h2>
+          <div class="choice">
+            <label
+              ><input type="radio" name="mode" value="join" checked /><span
+                data-text="join"
+              ></span></label
+            ><label
+              ><input type="radio" name="mode" value="local" /><span data-text="local"></span
+            ></label>
+          </div>
         </div>
         <fieldset id="join">
           <p data-text="joinIntro"></p>
-          <div class="row">
-            <button type="button" id="camera"></button>
-            <button type="button" id="image" data-text="qrImage"></button>
-            <input id="file" type="file" accept="image/png,image/jpeg,image/webp" hidden />
-            <input id="paste" type="password" data-placeholder="paste" autocomplete="off" />
+          <div class="pairing">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><use href="#icon-scan" /></svg>
+            <div><strong data-text="pairing"></strong><small data-text="pairingHint"></small></div>
+            <div class="row">
+              <button type="button" id="camera"></button>
+              <button type="button" id="image" data-text="qrImage"></button>
+              <input id="file" type="file" accept="image/png,image/jpeg,image/webp" hidden />
+              <input id="paste" type="password" data-placeholder="paste" autocomplete="off" />
+            </div>
           </div>
           <video id="video" muted playsinline hidden></video>
-          <label>
-            <span data-text="centerUrl"></span>
-            <input type="url" name="url" required placeholder="https://example.com" />
-          </label>
-          <label>
-            <span data-text="deviceId"></span>
-            <input name="id" required maxlength="64" autocomplete="off" />
-          </label>
-          <label>
-            <span data-text="deviceToken"></span>
-            <input name="token" required type="password" autocomplete="off" minlength="43" />
-          </label>
+          <label
+            ><span data-text="centerUrl"></span
+            ><input
+              type="url"
+              name="url"
+              required
+              placeholder="https://example.com"
+              spellcheck="false"
+          /></label>
+          <div class="fields">
+            <label
+              ><span data-text="deviceId"></span
+              ><input name="id" required maxlength="64" autocomplete="off" spellcheck="false"
+            /></label>
+            <label
+              ><span data-text="deviceToken"></span
+              ><input name="token" required type="password" autocomplete="off" minlength="43"
+            /></label>
+          </div>
         </fieldset>
         <fieldset id="local" hidden disabled>
           <p data-text="localIntro"></p>
-          <label>
-            <span data-text="username"></span>
-            <input name="username" required autocomplete="username" maxlength="100" />
-          </label>
-          <label>
-            <span data-text="password"></span>
-            <input
-              name="password"
-              type="password"
-              autocomplete="new-password"
-              required
-              minlength="12"
-              maxlength="512"
-              data-placeholder="passwordLength"
-            />
-          </label>
-          <label
-            ><input type="checkbox" name="execute" checked /> <span data-text="execute"></span
-          ></label>
+          <div class="fields">
+            <label
+              ><span data-text="username"></span
+              ><input name="username" required autocomplete="username" maxlength="100"
+            /></label>
+            <label
+              ><span data-text="password"></span
+              ><input
+                name="password"
+                type="password"
+                autocomplete="new-password"
+                required
+                minlength="12"
+                maxlength="512"
+                data-placeholder="passwordLength"
+            /></label>
+          </div>
+          <label class="setting"
+            ><svg aria-hidden="true" viewBox="0 0 24 24"><use href="#icon-device" /></svg
+            ><span><span data-text="execute"></span><small data-text="executeHint"></small></span
+            ><input type="checkbox" role="switch" name="execute" checked
+          /></label>
         </fieldset>
-        <label id="allow">
-          <input type="checkbox" name="desktop" /> <span data-text="allow"></span>
-        </label>
-        <p data-text="emergency"></p>
-        <button class="primary" type="submit" data-text="saveStart"></button>
+        <label id="allow" class="setting"
+          ><svg aria-hidden="true" viewBox="0 0 24 24"><use href="#icon-share" /></svg
+          ><span><span data-text="allow"></span><small data-text="emergency"></small></span
+          ><input type="checkbox" role="switch" name="desktop"
+        /></label>
+        <div class="actions">
+          <button class="primary" type="submit" data-text="saveStart"></button>
+        </div>
       </form>
       <section id="status" hidden>
-        <p id="summary"></p>
-        <p id="detail"></p>
-        <div class="row">
+        <div class="heading">
+          <h2 data-text="overview"></h2>
           <button id="studio" class="primary" data-text="openStudio"></button>
-          <button id="toggle"></button>
-          <button id="restart" data-text="restartYoke"></button>
         </div>
-        <p data-text="trayHint"></p>
-        <label id="screen" hidden>
-          <input type="checkbox" id="desktop" /> <span data-text="allowSharing"></span>
-        </label>
-        <p id="emergency" data-text="emergency"></p>
-        <p id="paths"></p>
-        <label id="login" hidden>
-          <input type="checkbox" id="service" /> <span data-text="loginService"></span>
-        </label>
+        <div class="topology">
+          <div>
+            <svg aria-hidden="true" viewBox="0 0 24 24"><use href="#icon-device" /></svg
+            ><strong id="machine"></strong><small data-text="thisDevice"></small>
+          </div>
+          <div class="link">
+            <svg aria-hidden="true" viewBox="0 0 24 24"><use href="#icon-connection" /></svg>
+          </div>
+          <div>
+            <svg aria-hidden="true" viewBox="0 0 24 24"><use href="#icon-server" /></svg
+            ><strong id="origin"></strong><small data-text="centerUrl"></small>
+          </div>
+        </div>
+        <div class="service">
+          <p id="detail"></p>
+          <div class="row">
+            <button id="toggle"></button>
+            <button id="restart">
+              <svg aria-hidden="true" viewBox="0 0 24 24"><use href="#icon-restart" /></svg
+              ><span data-text="restartYoke"></span>
+            </button>
+          </div>
+        </div>
+        <h3 data-text="preferences"></h3>
+        <label id="screen" class="setting"
+          ><svg aria-hidden="true" viewBox="0 0 24 24"><use href="#icon-share" /></svg
+          ><span
+            ><span data-text="allowSharing"></span
+            ><small id="emergency" data-text="emergency"></small></span
+          ><input type="checkbox" role="switch" id="desktop"
+        /></label>
+        <label id="login" class="setting"
+          ><svg aria-hidden="true" viewBox="0 0 24 24"><use href="#icon-power" /></svg
+          ><span><span data-text="loginService"></span><small data-text="loginHint"></small></span
+          ><input type="checkbox" role="switch" id="service"
+        /></label>
       </section>
-      <div class="row" id="location" hidden>
-        <span id="folder"></span>
-        <button id="change" data-text="change"></button>
+      <section id="details" hidden>
+        <div class="heading"><h2 data-text="connection"></h2></div>
+        <div class="setting">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><use href="#icon-server" /></svg
+          ><span><span data-text="centerUrl"></span><code id="address"></code></span>
+        </div>
+        <div class="setting">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><use href="#icon-device" /></svg
+          ><span><span data-text="deviceId"></span><code id="device-id"></code></span>
+        </div>
+      </section>
+      <div id="location" class="setting" hidden>
+        <svg aria-hidden="true" viewBox="0 0 24 24"><use href="#icon-folder" /></svg>
+        <span><span data-text="directory"></span><code id="folder"></code></span>
+        <button id="manage">
+          <span data-text="change"></span
+          ><svg aria-hidden="true" viewBox="0 0 24 24"><use href="#icon-next" /></svg>
+        </button>
       </div>
-      <p role="alert" id="error"></p>
-      <footer>
-        <label>
-          <span data-text="language"></span>
-          <select id="language">
-            <option value="system" data-text="system"></option>
-            <option value="en" data-text="english"></option>
-            <option value="zh-CN" data-text="chinese"></option>
-          </select>
-        </label>
-        <button id="updates"></button><span id="release"></span>
-        <button id="quit" data-text="quit"></button>
-      </footer>
+      <section id="paths" hidden>
+        <h3 data-text="currentPaths"></h3>
+        <div class="setting">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><use href="#icon-folder" /></svg
+          ><span><span data-text="directory"></span><code id="data-path"></code></span>
+        </div>
+        <div class="setting">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><use href="#icon-file" /></svg
+          ><span><span data-text="configFile"></span><code id="config-path"></code></span>
+        </div>
+        <div class="setting">
+          <svg aria-hidden="true" viewBox="0 0 24 24"><use href="#icon-device" /></svg
+          ><span><span data-text="installDirectory"></span><code id="install-path"></code></span>
+        </div>
+      </section>
+      <div id="tray" class="note" hidden>
+        <svg aria-hidden="true" viewBox="0 0 24 24"><use href="#icon-info" /></svg>
+        <p data-text="trayHint"></p>
+      </div>
     </main>
+    <p role="alert" id="error"></p>
+    <footer>
+      <label
+        ><span data-text="language"></span
+        ><select id="language">
+          <option value="system" data-text="system"></option>
+          <option value="en" data-text="english"></option>
+          <option value="zh-CN" data-text="chinese"></option></select
+      ></label>
+      <button id="updates"></button><span id="release" aria-live="polite"></span
+      ><button id="quit" data-text="quit"></button>
+    </footer>
   </body>
 </html>
