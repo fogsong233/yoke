@@ -187,6 +187,7 @@ export interface WorkspaceState {
   name: string;
   project: string;
   hostId: string;
+  recordOwner?: import("yoke-wire/protocol/library").LibraryRecordOwner;
   cwd: string;
   agents: AgentState[];
   // Absent when the workspace's history is not loaded in memory; the

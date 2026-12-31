@@ -220,15 +220,16 @@ export function checkProjectMembership(
   }
 }
 
-export function libraryIndex(baseDir: string) {
+export function libraryIndex(baseDir: string, ownsRemote: (state: WorkspaceState) => boolean) {
   const headers = workspaceHeaders(baseDir);
   const leads = new Map<string, string>();
   const mixed = new Set<string>();
   for (const { id, state } of headers) {
     if (!state?.projectLink) continue;
     const { projectId, role } = state.projectLink;
-    if (state.id !== id || (state.hostId || "local") !== "local") mixed.add(projectId);
-    else if (role === "lead" && /^[\w-]+$/.test(id)) leads.set(projectId, id);
+    const hostId = state.hostId || "local";
+    if (state.id !== id || (hostId !== "local" && !ownsRemote(state))) mixed.add(projectId);
+    else if (role === "lead" && hostId === "local" && /^[\w-]+$/.test(id)) leads.set(projectId, id);
   }
   // Deleting a project must also unlink its workers, including archived ones.
   for (const projectId of mixed) leads.delete(projectId);

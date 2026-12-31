@@ -6,7 +6,7 @@ import type { TransferEndpoint } from "yoke-wire/protocol/transfer";
 import { createHash, randomUUID } from "node:crypto";
 import * as fs from "fs";
 import * as path from "path";
-import { Workspace, WorkspaceCallbacks } from "../../core/workspace/workspace";
+import { Workspace, WorkspaceCallbacks, type WorkspaceState } from "../../core/workspace/workspace";
 import { historyOf, loadSettings, libraryIndex } from "../workspace/state";
 import { loadConfig } from "../config/config";
 import type { Host } from "yoke-wire/protocol/host";
@@ -17,6 +17,11 @@ import {
 } from "yoke-wire/protocol/plugin";
 
 import { LocalWorkspaces } from "../workspace/local";
+import type { LibraryDevices } from "./devices";
+import type { LibraryDevice, librarySessionFrame } from "yoke-wire/protocol/library";
+import { DeviceWorkspaces } from "../../core/workspace/devices";
+import { bindSurfaceAgent } from "../../core/surface/delegate";
+import type { DelegateSurface } from "yoke-wire/protocol/surface";
 export const libraryWrites = new Set([
   "create_task",
   "promote_task",
@@ -72,6 +77,12 @@ export type LibraryFiles = (
 
 export class Library extends LocalWorkspaces {
   private closed = false;
+  private readonly core = new DeviceWorkspaces({
+    workspaces: this.workspaces,
+    projects: this.projects,
+    publishGit: (w) =>
+      this.broadcastUI({ type: "workspace_git_update", workspaceId: w.id, git: w.git, pr: w.pr }),
+  });
   private readonly usage = new LibraryUsage(
     this.usageAccess(),
     () => new Set(this.workspaces.keys()),
@@ -86,11 +97,17 @@ export class Library extends LocalWorkspaces {
     private readonly publish: (frame: Record<string, unknown>) => void,
     host: Host,
     files: LibraryFiles,
+    private readonly devices: LibraryDevices,
+    libraryId: string,
     pollGit = true,
     noteQuota?: WorkspaceCallbacks["onCodexQuota"],
   ) {
     if (host.type !== "local" || host.id !== "local") throw Error("Local host required");
-    const index = libraryIndex(base);
+    const ownsRemote = (state: WorkspaceState) =>
+      state.recordOwner?.kind === "library" &&
+      state.recordOwner.libraryId === libraryId &&
+      devices.has(state.hostId);
+    const index = libraryIndex(base, ownsRemote);
     const unlinkedTasks = new Set<string>();
     const linkedProjects = new Set<string>();
     for (const { id, state } of index.headers) {
@@ -103,7 +120,7 @@ export class Library extends LocalWorkspaces {
       noteQuota,
       (p) =>
         (p.hostId || "local") === "local" &&
-        !p.folders?.some((folder) => folder.hostId !== "local") &&
+        !p.folders?.some((folder) => folder.hostId !== "local" && !devices.has(folder.hostId)) &&
         !!p.leadWorkspaceId &&
         (index.leads.get(p.id) === p.leadWorkspaceId ||
           (p.taskProject === true &&
@@ -111,20 +128,68 @@ export class Library extends LocalWorkspaces {
             !p.archivedAt &&
             !linkedProjects.has(p.id) &&
             unlinkedTasks.has(p.leadWorkspaceId))),
+      { kind: "library", libraryId },
     );
-    this.localFiles = (cwd, id, principal) => files(cwd, this.transferScope.signal, id, principal);
+    this.localFiles = (cwd, id, principal) => {
+      const endpoint = files(cwd, this.transferScope.signal, id, principal);
+      const peer = endpoint.peer;
+      if (peer) endpoint.peer = { ...peer, ice: (route) => devices.ice(route, peer.ice) };
+      return endpoint;
+    };
     this.hostRegistry.register(host);
     this.plugins.attach(host);
-    this.restoreState({ index });
+    this.projects.setToolPermissions({
+      authorize: (subject, signal) => devices.authorize(subject, signal),
+    });
+    this.restoreState({ index, ownsRemote, missing: (id) => devices.host(id, this.uploadsDir) });
     this.plugins.resume(host, () => this.projects.pluginProjects());
     this.setGitPolling(pollGit);
     this.startMaintenance();
   }
-  protected remote() {
-    return undefined;
+  protected remote(id: string) {
+    return this.devices.get(id);
+  }
+  protected override deviceAlias(id: string) {
+    const alias = this.devices.published(id);
+    return alias === "local" ? id : alias;
+  }
+  protected override resolveDevice(id: string) {
+    return id === "local" ? id : this.devices.lookup(id);
+  }
+  connectDevices(
+    devices: LibraryDevice[],
+    call: (method: string, payload: unknown) => Promise<unknown>,
+  ) {
+    this.devices.update(devices, call, this.uploadsDir, (host) => this.hostRegistry.register(host));
+    for (const host of this.hostRegistry.getAll()) {
+      const remote = this.remote(host.id);
+      if (remote) this.core.connectionChanged(remote);
+    }
+  }
+  disconnectDevices() {
+    this.devices.disconnect();
+    for (const host of this.hostRegistry.getAll()) {
+      const remote = this.remote(host.id);
+      if (remote) this.core.connectionChanged(remote);
+    }
+  }
+  session(frame: ReturnType<typeof librarySessionFrame.parse>) {
+    return this.devices.receive(frame);
+  }
+  bindSurface(request: DelegateSurface, runId: string) {
+    return bindSurfaceAgent(this.workspaces, this.projects, request, runId);
+  }
+  protected override unarchiveWorkspace(workspace: Workspace) {
+    const archived = workspace.isArchived;
+    if (!super.unarchiveWorkspace(workspace)) return false;
+    if (archived) this.remote(workspace.hostId)?.restoreWorkspace(workspace.id);
+    return true;
   }
   protected refreshPr(w: Workspace) {
-    if (!w.task) this.git.requestPrRefresh(w.cwd);
+    if (w.task) return;
+    const host = this.remote(w.hostId);
+    if (host) this.core.scanWorkspace(host, w, true);
+    else this.git.requestPrRefresh(w.cwd);
   }
   protected broadcastUI(msg: unknown) {
     if (!this.closed) this.publish(msg as Record<string, unknown>);
@@ -133,11 +198,18 @@ export class Library extends LocalWorkspaces {
     if (this.closed) return;
     if (enabled && !this.branchTimer) {
       void this.git.scan();
-      this.branchTimer = setInterval(() => void this.git.scan(), 3000);
+      this.branchTimer = setInterval(() => {
+        void this.git.scan();
+        for (const host of this.hostRegistry.getAll()) {
+          const remote = this.remote(host.id);
+          if (remote?.connected) this.core.scan(remote);
+        }
+      }, 3000);
     } else if (!enabled && this.branchTimer) {
       clearInterval(this.branchTimer);
       this.branchTimer = null;
       this.clearGitState();
+      this.core.clearGit();
     }
   }
 
@@ -152,8 +224,27 @@ export class Library extends LocalWorkspaces {
   snapshot() {
     if (this.closed) throw Error("Library closed");
     return {
-      workspaces: [...this.workspaces.values()].map((w) => this.listInfo(w)),
-      projects: this.projects.list(),
+      workspaces: [...this.workspaces.values()].map((w) => {
+        const info = this.listInfo(w);
+        if (w.hostId === "local") return info;
+        return {
+          ...info,
+          executionHostId: this.devices.published(w.hostId),
+          agents: info.agents.map((agent) => ({
+            ...agent,
+            executionCwd: w.task ? "" : w.agents.get(agent.id)?.session.getState().config.cwd,
+          })),
+        };
+      }),
+      projects: this.projects.list().map((project) => ({
+        ...project,
+        folders: project.folders?.map((folder) => ({
+          ...folder,
+          ...(folder.hostId !== "local" && {
+            executionHostId: this.devices.published(folder.hostId),
+          }),
+        })),
+      })),
       issues: this.projects.issueSets(),
     };
   }
@@ -285,12 +376,32 @@ export class Library extends LocalWorkspaces {
     return result.reply;
   }
 
-  async request(body: Record<string, unknown>): Promise<Record<string, unknown> | null> {
+  async request(
+    body: Record<string, unknown>,
+    executionHostId?: string,
+  ): Promise<Record<string, unknown> | null> {
     if (this.closed) throw Error("Library closed");
     const type = body.type;
     if (typeof type !== "string" || (!libraryWrites.has(type) && !reads.has(type)))
       throw Error("Unsupported library action");
     if (body.hostId !== undefined && body.hostId !== "local") throw Error("Unknown host");
+    if (executionHostId !== undefined) {
+      if (
+        !body.projectId ||
+        ![
+          "create_task",
+          "create_workspace",
+          "add_project_folder",
+          "remove_project_folder",
+        ].includes(type)
+      )
+        throw Error("Select a project in this library");
+      const hostId =
+        type === "remove_project_folder"
+          ? this.devices.resolveFolderRemoval(executionHostId)
+          : this.devices.resolve(executionHostId);
+      body = { ...body, hostId };
+    }
     const required = (...names: string[]) => {
       for (const key of names)
         if (typeof body[key] !== "string" || !body[key]) throw Error("Missing " + key);
@@ -341,6 +452,8 @@ export class Library extends LocalWorkspaces {
   close() {
     if (this.closed) return;
     this.closed = true;
+    this.disconnectDevices();
+    this.core.clearGit();
     this.closeWorkspaces();
   }
 }

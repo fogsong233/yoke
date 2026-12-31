@@ -1,7 +1,7 @@
 import { checkFileTransfer } from "../../node/tests/unit/transfer-probe";
 import assert from "node:assert/strict";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { mkdtemp, writeFile, rename, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile, rename, rm } from "node:fs/promises";
 import { startLocalWorker } from "./test-worker";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,6 +10,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import WebSocket from "ws";
 import { ExecutionNode } from "../../scripts/device-runtime";
 import { FakeHost } from "../tests/fakes";
+import type { SurfaceInfo, SurfaceAgentMessage } from "yoke-wire/protocol/surface";
+import type { PermissionsState } from "yoke-wire/protocol/permissions";
 
 const key = () => randomBytes(32).toString("base64url");
 const png = Buffer.from(
@@ -19,6 +21,8 @@ const png = Buffer.from(
 type Workspace = {
   id: string;
   hostId: string;
+  libraryHostId?: string;
+  cwd: string;
   name: string;
   agents: { id: string; name: string }[];
   projectLink: { projectId: string; role: string };
@@ -45,9 +49,12 @@ type Frame = {
   ok?: boolean;
   error?: string;
   content?: string;
+  surface?: SurfaceInfo;
+  revision?: PermissionsState["revision"];
 };
 async function center(t: TestContext, storage: string) {
   const token = key(),
+    phoneToken = key(),
     password = key();
   const worker = await startLocalWorker("server/cloudflare/worker.ts", {
     config: "server/cloudflare/wrangler.jsonc",
@@ -62,7 +69,10 @@ async function center(t: TestContext, storage: string) {
     vars: {
       PANEL_TOKEN: password,
       AGENT_TEAM_STUN: "",
-      NODE_HASHES: JSON.stringify({ desktop: createHash("sha256").update(token).digest("hex") }),
+      NODE_HASHES: JSON.stringify({
+        desktop: createHash("sha256").update(token).digest("hex"),
+        phone: createHash("sha256").update(phoneToken).digest("hex"),
+      }),
     },
     experimental: {
       disableDevRegistry: true,
@@ -104,20 +114,20 @@ async function center(t: TestContext, storage: string) {
     );
   };
   const init = await wait(() => frames.find((f) => f.type === "init"));
-  const online = (expected: boolean) =>
+  const online = (expected: boolean, id = "desktop") =>
     wait(() => {
       const latest = frames
         .slice()
         .reverse()
         .find((f) => f.hosts)
-        ?.hosts?.find((h) => h.id === "desktop");
+        ?.hosts?.find((h) => h.id === id);
       return latest?.connected === expected ? latest : undefined;
     });
-  const configure = async (base: string) => {
+  const configure = async (base: string, id: "desktop" | "phone" = "desktop") => {
     const file = join(base, "config.toml");
     await writeFile(
       file + ".tmp",
-      `[server]\nenabled=false\n[node]\nportable=true\nid="desktop"\nurl="${ws}/api/node"\ntoken="${token}"\n`,
+      `[server]\nenabled=false\n[node]\nportable=${id === "desktop"}\nid="${id}"\nurl="${ws}/api/node"\ntoken="${id === "desktop" ? token : phoneToken}"\n`,
     );
     await rename(file + ".tmp", file);
   };
@@ -302,4 +312,222 @@ void test("a portable node keeps its thread and attachments across A to B to A w
   assert.equal(host.lastSession, thread);
   assert.deepEqual(await a.page(workspaceId), updated);
   assert.equal(pages.at(-1)?.sent, false);
+});
+
+void test("the Durable Object routes portable and hosted projects independently of the executor", async (t) => {
+  process.env.VITEST = "1";
+  process.env.CLOUDFLARE_CF_FETCH_ENABLED = "false";
+  const root = await mkdtemp(join(tmpdir(), "portable-fleet-"));
+  const desktop = join(root, "desktop");
+  const phone = join(root, "phone");
+  const projectDir = join(desktop, "project");
+  const remoteDir = join(phone, "project");
+  const moved = join(remoteDir, "view");
+  await Promise.all([mkdir(projectDir, { recursive: true }), mkdir(moved, { recursive: true })]);
+  await writeFile(join(remoteDir, "source.txt"), "on the phone");
+  class TaskHost extends FakeHost {
+    override getInfo() {
+      return { ...super.getInfo(), taskChat: true };
+    }
+  }
+  const c = await center(t, join(root, "center"));
+  await Promise.all([c.configure(desktop), c.configure(phone, "phone")]);
+  const leadHost = new TaskHost();
+  const phoneHost = new TaskHost();
+  let owner = new ExecutionNode(desktop, leadHost);
+  const worker = new ExecutionNode(phone, phoneHost);
+  t.after(async () => {
+    owner.close();
+    worker.close();
+    await rm(root, { recursive: true, force: true, maxRetries: 5 });
+  });
+  await Promise.all([c.online(true), c.online(true, "phone")]);
+  const workspace = (name: string) =>
+    c.wait(() => c.frames.find((f) => f.workspace?.name === name)?.workspace);
+  const project = (name: string) =>
+    c.wait(
+      () => c.frames.find((f) => f.project?.name === name && f.project.leadWorkspaceId)?.project,
+    );
+  const model = c.init.config!.models.find((m) => m.backend === "codex")!.id;
+  c.send("create_project", { name: "Portable fleet", path: projectDir, hostId: "desktop", model });
+  const portable = await project("Portable fleet");
+  const lead = await c.wait(
+    () =>
+      c.frames.find(
+        (f) => f.workspace?.id === portable.leadWorkspaceId && f.workspace.agents.length,
+      )?.workspace,
+  );
+  assert.equal(lead.libraryHostId, "desktop");
+  const tools = leadHost.lastSession!.panelTools!.tools;
+  const list = tools.find((tool) => tool.name === "list_device_dir")!;
+  const fetch = tools.find((tool) => tool.name === "fetch_device_file")!;
+  assert.match(await list.handler({ host_id: "phone", path: remoteDir }), /source\.txt/);
+  const copied = JSON.parse(
+    await fetch.handler({ host_id: "phone", path: join(remoteDir, "source.txt") }),
+  ) as { path: string };
+  assert.equal(await readFile(join(projectDir, copied.path), "utf8"), "on the phone");
+  await tools
+    .find((tool) => tool.name === "start_session")!
+    .handler({
+      title: "Dispatched",
+      cwd: remoteDir,
+      host_id: "phone",
+      task: "Handle the remote folder",
+      model,
+    });
+  const dispatched = await workspace("Dispatched");
+  assert.equal(dispatched.projectLink.projectId, portable.id);
+  assert.equal(dispatched.hostId, "phone");
+  assert.equal(dispatched.libraryHostId, "desktop");
+  const remote = await c.wait(() =>
+    phoneHost.lastSession?.sent.some((p) => p.includes("Handle the remote folder"))
+      ? phoneHost.lastSession
+      : undefined,
+  );
+  remote.emit("event", { kind: "text_delta", content: "Phone output" });
+  remote.isRunning = false;
+  remote.emit("event", { kind: "result", content: "" });
+  await c.wait(() =>
+    c.frames.find(
+      (f) =>
+        f.type === "message_done" &&
+        f.workspaceId === dispatched.id &&
+        f.content === "Phone output",
+    ),
+  );
+  c.send("archive_workspace", { workspaceId: dispatched.id });
+  await c.wait(() => phoneHost.destroyed.length || undefined);
+  c.send("unarchive_workspace", { workspaceId: dispatched.id });
+  await c.wait(() =>
+    phoneHost.lastSession !== remote ? (phoneHost.lastSession ?? undefined) : undefined,
+  );
+  await c.submit({ workspaceId: dispatched.id, clientId: randomUUID(), content: "After archive" });
+  const revived = await c.wait(() =>
+    phoneHost.lastSession?.sent[0] ? phoneHost.lastSession : undefined,
+  );
+  assert.match(revived.sent[0], /After archive/);
+  revived.isRunning = false;
+  revived.emit("event", { kind: "text_delta", content: "Restored worker" });
+  revived.emit("event", { kind: "result", content: "" });
+  await c.wait(() =>
+    c.frames.find(
+      (f) =>
+        f.type === "message_done" &&
+        f.workspaceId === dispatched.id &&
+        f.content === "Restored worker",
+    ),
+  );
+  c.send("create_workspace", {
+    name: "User worker",
+    path: remoteDir,
+    hostId: "phone",
+    projectId: portable.id,
+  });
+  assert.equal((await workspace("User worker")).libraryHostId, "desktop");
+
+  const target = { hostId: "phone", surfaceId: "android:screen" };
+  const handle = worker["handle"].bind(worker);
+  const granted: string[] = [];
+  worker["handle"] = (method, payload) => {
+    if ((payload as { surfaceId?: unknown })?.surfaceId === target.surfaceId) {
+      if (method === "surface_lease_grant") granted.push(method);
+      if (method === "surface_agent") {
+        assert.equal((payload as SurfaceAgentMessage).operation.type, "observe");
+        return { title: "Phone screen" };
+      }
+      return;
+    }
+    return handle(method, payload);
+  };
+  worker["channel"].notify("surface_register", {
+    surface: {
+      id: target.surfaceId,
+      hostId: target.hostId,
+      kind: "android",
+      title: "Phone",
+      available: true,
+      width: 400,
+      height: 800,
+      agentControl: true,
+    },
+    geometryEpoch: 0,
+  });
+  await c.wait(() =>
+    c.frames.find((f) => f.type === "surface_state" && f.surface?.id === target.surfaceId),
+  );
+  c.send("permissions_set", {
+    revision: 0,
+    rule: { workspaceId: lead.id, hostId: "phone", modes: { input: "deny", files: "deny" } },
+  });
+  await c.wait(() => c.frames.find((f) => f.type === "permissions_state" && f.revision === 1));
+  await assert.rejects(list.handler({ host_id: "phone", path: remoteDir }), /permission denied/i);
+  c.send("surface_watch", { ...target, requestId: randomUUID(), tier: "server" });
+  c.send("surface_delegate", {
+    ...target,
+    workspaceId: lead.id,
+    agentId: lead.agents[0].id,
+    ttlMs: 15000,
+  });
+  const leadSession = leadHost.lastSession!;
+  const delegated = await c.wait(() =>
+    leadSession.panelTools?.tools.find((tool) => tool.name === "use_surface"),
+  );
+  await c.wait(() =>
+    c.frames.find(
+      (f) => f.type === "surface_state" && f.surface?.controller?.workspaceId === lead.id,
+    ),
+  );
+  assert.deepEqual(granted, ["surface_lease_grant"]);
+  leadSession.isRunning = true;
+  const observation = JSON.parse(await delegated.handler({ operation: { type: "observe" } })) as {
+    observation: string;
+    result: { title: string };
+  };
+  assert.equal(observation.result.title, "Phone screen");
+  await assert.rejects(
+    delegated.handler({
+      observation: observation.observation,
+      operation: { type: "activate", ref: "button" },
+    }),
+    /read-only/,
+  );
+  c.send("permissions_revoke", { id: "all" });
+  await c.wait(() =>
+    leadSession.panelTools?.tools.every((tool) => tool.name !== "use_surface") ? true : undefined,
+  );
+  await assert.rejects(delegated.handler({ operation: { type: "observe" } }), /permission ended/i);
+  leadSession.isRunning = false;
+
+  c.send("create_task", { name: "Hosted chat", hostId: "phone", model });
+  const hostedChat = await workspace("Hosted chat");
+  c.send("promote_task", { workspaceId: hostedChat.id, name: "Hosted project" });
+  const hosted = await project("Hosted project");
+  c.send("create_task", { name: "Hosted worker", hostId: "desktop", model, projectId: hosted.id });
+  const hostedWorker = await workspace("Hosted worker");
+  assert.equal(hostedWorker.hostId, "desktop");
+  assert.equal(hostedWorker.libraryHostId, undefined);
+  assert.equal(hostedWorker.projectLink.projectId, hosted.id);
+
+  c.send("set_workspace_cwd", { workspaceId: dispatched.id, path: moved });
+  await c.wait(() =>
+    c.frames.find((f) => f.workspace?.id === dispatched.id && f.workspace.cwd === moved),
+  );
+  const destroyed = phoneHost.destroyed.length;
+  owner.close();
+  await c.online(false);
+  await c.wait(() => (phoneHost.destroyed.length > destroyed ? true : undefined));
+  const before = phoneHost.lastSession;
+  owner = new ExecutionNode(desktop, leadHost);
+  await c.online(true);
+  const restored = await c.wait(() =>
+    phoneHost.lastSession !== before ? (phoneHost.lastSession ?? undefined) : undefined,
+  );
+  assert.equal(restored.getState().config.cwd, remoteDir);
+  assert.ok((await c.page(dispatched.id)).some((message) => message.content === "Phone output"));
+  await c.submit({
+    workspaceId: dispatched.id,
+    clientId: randomUUID(),
+    content: "After reconnect",
+  });
+  assert.match(await c.wait(() => restored.sent[0]), /After reconnect/);
 });

@@ -24,6 +24,8 @@ vi.mock("../local/library/library", async (original) => ({
     request = core.call;
     close = core.close;
     apply = core.apply;
+    disconnectDevices() {}
+    setGitPolling() {}
   },
 }));
 
@@ -85,7 +87,7 @@ it("forwards the requested current agents with portable chat history", async () 
   core.call.mockResolvedValue({ messages: [], agents });
   const body = { ...page, includeAgents: true };
   const reply = await source.request({ body });
-  expect(core.call).toHaveBeenCalledWith(body);
+  expect(core.call).toHaveBeenCalledWith(body, undefined);
   expect(JSON.parse(reply.data!)).toMatchObject({ agents });
 });
 it("tags the actual response, revalidates an old page after later changes and never elides a write", async () => {
@@ -169,8 +171,8 @@ it("reads old uploads and safely reuses identical images on retries with the ori
   const input = { body: send, uploads: { [url]: png } };
   await source.request(input);
   await source.request(input);
-  expect(core.call).toHaveBeenNthCalledWith(1, send);
-  expect(core.call).toHaveBeenNthCalledWith(2, send);
+  expect(core.call).toHaveBeenNthCalledWith(1, send, undefined);
+  expect(core.call).toHaveBeenNthCalledWith(2, send, undefined);
   const destination = path.join(base, url);
   expectPrivate(destination);
   fs.copyFileSync(destination, path.join(base, oldURL));

@@ -208,10 +208,10 @@ export interface ProjectHost {
     hostId?: string,
     view?: WorkspaceView,
   ): Workspace;
-  remote?(
-    id?: string,
-  ): (Pick<RemoteDevice, "request" | "connected"> & { readonly libraryId?: string }) | undefined;
+  remote?(id?: string): Pick<RemoteDevice, "request" | "connected"> | undefined;
   devices?(): HostInfo[];
+  deviceAlias?(id: string): string;
+  resolveDevice?(id: string): string;
   addAgent(
     workspace: Workspace,
     name: string,
@@ -271,6 +271,13 @@ export class ProjectManager {
   private access?: Permissions;
   get permissions() {
     return this.access;
+  }
+  private portableAccess?: Pick<Permissions, "authorize">;
+  get toolPermissions() {
+    return this.access ?? this.portableAccess;
+  }
+  setToolPermissions(access: Pick<Permissions, "authorize">) {
+    this.portableAccess = access;
   }
   setPermissions(permissions: Permissions) {
     this.access = permissions;
@@ -383,13 +390,8 @@ export class ProjectManager {
     };
   }
 
-  private taskDevices(project?: Project) {
-    return (this.host.devices?.() ?? []).filter(
-      (h) =>
-        h.connected &&
-        h.taskChat &&
-        (!project || h.id === project.hostId || !this.host.remote?.(h.id)?.libraryId),
-    );
+  private taskDevices() {
+    return (this.host.devices?.() ?? []).filter((h) => h.connected && h.taskChat);
   }
 
   createTask(input: unknown, fromLead = false): Workspace {
@@ -399,7 +401,7 @@ export class ProjectManager {
     if (effort && !effortLevelsForModel(model, catalog).includes(effort))
       throw Error("Invalid conversation effort");
     const project = projectId ? this.require(projectId) : undefined;
-    if (!this.host.createTask || !this.taskDevices(project).some((h) => h.id === hostId))
+    if (!this.host.createTask || !this.taskDevices().some((h) => h.id === hostId))
       throw Error("Conversation device unavailable");
     let link: ProjectLink | undefined;
     if (project) {
@@ -428,7 +430,6 @@ export class ProjectManager {
     const project = lead.projectLink && this.require(lead.projectLink.projectId);
     const hostId = project?.hostId ?? lead.hostId;
     const host = this.host.remote?.(hostId);
-    const library = host?.libraryId;
     const members = project ? this.members(project.id) : [lead];
     const unchanged = members.map((w) => {
       const { hostId, projectLink, archivedAt } = w;
@@ -446,10 +447,7 @@ export class ProjectManager {
         agents.every((current) => current());
     });
     const connected = () =>
-      !this.closed &&
-      live() &&
-      this.host.remote?.(hostId) === host &&
-      (!host || (host.connected && host.libraryId === library));
+      !this.closed && live() && this.host.remote?.(hostId) === host && (!host || host.connected);
     if (!connected()) throw Error("Device or browser disconnected");
     const root = await resolve(hostId, folder);
     if (!connected()) throw Error("Device or browser disconnected");
@@ -657,7 +655,7 @@ export class ProjectManager {
       const connected = () =>
         this.host.remote?.(hostId) === host &&
         (host
-          ? host.connected && !host.libraryId
+          ? host.connected
           : hostId === "local" &&
             (!this.host.devices ||
               this.host.devices().some((h) => h.id === hostId && h.connected))) &&
@@ -1255,19 +1253,22 @@ export class ProjectManager {
                 id: w.id,
                 name: w.name,
                 state: sessionState(w),
-                device: w.hostId,
+                device: this.host.deviceAlias?.(w.hostId) ?? w.hostId,
               })),
           ),
         devices: () =>
           JSON.stringify(
-            this.taskDevices(project).map(({ id, label }) => ({
-              id,
+            this.taskDevices().map(({ id, label }) => ({
+              id: this.host.deviceAlias?.(id) ?? id,
               label,
               ...(id === workspace.hostId && { own: true }),
             })),
           ),
         start: lead
-          ? (name, prompt, hostId = workspace.hostId) => {
+          ? (name, prompt, device) => {
+              const hostId = device
+                ? (this.host.resolveDevice?.(device) ?? device)
+                : workspace.hostId;
               let model = workspace.resolveAgent()?.info.model;
               if (this.codexOnly(hostId) && !this.workerModels(hostId).includes(model ?? ""))
                 model = this.defaultModel(hostId).model;
@@ -1283,10 +1284,22 @@ export class ProjectManager {
       tools.tools.push(
         sendFileTool((id, file) => this.sendFile(workspace, link, project, id, file)),
         listDeviceDirTool((hostId, dirPath) =>
-          this.listDeviceDir(workspace, link, project, hostId, dirPath),
+          this.listDeviceDir(
+            workspace,
+            link,
+            project,
+            this.host.resolveDevice?.(hostId) ?? hostId,
+            dirPath,
+          ),
         ),
         fetchDeviceFileTool((hostId, filePath) =>
-          this.fetchDeviceFile(workspace, link, project, hostId, filePath),
+          this.fetchDeviceFile(
+            workspace,
+            link,
+            project,
+            this.host.resolveDevice?.(hostId) ?? hostId,
+            filePath,
+          ),
         ),
       );
     }
@@ -1468,7 +1481,9 @@ export class ProjectManager {
 
   private describeOnlineDevices() {
     const online = (this.host.devices?.() ?? []).filter((h) => h.connected);
-    return online.length ? online.map((h) => `${h.id} (${h.label})`).join(", ") : "none online";
+    return online.length
+      ? online.map((h) => `${this.host.deviceAlias?.(h.id) ?? h.id} (${h.label})`).join(", ")
+      : "none online";
   }
 
   private async listDeviceDir(
@@ -1519,7 +1534,8 @@ export class ProjectManager {
     const sorted = [...listing.entries].sort(
       (a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name),
     );
-    const label = device ? `${hostId} (${device.label})` : hostId;
+    const alias = this.host.deviceAlias?.(hostId) ?? hostId;
+    const label = device ? `${alias} (${device.label})` : alias;
     const lines = [`Device ${label} · ${listing.path}`];
     if (sorted.length === 0) {
       lines.push("(empty directory)");
@@ -1579,7 +1595,7 @@ export class ProjectManager {
     );
     check();
     return JSON.stringify({
-      fromHost: hostId,
+      fromHost: this.host.deviceAlias?.(hostId) ?? hostId,
       fromPath: devicePath(resolvedDir).join(resolvedDir, name),
       to: target.id,
       ...receipt,
@@ -1977,7 +1993,7 @@ export class ProjectManager {
     for (const h of this.host.devices?.() ?? [])
       out.push(
         "Device " +
-          h.id +
+          (this.host.deviceAlias?.(h.id) ?? h.id) +
           " (" +
           h.label +
           ") " +
@@ -2050,7 +2066,9 @@ export class ProjectManager {
 
   private async startSession(projectId: string, a: StartSessionArgs): Promise<string> {
     const project = this.require(projectId);
-    const hostId = a.hostId ?? project.hostId ?? "local";
+    const hostId = a.hostId
+      ? (this.host.resolveDevice?.(a.hostId) ?? a.hostId)
+      : (project.hostId ?? "local");
     const same = hostId === (project.hostId ?? "local");
     const rawCwd = a.cwd.trim();
     if (!rawCwd) throw new Error("cwd is required");

@@ -15,6 +15,16 @@ export interface PortableSource {
   close(): void;
   hasLocalAgents(backend: "agy" | "qoder"): boolean;
   setSubscribed(subscribed: boolean): void;
+  connectDevices(
+    input: unknown,
+    call: (method: string, payload: unknown) => Promise<unknown>,
+  ): void;
+  session(input: unknown): unknown;
+  permissionEnded(input: unknown): void;
+  surface(
+    input: unknown,
+    call: (method: string, payload: unknown) => Promise<unknown>,
+  ): Promise<void>;
   usage(message: unknown, signal: AbortSignal): Promise<unknown>;
   snapshot(): {
     workspaces: ReadonlyArray<{
@@ -56,7 +66,7 @@ export interface DeviceServices {
   system(): { snapshot(): { cpuUsage: number; memUsed: number; memTotal: number } };
   usageOutbox?: (base: string) => {
     record(center: string, entry: UsageDelivery): void;
-    first(center: string): UsageDelivery | undefined;
+    next(center: string, after: number): { position: number; entry: UsageDelivery } | undefined;
     confirm(center: string, id: string): void;
   };
   closeUsageOutbox?: (base: string) => void;

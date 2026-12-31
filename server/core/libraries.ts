@@ -19,20 +19,32 @@ import {
   type FingerprintTarget,
   type ProbeOutcome,
   type ProbeTarget,
+  type UsageDelivery,
 } from "yoke-wire/protocol/usage";
 import { parsePassive, requestProbe } from "./usage/panel";
+import {
+  libraryDevice,
+  libraryDeviceId,
+  libraryIce,
+  libraryPermission,
+  libraryRecordId,
+  librarySurfaceCall,
+} from "yoke-wire/protocol/library";
+import { LibraryExecution, libraryExecutionId, type LibraryTarget } from "./library-execution";
+import type { Permissions } from "./permissions/service";
+import { surfaceAuthorization } from "./surface/delegate";
+import type { AgentBinding } from "./surface/router";
+import type { DelegateSurface, SurfaceAgentMessage } from "yoke-wire/protocol/surface";
 
 type Frame = Record<string, unknown>;
-const id = z
-  .string()
-  .regex(/^[a-zA-Z0-9_-]{1,180}$/)
-  .refine((s) => !Object.hasOwn(Object.prototype, s));
+const id = libraryRecordId;
 const record = z.record(z.string(), z.unknown());
 const workspace = z.looseObject({
   id,
   cwd: z.string(),
+  executionHostId: libraryDeviceId.optional(),
   projectLink: z.looseObject({ projectId: id }).optional(),
-  agents: z.array(z.looseObject({ id })),
+  agents: z.array(z.looseObject({ id, executionCwd: z.string().max(4096).optional() })),
   messages: z.array(z.never()).optional(),
   pr: z.looseObject({ base: z.string().nullish() }).nullish(),
 });
@@ -41,7 +53,13 @@ const project = z.looseObject({
   root: z.string(),
   leadWorkspaceId: id.nullish(),
   folders: z
-    .array(z.object({ hostId: id, path: z.string().min(1).max(4096) }))
+    .array(
+      z.object({
+        hostId: libraryDeviceId,
+        executionHostId: libraryDeviceId.optional(),
+        path: z.string().min(1).max(4096),
+      }),
+    )
     .max(64)
     .optional(),
 });
@@ -100,16 +118,53 @@ const fields = z.object({
 });
 export class Libraries {
   private owners = new Map<string, Owner>();
+  private executions = new Map<RemoteHost, LibraryExecution>();
+  private toolGrants = new Map<RemoteHost, Map<string, () => void>>();
+  private surfaceGrants = new Map<
+    string,
+    {
+      owner: Owner;
+      active(): boolean;
+      stop(): void;
+      invoke?: (operation: SurfaceAgentMessage["operation"]) => Promise<unknown>;
+    }
+  >();
   constructor(
     private cache: PageCache,
     private emit: (event: { type: string; [key: string]: unknown }) => void,
     private occupied: (key: string) => boolean,
     private attachments: (images: unknown[]) => Record<string, string>,
+    private devices: () => ReadonlyMap<string, LibraryTarget> = () => new Map(),
+    private permissions: () => Permissions | undefined = () => undefined,
   ) {}
   close() {
+    for (const grant of this.surfaceGrants.values()) grant.stop();
+    for (const execution of this.executions.values()) execution.close();
+    this.executions.clear();
+    for (const grants of this.toolGrants.values()) for (const release of grants.values()) release();
     this.cache.close?.();
   }
   attach(host: RemoteHost) {
+    host.onLibraryUsage = (entry) => this.deliverLibraryUsage(host.id, entry);
+    host.onLibraryRequest = (method, payload) => {
+      const owner = this.owners.get(host.id);
+      if (owner?.host !== host || !this.online(owner) || !host.libraryExecution)
+        throw new DeviceUnavailable(503);
+      if (method === "library_execute") return this.execution(owner).execute(payload);
+      if (method === "library_permission") return this.toolPermission(owner, payload);
+      if (method === "library_ice") {
+        const { library, route } = libraryIce.parse(payload);
+        if (library !== owner.library) throw Error("Unknown library");
+        return owner.host.ice?.(route) ?? [];
+      }
+      const call = librarySurfaceCall.parse(payload);
+      const grant = this.surfaceGrants.get(call.runId);
+      if (call.library !== owner.library || grant?.owner.host !== host || !grant.active())
+        throw Error("Surface delegation ended");
+      if (call.type === "ended") return grant.stop();
+      if (!grant.invoke) throw Error("Surface delegation pending");
+      return grant.invoke(call.operation);
+    };
     host.onLibrary = (payload) => {
       const { id: library, frame } = z.object({ id: z.uuid(), frame: record }).parse(payload);
       if (library !== host.libraryId) return false;
@@ -134,15 +189,86 @@ export class Libraries {
   }
   detach(host: RemoteHost) {
     host.onLibrary = undefined;
+    host.onLibraryRequest = undefined;
+    host.onLibraryUsage = undefined;
     const o = this.owners.get(host.id);
     if (o?.host === host) this.remove(o);
+    this.changed(host);
   }
   changed(host: RemoteHost) {
     const o = this.owners.get(host.id);
     if (o?.host === host && host.connected && host.libraryId !== o.library) this.remove(o);
+    if (!o || !this.online(o)) this.closeExecution(host);
+    this.revalidateSurfaceGrants();
+    this.permissions()?.revalidate();
+    for (const execution of this.executions.values()) execution.revalidate();
+    const devices = [...this.devices().values()]
+      .filter((target) => target.online())
+      .map((target) => libraryDevice.parse(target.info()));
+    for (const owner of this.owners.values()) {
+      if (owner.host.libraryExecution && this.online(owner))
+        owner.host.channel.notify("library_devices", {
+          library: owner.library,
+          devices: devices.filter((device) => device.id !== owner.host.id),
+        });
+    }
+  }
+  private closeExecution(host: RemoteHost) {
+    this.executions.get(host)?.close();
+    this.executions.delete(host);
+    for (const release of this.toolGrants.get(host)?.values() ?? []) release();
+  }
+  private deliverLibraryUsage(hostId: string, entry: UsageDelivery) {
+    for (const owner of this.owners.values()) {
+      for (const workspace of owner.list.workspaces) {
+        if (workspace.executionHostId !== hostId) continue;
+        const agent = workspace.agents.find(
+          (a) => libraryExecutionId(owner.library, a.id) === entry.agentId,
+        );
+        if (!agent) continue;
+        if (!this.online(owner)) return { id: entry.turn.id, status: "retry" };
+        return owner.host.channel.call("library_session", {
+          library: owner.library,
+          hostId,
+          method: "node_sync_usage",
+          payload: { ...entry, id: agent.id, agentId: agent.id },
+        });
+      }
+    }
+  }
+  private execution(o: Owner) {
+    let execution = this.executions.get(o.host);
+    if (!execution) {
+      execution = new LibraryExecution(
+        {
+          host: o.host,
+          library: o.library,
+          online: () => this.online(o),
+          owns: (workspaceId, hostId, agentId, cwd) => {
+            const current = this.owners
+              .get(o.host.id)
+              ?.list.workspaces.find((w) => w.id === workspaceId);
+            return (
+              !!current &&
+              current.hostId === hostId &&
+              !current.archivedAt &&
+              current.agents.some(
+                (a) => a.id === agentId && (cwd === undefined || a.executionCwd === cwd),
+              )
+            );
+          },
+        },
+        (id) => this.devices().get(id),
+      );
+      this.executions.set(o.host, execution);
+    }
+    return execution;
   }
   private remove(o: Owner) {
     this.owners.delete(o.host.id);
+    this.closeExecution(o.host);
+    this.revalidateSurfaceGrants();
+    this.permissions()?.revalidate();
     this.safely(() => {
       this.cache.remove("directory", o.host.id);
       this.cache.clear(o.scope);
@@ -178,12 +304,16 @@ export class Libraries {
       )
         throw Error("Duplicate library identity");
       keys.add(x.id);
-      x.hostId = host.id;
+      x.libraryHostId = host.id;
     }
     const projects = new Set(list.projects.map((p) => p.id));
-    // Device-local IDs become center-local IDs just like the lead and workers.
-    for (const p of list.projects) for (const folder of p.folders ?? []) folder.hostId = host.id;
+    // Only the library's own execution alias maps to the storage device.
+    for (const p of list.projects) {
+      p.hostId = host.id;
+      for (const folder of p.folders ?? []) folder.hostId = folder.executionHostId ?? host.id;
+    }
     for (const w of list.workspaces) {
+      w.hostId = w.executionHostId ?? host.id;
       w.portable = true;
       w.messages = [];
       if (w.projectLink && !projects.has(w.projectLink.projectId))
@@ -193,6 +323,8 @@ export class Libraries {
       if (!projects.has(k)) throw Error("Unknown issue owner");
     const o: Owner = { host, library, scope: host.id + "/" + library, list };
     this.owners.set(host.id, o);
+    this.executions.get(host)?.revalidate();
+    this.revalidateSurfaceGrants();
     if (!live) return;
     const prior = previous?.list;
     const entry = JSON.stringify({ library, list });
@@ -224,13 +356,25 @@ export class Libraries {
   resource(key: string, asProject: boolean) {
     const o = this.owner(key, asProject);
     if (!o) return;
-    const hostId = o.host.id;
+    const libraryHostId = o.host.id;
     if (asProject)
-      return { cwd: o.list.projects.find((p) => p.id === key)!.root, projectId: key, hostId };
+      return {
+        cwd: o.list.projects.find((p) => p.id === key)!.root,
+        projectId: key,
+        hostId: libraryHostId,
+        libraryHostId,
+      };
     const w = o.list.workspaces.find((w) => w.id === key)!;
     const base = w.git ? (w.pr?.base ?? null) : w.pr?.base;
     const archivedAt = typeof w.archivedAt === "number" ? w.archivedAt : undefined;
-    return { cwd: w.cwd, projectId: w.projectLink?.projectId, base, hostId, archivedAt };
+    return {
+      cwd: w.cwd,
+      projectId: w.projectLink?.projectId,
+      base,
+      hostId: w.executionHostId ?? libraryHostId,
+      libraryHostId,
+      archivedAt,
+    };
   }
   view() {
     const listings = [...this.owners.values()].map((o) => o.list);
@@ -295,6 +439,167 @@ export class Libraries {
       current.library === o.library
     );
   }
+  private revalidateSurfaceGrants() {
+    for (const grant of this.surfaceGrants.values()) if (!grant.active()) grant.stop();
+  }
+
+  private async toolPermission(owner: Owner, raw: unknown) {
+    const request = libraryPermission.parse(raw);
+    if (request.library !== owner.library) throw Error("Unknown library");
+    let grants = this.toolGrants.get(owner.host);
+    if (request.type === "release") return grants?.get(request.id)?.();
+    if (!grants) this.toolGrants.set(owner.host, (grants = new Map<string, () => void>()));
+    if (grants.size >= 256 || grants.has(request.id)) throw Error("Too many library requests");
+    const { id, workspaceId, agentId, action, target } = request;
+    const find = () =>
+      this.owners.get(owner.host.id)?.list.workspaces.find((w) => w.id === workspaceId);
+    const projectId = find()?.projectLink?.projectId;
+    const hostId = request.hostId ?? owner.host.id;
+    const scope = new AbortController();
+    const member = () => find()?.agents.find((agent) => agent.id === agentId);
+    const valid = () => {
+      const w = find();
+      return (
+        !scope.signal.aborted &&
+        this.online(owner) &&
+        !!w &&
+        !w.archivedAt &&
+        w.projectLink?.projectId === projectId &&
+        !!member() &&
+        (hostId === owner.host.id || this.devices().get(hostId)?.online() === true)
+      );
+    };
+    if (!valid()) throw Error("Session or target unavailable");
+    const agent = member();
+    let unobserve: (() => void) | undefined;
+    const release = () => {
+      scope.abort();
+      unobserve?.();
+      grants.delete(id);
+      if (!grants.size) this.toolGrants.delete(owner.host);
+    };
+    grants.set(id, release);
+    try {
+      const permissions = this.permissions();
+      if (!permissions) throw Error("Permissions unavailable");
+      const allowed = await permissions.authorize(
+        {
+          workspaceId,
+          projectId,
+          agentId,
+          hostId,
+          action,
+          target,
+          agentName: typeof agent?.name === "string" ? agent.name : agentId,
+          valid,
+        },
+        scope.signal,
+      );
+      if (!allowed()) throw Error("Permission no longer active");
+      unobserve = permissions.observe(allowed, () => {
+        release();
+        if (this.online(owner))
+          owner.host.channel.notify("library_permission_ended", { library: owner.library, id });
+      });
+      return true;
+    } catch (error) {
+      release();
+      throw error;
+    }
+  }
+
+  bindSurface(request: DelegateSurface, permissions: Permissions): AgentBinding | undefined {
+    const { workspaceId, agentId, hostId, surfaceId } = request;
+    const owner = this.owner(workspaceId);
+    if (!owner) return;
+    const find = () =>
+      this.owners.get(owner.host.id)?.list.workspaces.find((w) => w.id === workspaceId);
+    const workspace = find();
+    const projectId = workspace?.projectLink?.projectId;
+    const agent = workspace?.agents.find((a) => a.id === agentId);
+    const active = () => {
+      const w = find();
+      return (
+        owner.host.libraryExecution &&
+        this.online(owner) &&
+        !!w &&
+        !w.archivedAt &&
+        w.projectLink?.isolated !== true &&
+        w.projectLink?.projectId === projectId &&
+        (w.hostId === owner.host.id ||
+          (typeof w.hostId === "string" && this.devices().get(w.hostId)?.online() === true)) &&
+        w.agents.some((a) => a.id === agentId)
+      );
+    };
+    if (!agent || agent.busy || !active()) throw Error("Select an available idle agent.");
+    const runId = crypto.randomUUID();
+    const access = surfaceAuthorization(
+      permissions,
+      {
+        workspaceId,
+        projectId,
+        agentId,
+        hostId,
+        agentName: typeof agent.name === "string" ? agent.name : agentId,
+        action: "view",
+        target: surfaceId,
+        valid: active,
+      },
+      request.readOnly === true,
+    );
+    let dismiss: (() => void) | undefined;
+    let untrack: (() => void) | undefined;
+    let installed = false;
+    let ended = false;
+    return {
+      runId,
+      active: () => !ended && active(),
+      pending: (cancel) => {
+        dismiss = access.pending(cancel);
+        this.surfaceGrants.set(runId, { owner, active, stop: cancel });
+      },
+      connect: async (invoke, stop, expiresAt) => {
+        dismiss?.();
+        untrack = access.track(expiresAt, stop);
+        this.surfaceGrants.set(runId, {
+          owner,
+          active,
+          stop,
+          invoke: async (operation) => {
+            access.check(operation);
+            const reply = await invoke(operation);
+            access.check(operation);
+            return reply;
+          },
+        });
+        installed = true;
+        await owner.host.channel.call(
+          "library_surface_bind",
+          {
+            library: owner.library,
+            runId,
+            type: "bind",
+            request: { ...request, readOnly: access.readOnly },
+            durationMs: expiresAt - Date.now(),
+          },
+          10000,
+        );
+      },
+      close: () => {
+        if (ended) return;
+        ended = true;
+        this.surfaceGrants.delete(runId);
+        dismiss?.();
+        untrack?.();
+        if (installed && this.online(owner))
+          owner.host.channel.notify("library_surface_bind", {
+            library: owner.library,
+            runId,
+            type: "release",
+          });
+      },
+    };
+  }
   private async usageRequest(o: Owner, body: ReturnType<typeof usageLibraryRequest.parse>) {
     if (!this.online(o)) throw new DeviceUnavailable(503);
     const response = await o.host.request("usage_library", { id: o.library, body });
@@ -355,7 +660,7 @@ export class Libraries {
     o: Owner,
     body: Frame,
     key?: string,
-    extra?: { uploads?: Record<string, string>; canConfirm?: true },
+    extra?: { uploads?: Record<string, string>; canConfirm?: true; executionHostId?: string },
   ): Promise<unknown> {
     const old = key ? this.safely(() => this.cache.get(o.scope, key)) : undefined;
     if (!this.online(o)) {
@@ -446,7 +751,7 @@ export class Libraries {
       if (!o) return;
       const workspace = o.list.workspaces.find((w) => w.id === request.workspaceId);
       if (
-        (hostId !== undefined && hostId !== o.host.id) ||
+        (hostId !== undefined && hostId !== workspace?.hostId) ||
         (projectId != null && projectId !== workspace?.projectLink?.projectId)
       )
         throw Error("Workspace belongs to another device or project");
@@ -454,27 +759,29 @@ export class Libraries {
     }
     const creating =
       type === "create_task" || type === "create_workspace" || type === "create_project";
-    const o = creating
-      ? this.owners.get(hostId ?? "")
-      : workspaceId
-        ? this.owner(workspaceId)
-        : projectId
-          ? this.owner(projectId, true)
-          : undefined;
+    const o =
+      projectId && creating
+        ? this.owner(projectId, true)
+        : creating
+          ? this.owners.get(hostId ?? "")
+          : workspaceId
+            ? this.owner(workspaceId)
+            : projectId
+              ? this.owner(projectId, true)
+              : undefined;
     if (!o) return;
     const body = record.parse(raw);
-    if (
-      (type === "create_task" || type === "create_workspace") &&
-      projectId &&
-      this.owner(projectId, true) !== o
-    )
-      throw Error("Project belongs to another device");
-    if (type === "add_project_folder" || type === "remove_project_folder") {
-      if (hostId !== o.host.id) throw Error("Project belongs to another device");
-      body.hostId = "local";
+    const targetsDevice =
+      creating || type === "add_project_folder" || type === "remove_project_folder";
+    let executionHostId: string | undefined;
+    if (targetsDevice) {
+      if (hostId !== undefined && hostId !== o.host.id) {
+        if (!o.host.libraryExecution) throw Error("Library does not support remote execution");
+        executionHostId = hostId;
+        delete body.hostId;
+      } else body.hostId = "local";
     }
-    if (creating) body.hostId = "local";
-    return this.execute(o, body, send);
+    return this.execute(o, body, send, executionHostId);
   }
   private async plugin(
     o: Owner,
@@ -509,7 +816,7 @@ export class Libraries {
     if (!expected) throw Error("Invalid library plugin response");
     send(reply);
   }
-  private async execute(o: Owner, body: Frame, send: (f: Frame) => void) {
+  private async execute(o: Owner, body: Frame, send: (f: Frame) => void, executionHostId?: string) {
     const type = String(body.type);
     const expected = pageTypes.get(type);
     if (expected) {
@@ -537,7 +844,7 @@ export class Libraries {
         type === "send_message" && Array.isArray(body.images) && body.images.length
           ? this.attachments(body.images)
           : undefined;
-      const result = await this.read(o, body, undefined, { uploads });
+      const result = await this.read(o, body, undefined, { uploads, executionHostId });
       if (receipt?.success) send({ type: "send_ack", ...receipt.data, ok: true });
       else if (result) send(record.parse(result));
     } catch (e) {

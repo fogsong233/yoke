@@ -33,7 +33,7 @@ export interface AgentBinding {
     invoke: (operation: SurfaceAgentMessage["operation"]) => Promise<unknown>,
     stop: () => void,
     expiresAt: number,
-  ): void;
+  ): void | Promise<void>;
   close(): void;
 }
 
@@ -523,7 +523,7 @@ export class SurfaceRouter {
       owner: client,
       deadline: performance.now() + ttlMs,
       timer: setTimeout(expire, ttlMs),
-      confirmed: !sendGrant,
+      confirmed: !sendGrant && !delegation,
     });
     const message = { ...request, lease: { ...lease } };
     const install = () => {
@@ -541,7 +541,7 @@ export class SurfaceRouter {
           throw Error("Surface delegation ended");
       };
       let geometry: number | undefined;
-      delegation.binding.connect(
+      return delegation.binding.connect(
         async (operation) => {
           check();
           if (operation.type !== "observe" && geometry !== entry.geometryEpoch)
@@ -565,28 +565,39 @@ export class SurfaceRouter {
         lease.expiresAt,
       );
     };
-    if (sendGrant) {
-      const failed = () => {
-        if (entry.control !== control) return;
-        this.release(entry, "grant_failed");
-        this.deliver(client, () => client.access.grantFailed?.(entry.target));
+    const failed = () => {
+      if (entry.control !== control) return;
+      this.release(entry, "grant_failed");
+      this.deliver(client, () => client.access.grantFailed?.(entry.target));
+    };
+    const confirm = () => {
+      if (entry.control !== control || !active(control)) return;
+      if (!permitted() || !this.clients.has(client)) {
+        this.release(entry, "access_revoked");
+        return;
+      }
+      const finish = () => {
+        if (entry.control !== control || !active(control)) return;
+        if (!permitted() || !this.clients.has(client)) {
+          this.release(entry, "access_revoked");
+          return;
+        }
+        control.confirmed = true;
+        this.publish(entry);
       };
+      const installing = install();
+      if (installing) void installing.then(finish, failed);
+      else finish();
+    };
+    if (sendGrant) {
       try {
         delegation?.binding.pending?.(failed);
         void sendGrant(message).then(() => {
-          if (entry.control !== control || !active(control)) return;
-          if (!permitted() || !this.clients.has(client)) {
-            this.release(entry, "access_revoked");
-            return;
-          }
-          control.confirmed = true;
           try {
-            install();
+            confirm();
           } catch {
             failed();
-            return;
           }
-          this.publish(entry);
         }, failed);
       } catch {
         failed();
@@ -595,7 +606,7 @@ export class SurfaceRouter {
     } else {
       if (!this.notify(entry, message)) throw Error("Surface device disconnected");
       try {
-        install();
+        if (delegation) confirm();
       } catch (error) {
         if (entry.control === control) this.release(entry, "grant_failed");
         throw error;
@@ -673,20 +684,27 @@ export class SurfaceRouter {
           this.requireControl(client, entry, "human", message.release);
         } else if (current) throw Error("Surface already controlled");
         const binding = client.access.delegate(message);
-        if (message.release && !this.release(entry, "agent_handoff"))
+        if (message.release && !this.release(entry, "agent_handoff")) {
+          binding.close();
           throw Error("Surface disconnected");
-        return this.grant(
-          client,
-          entry,
-          {
-            ...entry.target,
-            type: "surface_lease_grant",
-            holder: "ai",
-            workspaceId: message.workspaceId,
-            ttlMs: message.ttlMs,
-          },
-          { binding, request: message },
-        );
+        }
+        try {
+          return this.grant(
+            client,
+            entry,
+            {
+              ...entry.target,
+              type: "surface_lease_grant",
+              holder: "ai",
+              workspaceId: message.workspaceId,
+              ttlMs: message.ttlMs,
+            },
+            { binding, request: message },
+          );
+        } catch (error) {
+          binding.close();
+          throw error;
+        }
       }
       case "surface_watch":
         if (!client.access.canWatch(entry.info))

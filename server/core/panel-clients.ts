@@ -18,7 +18,7 @@ interface Services<Socket> {
   plugins: Pick<ProjectPlugins, "receive">;
   searches: Pick<TaskSearches, "route" | "close">;
   surfaces: Pick<SurfaceSessions<Socket>, "connect" | "disconnect" | "close" | "route">;
-  library: () => Pick<Libraries, "route"> | undefined;
+  library: () => Pick<Libraries, "route" | "bindSurface"> | undefined;
   usage?: UsagePanel;
   resource: (id: string) => { hostId?: string; archivedAt?: number | null } | undefined;
   resourcesChanged: () => void;
@@ -84,7 +84,9 @@ export class PanelClients<Socket extends { readonly readyState: number }> {
       {
         canWatch: browser.allowed,
         delegationAllowed: browser.delegationAllowed,
-        delegate: (request) => bindSurfaceAgent(workspaces, projects, request),
+        delegate: (request) =>
+          this.services.library()?.bindSurface(request, this.permissions) ??
+          bindSurfaceAgent(workspaces, projects, request),
         canControl: (surface, _holder, workspaceId) => {
           if (!browser.allowed()) return false;
           if (!workspaceId) return true;

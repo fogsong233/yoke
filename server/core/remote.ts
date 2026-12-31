@@ -1,4 +1,5 @@
-import { usageDelivery } from "yoke-wire/protocol/usage";
+import type { LibraryDevice } from "yoke-wire/protocol/library";
+import { usageDelivery, type UsageDelivery } from "yoke-wire/protocol/usage";
 import {
   pluginEventEnvelope,
   type PluginNodeRequest,
@@ -43,6 +44,13 @@ const surfaceMediaResponse = z.discriminatedUnion("op", [
 export class RemoteHost implements Host, RemoteDevice {
   ice?: IceProvider;
   libraryId?: string;
+  libraryExecution = false;
+  onLibraryRequest?: (
+    method: "library_execute" | "library_surface_call" | "library_permission" | "library_ice",
+    payload: unknown,
+  ) => unknown;
+  onLibraryUsage?: (entry: UsageDelivery) => unknown;
+  private readonly relays = new Map<string, (method: string, payload: unknown) => unknown>();
   onTaskSearch?: (raw: unknown) => Promise<string> | void;
   onLibrary?: (payload: unknown) => boolean;
   onPluginEvent?: Host["onPluginEvent"];
@@ -62,6 +70,7 @@ export class RemoteHost implements Host, RemoteDevice {
     public readUploads:
       ((paths: string[], restoredPrompt?: string) => Record<string, string>) | undefined,
     changed: () => void,
+    private readonly relayTransport?: Pick<Channel, "call" | "notify" | "connected">,
   ) {
     this.channel = new Channel(
       (method, payload) => {
@@ -120,7 +129,10 @@ export class RemoteHost implements Host, RemoteDevice {
           return;
         }
         if (method === "settings") {
-          const data = payload as DeviceSettings & { library?: unknown };
+          const data = payload as DeviceSettings & {
+            library?: unknown;
+            libraryExecution?: unknown;
+          };
           const libraryId = z.uuid().optional().parse(data.library);
           const subscribe =
             libraryId && this.onLibrary && (!this.ready || libraryId !== this.libraryId);
@@ -150,70 +162,20 @@ export class RemoteHost implements Host, RemoteDevice {
             this.restorePending = false;
           }
           this.libraryId = libraryId;
+          this.libraryExecution = !!libraryId && data.libraryExecution === 1;
           this.ready = !subscribe;
           if (subscribe) this.channel.notify("subscribe_library", { id: libraryId });
           changed();
           return;
         }
-        if (method === "node_sync_usage") {
-          const { agentId, turn, pricing } = usageDelivery.parse(payload);
-          const session = this.sessions.get(agentId);
-          if (!session) return { id: turn.id, status: "gone" };
-          let stored = false;
-          session.emit("turnTelemetry", turn, pricing, () => {
-            stored = true;
-          });
-          return { id: turn.id, status: stored ? "saved" : "retry" };
-        }
-        const { id, name, args, status, wake, turn } = payload as {
-          id: string;
-          turn?: number;
-          name: (typeof events)[number];
-          args: unknown[];
-          status: ReturnType<typeof snapshot>;
-          wake?: Wake;
-        };
-        const s = this.sessions.get(id);
-        if (!s) throw Error("No such session");
-        if (method === "tool" || method === "surface_tool") {
-          const tools = s.tools;
-          const tool = tools?.tools.find((t) => t.name === name);
-          if (
-            !tool ||
-            s.grantPending ||
-            !!tool.transient !== (method === "surface_tool") ||
-            (tool.transient &&
-              (!tool.grantId || (payload as { grantId?: unknown }).grantId !== tool.grantId))
-          )
-            throw Error("Tool unavailable");
-          return withToolAccess(
-            () => this.sessions.get(id) === s && s.tools === tools,
-            () => tool.handler(z.object(tool.shape).parse(args)),
-          );
-        }
-        if (method === "event") {
-          if (status) {
-            status.state.config = {
-              ...s.state.config,
-              providerEnv: undefined,
-              panelInstructions: status.state.config.panelInstructions,
-            };
-            s.update(status, turn);
-          }
-          const aborted = s.wasAborted(turn);
-          // Replayed acknowledgements can settle existing inputs and task cards only.
-          if (aborted) {
-            if (name === "wakeDue") return;
-            if (name === "event" || name === "steered") {
-              if (name === "steered" || (args[0] as StreamEvent)?.kind === "subagent_done")
-                s.emit(name, args[0], true);
-              return;
-            }
-          }
-          if (wake && !aborted) s.due.push(wake);
-          if (events.includes(name)) s.emit(name, ...args);
-          if (wake && !aborted && name !== "wakeDue") s.emit("wakeDue");
-        }
+        if (
+          method === "library_execute" ||
+          method === "library_surface_call" ||
+          method === "library_permission" ||
+          method === "library_ice"
+        )
+          return this.onLibraryRequest?.(method, payload);
+        return this.receiveSession(method, payload);
       },
       (online, reset) => {
         if (!online) {
@@ -226,10 +188,100 @@ export class RemoteHost implements Host, RemoteDevice {
         this.ready = false;
         // A replayed snapshot can precede this connection's settings and subscription.
         this.libraryId = undefined;
+        this.libraryExecution = false;
         if (online && reset) this.restorePending = true;
         changed();
       },
     );
+  }
+  receiveSession(method: string, payload: unknown): unknown {
+    const relay = this.relays.get(
+      (payload as { id?: string; agentId?: string })?.[
+        method === "node_sync_usage" ? "agentId" : "id"
+      ] ?? "",
+    );
+    if (relay) return relay(method, payload);
+    if (method === "node_sync_usage") {
+      const entry = usageDelivery.parse(payload);
+      const { agentId, turn, pricing } = entry;
+      const session = this.sessions.get(agentId);
+      if (!session) return this.onLibraryUsage?.(entry) ?? { id: turn.id, status: "gone" };
+      let stored = false;
+      session.emit("turnTelemetry", turn, pricing, () => {
+        stored = true;
+      });
+      return { id: turn.id, status: stored ? "saved" : "retry" };
+    }
+    const { id, name, args, status, wake, turn } = payload as {
+      id: string;
+      turn?: number;
+      name: (typeof events)[number];
+      args: unknown[];
+      status: ReturnType<typeof snapshot>;
+      wake?: Wake;
+    };
+    const s = this.sessions.get(id);
+    if (!s) throw Error("No such session");
+    if (method === "tool" || method === "surface_tool") {
+      const tools = s.tools;
+      const tool = tools?.tools.find((t) => t.name === name);
+      if (
+        !tool ||
+        s.grantPending ||
+        !!tool.transient !== (method === "surface_tool") ||
+        (tool.transient &&
+          (!tool.grantId || (payload as { grantId?: unknown }).grantId !== tool.grantId))
+      )
+        throw Error("Tool unavailable");
+      return withToolAccess(
+        () => this.sessions.get(id) === s && s.tools === tools,
+        () => tool.handler(z.object(tool.shape).parse(args)),
+      );
+    }
+    if (method === "event") {
+      if (status) {
+        status.state.config = {
+          ...s.state.config,
+          providerEnv: undefined,
+          panelInstructions: status.state.config.panelInstructions,
+        };
+        s.update(status, turn);
+      }
+      const aborted = s.wasAborted(turn);
+      // Replayed acknowledgements can settle existing inputs and task cards only.
+      if (aborted) {
+        if (name === "wakeDue") return;
+        if (name === "event" || name === "steered") {
+          if (name === "steered" || (args[0] as StreamEvent)?.kind === "subagent_done")
+            s.emit(name, args[0], true);
+          return;
+        }
+      }
+      if (wake && !aborted) s.due.push(wake);
+      if (events.includes(name)) s.emit(name, ...args);
+      if (wake && !aborted && name !== "wakeDue") s.emit("wakeDue");
+    }
+  }
+  attachRelay(id: string, receive: (method: string, payload: unknown) => unknown) {
+    if (this.sessions.has(id) || this.relays.has(id)) throw Error("Session already exists");
+    this.relays.set(id, receive);
+    return () => this.relays.delete(id);
+  }
+  updateRelay(device?: LibraryDevice) {
+    if (!this.relayTransport) throw Error("Missing relay transport");
+    const wasOnline = this.ready;
+    this.ready = !!device;
+    if (device) {
+      const { id: _hostId, label, ...settings } = device;
+      this.label = label;
+      this.settings = { ...settings, quota: [] };
+      if (!wasOnline) for (const session of this.sessions.values()) session.restore();
+    } else if (wasOnline) {
+      for (const session of this.sessions.values()) session.emit("deviceOffline");
+    }
+  }
+  get sessionChannel() {
+    return this.relayTransport ?? this.channel;
   }
   attachSurfaces(router: SurfaceRouter, persist: PersistNodeMessage) {
     this.surfaces = router;
@@ -259,7 +311,7 @@ export class RemoteHost implements Host, RemoteDevice {
     return !!this.sessions.get(id)?.started;
   }
   get connected() {
-    return this.ready && this.channel.connected;
+    return this.ready && this.sessionChannel.connected;
   }
   getInfo() {
     return {
@@ -274,7 +326,7 @@ export class RemoteHost implements Host, RemoteDevice {
   }
   request<T>(method: string, payload: unknown): Promise<T> {
     if (!this.connected) return Promise.reject(new DeviceUnavailable(503));
-    return this.channel.call<T>(method, payload, 15000);
+    return this.sessionChannel.call<T>(method, payload, 15000);
   }
   pluginRequest(scope: PluginScope, request: PluginNodeRequest) {
     if (this.settings.plugins !== 1) throw Error("Device does not support project plugins");
@@ -301,6 +353,7 @@ export class RemoteHost implements Host, RemoteDevice {
     );
   }
   restoreSession(id: string, state: SessionState, account?: string, workspaceId?: string) {
+    if (this.relays.has(id)) throw Error("Session already exists");
     const s = new RemoteSession(this, id, state, account, workspaceId);
     this.sessions.set(id, s);
     if (this.connected) s.restore();
@@ -308,7 +361,11 @@ export class RemoteHost implements Host, RemoteDevice {
   }
   destroySession(id: string) {
     this.sessions.delete(id);
-    this.channel.notify("destroy", { id });
+    this.sessionChannel.notify("destroy", { id });
+  }
+  restoreWorkspace(id: string) {
+    if (!this.connected) return;
+    for (const session of this.sessions.values()) if (session.workspaceId === id) session.restore();
   }
 }
 
@@ -334,7 +391,7 @@ class RemoteSession extends EventEmitter implements HostSessionHandle {
     private id: string,
     public state: SessionState,
     private account?: string,
-    private workspaceId?: string,
+    readonly workspaceId?: string,
   ) {
     super();
     delete state.config.providerEnv;
@@ -349,9 +406,11 @@ class RemoteSession extends EventEmitter implements HostSessionHandle {
     this.sending = false;
     this.emit("activity", null);
     this.emit("runState", "idle");
-    this.host.channel.notify(this.state.config.task ? "restore_task" : "restore", {
+    this.host.sessionChannel.notify(this.state.config.task ? "restore_task" : "restore", {
       id: this.id,
-      state: this.state,
+      state: this.state.config.task
+        ? { ...this.state, config: { ...this.state.config, cwd: "" } }
+        : this.state,
       account: this.account,
       workspaceId: this.workspaceId,
     });
@@ -366,8 +425,8 @@ class RemoteSession extends EventEmitter implements HostSessionHandle {
   setPluginScope(scope?: PluginScope) {
     const previous = this.pluginScope;
     this.pluginScope = scope;
-    if (this.host.channel.connected && (scope || previous))
-      this.host.channel.notify("plugin_scope", { id: this.id, scope });
+    if (this.host.sessionChannel.connected && (scope || previous))
+      this.host.sessionChannel.notify("plugin_scope", { id: this.id, scope });
   }
   getState() {
     return this.state;
@@ -426,10 +485,10 @@ class RemoteSession extends EventEmitter implements HostSessionHandle {
     return this.due.shift() ?? null;
   }
   private notify(action: string, ...args: unknown[]) {
-    this.host.channel.notify("action", { id: this.id, action, args });
+    this.host.sessionChannel.notify("action", { id: this.id, action, args });
   }
   private call<T>(action: string, ...args: unknown[]) {
-    return this.host.channel.call<T>("action", { id: this.id, action, args });
+    return this.host.sessionChannel.call<T>("action", { id: this.id, action, args });
   }
   private attachments(prompt: string, imageUrls?: string[]) {
     return (

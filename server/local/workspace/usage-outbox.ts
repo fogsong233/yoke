@@ -15,10 +15,16 @@ export class UsageOutbox {
   }
 
   first(center: string): UsageDelivery | undefined {
+    return this.next(center, 0)?.entry;
+  }
+
+  next(center: string, after: number): { position: number; entry: UsageDelivery } | undefined {
     const row = this.db
-      .prepare("SELECT body FROM usage_outbox WHERE center = ? ORDER BY rowid LIMIT 1")
-      .get(center) as { body: string } | undefined;
-    return row && usageDelivery.parse(JSON.parse(row.body));
+      .prepare(
+        "SELECT rowid AS position, body FROM usage_outbox WHERE center = ? AND rowid > ? ORDER BY rowid LIMIT 1",
+      )
+      .get(center, after) as { position: number; body: string } | undefined;
+    return row && { position: row.position, entry: usageDelivery.parse(JSON.parse(row.body)) };
   }
 
   confirm(center: string, id: string) {

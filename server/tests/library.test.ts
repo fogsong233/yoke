@@ -7,6 +7,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { Library } from "../local/library/library";
+import { LibraryDevices } from "../local/library/devices";
 import { GitScanner } from "../local/repo/scanner";
 import { historyFile, saveIndex, saveWorkspace, closeHistory } from "../local/workspace/state";
 import type { Message } from "../core/workspace/workspace";
@@ -25,6 +26,7 @@ function setup() {
       '"\n',
   );
   let library: Library | undefined;
+  const libraryId = randomUUID();
   const start = () => {
     library?.close();
     return (library = new Library(
@@ -32,6 +34,8 @@ function setup() {
       (f) => frames.push(structuredClone(f)),
       host,
       libraryFiles(base),
+      new LibraryDevices(base, path.join(base, "library-id"), libraryId),
+      libraryId,
     ));
   };
   const dbs: DatabaseSync[] = [];

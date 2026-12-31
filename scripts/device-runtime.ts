@@ -3,6 +3,8 @@ import { ExecutionNode as Device } from "../node/src/execution";
 import type { ModelDiscoveryOptions } from "../node/src/models";
 import { createFileEndpoint } from "../node/src/transfer/endpoint";
 import { LocalHost } from "../node/src/session/host";
+import { RemoteExecutionSessions } from "../node/src/session/remote-execution";
+import { deviceFile } from "../node/src/repo/device-file";
 import type { DeviceServices } from "../node/src/runtime";
 import { loadConfig } from "../server/local/config/config";
 import { scopedSettings, SettingsError } from "../server/local/config/settings";
@@ -16,6 +18,13 @@ import {
 } from "../server/local/workspace/state";
 import { SystemMonitor } from "../server/local/system";
 import { Source } from "../server/local/library/source";
+import type { LibraryTarget } from "../server/core/library-execution";
+import type { AppConfig } from "../server/local/config/config";
+import { sessionEnvironment } from "yoke-wire/environment";
+import { libraryExecution } from "yoke-wire/protocol/library";
+import { turnTelemetry } from "yoke-wire/protocol/usage";
+import type { RateLimitSnapshot } from "yoke-wire/protocol/session";
+import type { TransferEndpoint } from "yoke-wire/protocol/transfer";
 import {
   makePrivate,
   restrictDirectory,
@@ -60,6 +69,109 @@ export const deviceRepository = {
 export function libraryFiles(base: string) {
   return (cwd: string, scope: AbortSignal, id?: string, principal?: string) =>
     localEndpoint(base, cwd, scope, undefined, id, principal, true);
+}
+
+export function localLibraryTarget(
+  base: string,
+  host: Host,
+  endpoint: (cwd: string, id?: string, principal?: string) => TransferEndpoint,
+  config: () => AppConfig,
+  noteQuota: (limits: RateLimitSnapshot) => void,
+): LibraryTarget {
+  const listeners = new Map<string, (method: string, payload: unknown) => unknown>();
+  const sessions = new RemoteExecutionSessions(base, host, {
+    environment: (session, account) =>
+      sessionEnvironment(
+        config(),
+        loadSettings(base).defaultAccount ?? null,
+        session.model ?? "",
+        account,
+        session.backend,
+      ),
+    onQuota: noteQuota,
+    onRestore: (id, session, current) => {
+      session.on("turnTelemetry", (raw, pricing) => {
+        const turn = turnTelemetry.safeParse(raw).data;
+        if (turn && current())
+          void Promise.resolve(
+            listeners.get(id)?.("node_sync_usage", { id, agentId: id, turn, pricing }),
+          ).catch(() => {});
+      });
+    },
+    notify: (method, payload) => {
+      const { id } = payload as { id: string };
+      listeners.get(id)?.(method, payload);
+    },
+    call: async (method, payload) => {
+      const listener = listeners.get(payload.id);
+      if (!listener) throw Error("Session unavailable");
+      return (await listener(method, payload)) as string;
+    },
+  });
+  return {
+    info: () => {
+      const info = host.getInfo();
+      const settings = config();
+      return {
+        id: info.id,
+        label: info.label,
+        taskChat: info.taskChat ? true : undefined,
+        codexOnly: info.codexOnly ? true : undefined,
+        models: info.models,
+        accounts: Object.keys(settings.accounts),
+        projects: settings.projects,
+        defaultAccount: loadSettings(base).defaultAccount ?? null,
+      };
+    },
+    online: () => host.connected,
+    attach: (id, receive) => {
+      listeners.set(id, receive);
+      return () => listeners.delete(id);
+    },
+    request: async (method, input) => {
+      switch (method) {
+        case "restore":
+        case "restore_task":
+        case "action":
+        case "destroy":
+          return sessions.handle(method, input);
+      }
+      const command = libraryExecution.shape.command.parse({ method, payload: input });
+      switch (command.method) {
+        case "resolve": {
+          const cwd = resolveWorkspacePath(command.payload.cwd, { root: command.payload.root });
+          if (!cwd) throw Error("Not a directory");
+          return { cwd, root: repositoryRoot(cwd) };
+        }
+        case "file":
+          return deviceFile({ ...command.payload, project: false }, base, deviceRepository);
+        case "trees":
+          return gitWorktrees(command.payload.cwd);
+        case "git":
+          return gitStatus(command.payload.cwd);
+        case "pr":
+          return getPrInfo(command.payload.cwd, command.payload.branch);
+        case "head":
+          return gitHead(command.payload.cwd);
+        case "since":
+          return gitCommitsSince(command.payload.cwd, command.payload.commit);
+        case "transfer":
+          return endpoint(
+            command.payload.cwd,
+            command.payload.id,
+            command.payload.principal,
+          )(command.payload.request);
+        case "rtc":
+          return endpoint(
+            command.payload.cwd,
+            command.payload.id,
+            command.payload.principal,
+          ).peer?.command(command.payload.command);
+        default:
+          throw Error("Unsupported library device operation");
+      }
+    },
+  };
 }
 
 export function openSource(

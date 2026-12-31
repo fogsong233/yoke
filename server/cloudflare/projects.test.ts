@@ -677,9 +677,16 @@ void test("does not route a promoted project into another device's empty portabl
   const start = tools.find((t) => t.name === "start_task")!;
   assert.match(await list.handler({}), /beta/);
   devices[1].libraryId = crypto.randomUUID();
-  assert.doesNotMatch(await list.handler({}), /beta/);
-  assert.throws(() => manager.createTask({ ...task, hostId: "beta", projectId: project.id }));
-  await assert.rejects(start.handler({ name: "Worker", prompt: "Study", host_id: "beta" }));
+  assert.match(await list.handler({}), /beta/);
+  const request = { type: "create_task", ...task, hostId: "beta", projectId: project.id };
+  assert.equal(
+    panel.libraries.route(request, () => {}),
+    undefined,
+  );
+  const worker = manager.createTask(request);
+  assert.equal(worker.hostId, "beta");
+  assert.equal(worker.projectLink?.projectId, project.id);
+  await start.handler({ name: "Worker", prompt: "Study", host_id: "beta" });
 });
 
 void test("interrupted project deletion preserves its lead and other projects across restart", (t) => {

@@ -43,6 +43,7 @@ import { Auth } from "./auth";
 import { HttpHandler } from "./http";
 import { SystemMonitor } from "./system";
 import { Libraries } from "../core/libraries";
+import { remoteLibraryTarget } from "../core/library-execution";
 import { diskCache } from "./cache";
 
 import { LocalWorkspaces, type Reply } from "./workspace/local";
@@ -426,6 +427,17 @@ export class LocalCenter extends LocalWorkspaces {
         }
         return out;
       },
+      () =>
+        new Map(
+          this.hostRegistry.getAll().flatMap((host) => {
+            const target =
+              host instanceof RemoteHost
+                ? remoteLibraryTarget(host)
+                : this.execution?.libraryTarget?.(host);
+            return target ? [[host.id, target] as const] : [];
+          }),
+        ),
+      () => this.projects.permissions,
     );
     this.libraries.attach(h);
   }

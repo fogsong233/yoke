@@ -7,8 +7,8 @@ import type { AgentEntry, Workspace } from "../workspace/workspace";
 import type { ProjectHost, ProjectManager } from "./manager";
 
 interface ToolContext {
-  projects: Pick<ProjectManager, "get" | "permissions">;
-  host: Pick<ProjectHost, "workspace" | "remote">;
+  projects: Pick<ProjectManager, "get" | "toolPermissions">;
+  host: Pick<ProjectHost, "workspace" | "remote" | "resolveDevice">;
   workspace: Workspace;
   agentId: string;
   local: boolean;
@@ -74,7 +74,7 @@ function permissionSubject(
   const hostId =
     remote?.hostId ??
     (typeof args.host_id === "string"
-      ? args.host_id
+      ? (host.resolveDevice?.(args.host_id) ?? args.host_id)
       : tool.name === "start_session" || tool.name === "message_project"
         ? (project?.hostId ?? "local")
         : w.hostId);
@@ -133,7 +133,7 @@ export function bindAgentTools(context: ToolContext, tools: PanelTool[]) {
     return {
       ...tool,
       handler: async (args) => {
-        const permissions = projects.permissions;
+        const permissions = projects.toolPermissions;
         if (!permissions) return tool.handler(args);
         checkToolAccess();
         const subject = permissionSubject(context, agent, tool, category, args);
@@ -144,18 +144,20 @@ export function bindAgentTools(context: ToolContext, tools: PanelTool[]) {
         };
         agent.session.on("runState", idle);
         agent.session.on("deviceOffline", end);
-        let allowed: () => boolean;
         try {
-          allowed = await permissions.authorize(subject, lifetime.signal);
+          const allowed = await permissions.authorize(subject, lifetime.signal);
           lifetime.signal.throwIfAborted();
+          checkToolAccess();
+          if (!allowed()) throw Error("Permission no longer active.");
+          return await withToolAccess(
+            () => !lifetime.signal.aborted && allowed(),
+            () => tool.handler(args),
+          );
         } finally {
+          lifetime.abort();
           agent.session.off("runState", idle);
           agent.session.off("deviceOffline", end);
         }
-        checkToolAccess();
-        if (!allowed()) throw Error("Permission no longer active.");
-
-        return withToolAccess(allowed, () => tool.handler(args));
       },
     };
   });

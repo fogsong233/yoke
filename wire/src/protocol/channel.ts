@@ -41,6 +41,14 @@ function connectionScoped(method: string) {
     method.startsWith("node_sync_") ||
     method === "plugin_event" ||
     method === "usage_library" ||
+    method === "library_devices" ||
+    method === "library_ice" ||
+    method === "library_execute" ||
+    method === "library_session" ||
+    method === "library_permission" ||
+    method === "library_permission_ended" ||
+    method === "library_surface_bind" ||
+    method === "library_surface_call" ||
     method === "fingerprint_rpc"
   );
 }

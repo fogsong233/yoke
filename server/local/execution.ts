@@ -9,6 +9,7 @@ import type { ShareSearch } from "../core/search/tasks";
 import type { IceProvider } from "yoke-wire/transport/signal";
 import type { AppConfig } from "./config/config";
 import type { HarnessConfig, HarnessStatus } from "yoke-wire/protocol/harness";
+import type { LibraryTarget } from "../core/library-execution";
 
 export type LocalExecution = {
   shares: ShareSearch & {
@@ -22,6 +23,7 @@ export type LocalExecution = {
     ): TransferEndpoint;
   };
   endpoint: (cwd: string, id?: string, principal?: string) => TransferEndpoint;
+  libraryTarget?(host: Host): LibraryTarget;
   host(id: string, label: string): Host & { setIdleReapSeconds?(seconds: number): void };
   models: { refresh(): Promise<unknown>; close(): void };
   harnesses?: {

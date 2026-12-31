@@ -114,9 +114,9 @@ Node 在 [transport/device-pool.ts](../node/src/transport/device-pool.ts) 按设
 
 ## 便携工作区和平台代码
 
-独立节点拥有便携工作区、消息、看板、笔记和上传文件。中心缓存浏览数据，把写请求转发给持有资料库的节点。切换中心无需搬迁资料库，重连通过资料库身份识别，恢复会话由本机 Agent 适配器负责。配置、工作区文件和 SQLite 数据布局保持不变。
+独立节点拥有便携工作区、消息、看板、笔记和上传文件。中心按记录归属缓存和转发请求，并向在线资料库提供已认证的执行设备。每个工作区记录它的执行设备，跨设备 Worker 的会话事件和用量回传资料库持久化。切换中心仍使用原资料库，远端执行记录绑定到创建时的中心和设备。重新连回该中心时才恢复远端执行。
 
-`server/local/library/source.ts` 校验请求并筛选响应，`Library` 通过 `server/local/workspace/local.ts` 管理项目、历史和工作区生命周期。Git 轮询跟随中心订阅。
+`server/local/library/source.ts` 校验请求并筛选响应，`Library` 通过 `server/local/workspace/local.ts` 管理项目、历史和工作区生命周期。`LibraryExecution` 核对资料库、工作区、Agent 和执行设备后转发会话与文件操作。设备注册、屏幕租约和人类授权由中心管理。Git 轮询跟随中心订阅，断线时本机工作区仍可运行。
 
 [Avionics](../avionics/README.md) 的驱动共用 ACP、MCP 和更新模块。子进程、进程组和 IPC 地址归 `avionics/src/platform/`。Windows 使用 MSYS 进程组握手，Linux 通过 `/proc` 识别进程组。`avionics/src/harness/` 根据节点配置解析启动来源、注册自定义 ACP，并通过槽存储管理受管制品。`server/local/platform/` 管理私有文件权限和 MSYS 路径，`node/src/platform/` 负责 WSL 浏览器发现。
 
