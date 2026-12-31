@@ -272,9 +272,9 @@ export class RemoteHost implements Host, RemoteDevice {
       commands: this.commands,
     };
   }
-  request<T>(method: string, payload: unknown): Promise<T> {
+  request<T>(method: string, payload: unknown, timeoutMs = 15000): Promise<T> {
     if (!this.connected) return Promise.reject(new DeviceUnavailable(503));
-    return this.channel.call<T>(method, payload, 15000);
+    return this.channel.call<T>(method, payload, timeoutMs);
   }
   pluginRequest(scope: PluginScope, request: PluginNodeRequest) {
     if (this.settings.plugins !== 1) throw Error("Device does not support project plugins");

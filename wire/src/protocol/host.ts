@@ -12,7 +12,13 @@ import type {
 } from "./session";
 import type { PanelToolset } from "./panel-tools";
 import type { ModelOption } from "../presets";
-import type { DeviceUsagePricing, ProbeEndpoint, ProbeOutcome, TurnTelemetry } from "./usage";
+import type {
+  DeviceUsagePricing,
+  FingerprintSyncOutcome,
+  ProbeEndpoint,
+  ProbeOutcome,
+  TurnTelemetry,
+} from "./usage";
 interface SessionEvents {
   event: [StreamEvent];
   turnTelemetry: [TurnTelemetry, DeviceUsagePricing?, (() => void)?];
@@ -94,13 +100,29 @@ export interface HostInfo {
   connected: boolean;
 }
 
+export interface HostProbeRequest {
+  agentId?: string;
+  backend?: SessionConfig["backend"];
+  model: string;
+  effort?: string;
+  fast?: boolean;
+  providerEnv?: Record<string, string>;
+  endpoint?: ProbeEndpoint;
+  count?: number;
+  strict?: boolean;
+}
+
 export interface Host {
   readonly id: string;
   readonly label: string;
   readonly type: "local" | "remote";
   readonly connected: boolean;
   getInfo(): HostInfo;
-  probeModel?(endpoint: ProbeEndpoint, model: string, signal: AbortSignal): Promise<ProbeOutcome>;
+  probeModel?(request: HostProbeRequest, signal: AbortSignal): Promise<ProbeOutcome>;
+  syncFingerprintData?(
+    options: { force?: boolean },
+    signal: AbortSignal,
+  ): Promise<FingerprintSyncOutcome>;
   pluginRequest?(scope: PluginScope, request: PluginNodeRequest): Promise<unknown>;
   onPluginEvent?: (scope: PluginScope, event: PluginEvent) => Promise<boolean>;
   closePlugins?(): void;
