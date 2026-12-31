@@ -263,6 +263,14 @@ describe("SurfaceRouter", () => {
     expect(viewer.handle({ type: "surface_list" })).toMatchObject({
       surfaces: [{ ...info, controlMode: "idle" }],
     });
+    expect(
+      viewer.handle({ type: "surface_list", hostId: "unavailable", requestId: "scoped" }),
+    ).toEqual({
+      type: "surface_list",
+      hostId: "unavailable",
+      requestId: "scoped",
+      surfaces: [],
+    });
     expect(() => viewer.handle(request("ai"))).toThrow("control access denied");
     expect(() => executor.handle(watchRequest("direct"))).toThrow("watch access denied");
     const lease = grant(executor, "ai");

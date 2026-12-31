@@ -641,6 +641,7 @@ export class SurfaceRouter {
       return {
         type: "surface_list",
         surfaces,
+        ...(message.hostId === undefined ? {} : { hostId: message.hostId }),
         ...(message.requestId === undefined ? {} : { requestId: message.requestId }),
       } satisfies SurfaceListReply;
     }

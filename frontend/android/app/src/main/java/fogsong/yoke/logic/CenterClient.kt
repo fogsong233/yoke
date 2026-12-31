@@ -968,18 +968,20 @@ internal class CenterClient(
             }
             "surface_input_receipt" -> inputReceipt(msg)
             "surface_list", "surface_state" -> {
-                val surfaces = msg.optJSONArray("surfaces")?.toObjects(RemoteSurfaceInfo::parse)
-                    ?: listOfNotNull(RemoteSurfaceInfo.parse(msg.optJSONObject("surface")))
-                if (surfaces.isNotEmpty() || msg.optString("type") == "surface_list") {
+                val list = msg.string("type") == "surface_list"
+                val host = msg.optStringOrNull("hostId").takeIf { list }
+                val surfaces = (msg.optJSONArray("surfaces")?.toObjects(RemoteSurfaceInfo::parse)
+                    ?: listOfNotNull(RemoteSurfaceInfo.parse(msg.optJSONObject("surface"))))
+                    .filter { host == null || it.hostId == host }
+                    .distinctBy { it.hostId to it.id }
+                if (surfaces.isNotEmpty() || list) {
                     for (surface in surfaces) syncSurfaceAccess(surface)
                     mutableState.update { cur ->
-                        val next = if (msg.optString("type") == "surface_list") {
-                            val byHost = surfaces.firstOrNull()?.hostId ?: msg.optStringOrNull("hostId")
-                            if (byHost != null) cur.surfaces.filterNot { it.hostId == byHost } + surfaces
-                            else surfaces
+                        val next = if (list) {
+                            if (host == null) surfaces else cur.surfaces.filterNot { it.hostId == host } + surfaces
                         } else {
-                            val map = cur.surfaces.associateBy { "${it.hostId}/${it.id}" }.toMutableMap()
-                            for (s in surfaces) map["${s.hostId}/${s.id}"] = s
+                            val map = cur.surfaces.associateBy { it.hostId to it.id }.toMutableMap()
+                            for (s in surfaces) map[s.hostId to s.id] = s
                             map.values.toList()
                         }
                         val active = surfaces.firstOrNull { it.hostId == cur.activeSurfaceHostId && it.id == cur.activeSurfaceId }

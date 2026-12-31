@@ -288,6 +288,7 @@ export type SurfacePeerRef = z.infer<typeof surfacePeerRef>;
 export type SurfacePeerBinding = z.infer<typeof surfacePeerBinding>;
 export type SurfaceListReply = {
   type: "surface_list";
+  hostId?: string;
   surfaces: SurfaceInfo[];
   requestId?: string;
 };

@@ -74,6 +74,32 @@ class SurfaceWatchTest {
 
     private fun watches() = requests.filter { it.string("type") == "surface_watch" }
 
+    @Test fun fullListsReplaceAllHostsAndScopedListsOnlyReplaceTheirNamedHost() {
+        fun surface(host: String, title: String, id: String = "browser") =
+            json("hostId" to host, "id" to id, "available" to true, "title" to title)
+        fun send(host: String?, vararg surfaces: JSONObject) {
+            val message = json("type" to "surface_list", "surfaces" to jsonArray(surfaces.toList()))
+            if (host != null) message.put("hostId", host)
+            socket.send(message.toString())
+        }
+        fun titles() = client.state.value.surfaces.map { it.title }
+        send(null, surface("phone", "Phone browser"), surface("windows", "Old browser"), surface("gone", "Gone"))
+        await { titles() == listOf("Phone browser", "Old browser", "Gone") }
+
+        val full = arrayOf(surface("phone", "Phone browser"), surface("windows", "Windows browser"),
+            surface("windows", "Duplicate"), surface("windows", "Desktop", "desktop:primary"))
+        send(null, *full)
+        send(null, *full)
+        send("phone", surface("phone", "Updated phone"))
+        await { titles().contains("Updated phone") }
+        assertEquals(listOf("Windows browser", "Desktop", "Updated phone"), titles())
+
+        send("windows")
+        await { titles() == listOf("Updated phone") }
+        send(null)
+        await { titles().isEmpty() }
+    }
+
     private fun viewer(route: PeerRoute): SurfacePeerViewer {
         val next = SurfacePeerViewer(client, "host", "screen", route, desktop = true)
         viewers.add(next)
