@@ -102,16 +102,20 @@ for (const dependency of external) {
   if (JSON.parse(readFileSync(file, "utf8")).version !== manifest.dependencies[dependency])
     throw Error("Wrong dependency " + dependency);
 }
-// npm's optional edges also contain the full Claude CLI. Keep just the native
-// WebRTC package from this checkout's locked dependencies.
-const rtc = `node_modules/@roamhq/wrtc-${platform}`;
-if (
-  JSON.parse(readFileSync(join(root, rtc, "package.json"), "utf8")).version !==
-  manifest.dependencies["@roamhq/wrtc"]
-)
-  throw Error("Wrong WebRTC native package version");
-accessSync(join(root, rtc, "wrtc.node"));
-cpSync(join(root, rtc), join(runtime, rtc), { recursive: true });
+// npm's optional edges also contain the full Claude CLI. Keep the native
+// packages used by this runtime from this checkout's locked dependencies.
+const nativePackages = [[`@roamhq/wrtc-${platform}`, "@roamhq/wrtc"]];
+accessSync(join(root, `node_modules/@roamhq/wrtc-${platform}/wrtc.node`));
+if (windows) nativePackages.push([`@koromix/koffi-${platform}`, "koffi"]);
+for (const [optional, parent] of nativePackages) {
+  const folder = `node_modules/${optional}`;
+  if (
+    JSON.parse(readFileSync(join(root, folder, "package.json"), "utf8")).version !==
+    manifest.dependencies[parent]
+  )
+    throw Error("Wrong native dependency " + optional);
+  cpSync(join(root, folder), join(runtime, folder), { recursive: true });
+}
 // Qoder ships a Worker in its npm tarball. The Node driver uses its process API.
 rmSync(join(runtime, "node_modules/@qodercn-ai/qodercn-agent-sdk/dist/_worker"), {
   recursive: true,

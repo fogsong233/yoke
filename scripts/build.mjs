@@ -42,6 +42,7 @@ function writePackage() {
       "@anthropic-ai/claude-agent-sdk",
       "@qodercn-ai/qodercn-agent-sdk",
       "chrome-devtools-mcp",
+      "koffi",
     ]) {
       dependencies[name] = packages["node_modules/" + name].version;
     }
