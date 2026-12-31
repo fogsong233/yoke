@@ -8,12 +8,13 @@ import fogsong.yoke.control.PromptSlot
 import fogsong.yoke.control.ScreenPrompt
 import fogsong.yoke.control.ScreenPromptActivity
 import fogsong.yoke.control.canNotifyScreenPrompt
+import fogsong.yoke.control.screenPromptAlert
+import fogsong.yoke.control.screenPromptChannel
 import fogsong.yoke.core.NodeIpc
 import fogsong.yoke.core.UiText
 import fogsong.yoke.surface.CenterLeaseOffer
 
 import android.app.Notification
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
@@ -29,7 +30,7 @@ internal class RemoteControlNotification(private val context: Context) {
     private val manager = context.getSystemService(NotificationManager::class.java)
 
     init {
-        manager.createNotificationChannel(NotificationChannel(CHANNEL, UiText.yoke_control_request, NotificationManager.IMPORTANCE_HIGH))
+        manager.createNotificationChannel(screenPromptChannel(CHANNEL, UiText.yoke_control_request))
         dismiss()
     }
 
@@ -59,10 +60,9 @@ internal class RemoteControlNotification(private val context: Context) {
         val deny = PendingIntent.getService(context, ID, decision(context, prompt, false), flags)
         val notice = Notification.Builder(context, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_menu_view)
-            .setCategory(Notification.CATEGORY_EVENT)
+            .screenPromptAlert(review)
             .setContentTitle(prompt.title)
             .setContentText(prompt.aiConsent?.intent ?: prompt.origin.ifBlank { UiText.yoke_local })
-            .setContentIntent(review)
             .setDeleteIntent(deny)
             .setAutoCancel(true)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
@@ -80,7 +80,7 @@ internal class RemoteControlNotification(private val context: Context) {
     }
 
     companion object {
-        internal const val CHANNEL = "arteam-control"
+        internal const val CHANNEL = "yoke-control-requests"
         private const val ID = 82
     }
 }
@@ -93,6 +93,7 @@ private fun decision(context: Context, prompt: ScreenPrompt, allow: Boolean, sco
         .putExtra("scope", scope?.name)
 
 internal class RemoteConsentActivity : ScreenPromptActivity(controlPrompt) {
+    override val channelId get() = RemoteControlNotification.CHANNEL
     override fun decide(allow: Boolean) = finishOnce { prompt ->
         runCatching { startService(decision(this, prompt, allow)) }
     }

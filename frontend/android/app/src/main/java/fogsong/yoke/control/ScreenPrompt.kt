@@ -1,16 +1,23 @@
 package fogsong.yoke.control
 
 import fogsong.yoke.core.UiText
+import fogsong.yoke.core.DeviceSetupGuide
 import fogsong.yoke.ui.YokeTheme
 import fogsong.yoke.ui.configureImmersiveEdgeToEdge
 
 import android.Manifest
+import android.app.Notification
+import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
+import android.media.RingtoneManager
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.provider.Settings
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
@@ -52,6 +59,18 @@ import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 
 internal const val PROMPT_TIMEOUT_MS = 30_000L
+
+internal fun screenPromptChannel(id: String, name: String) =
+    NotificationChannel(id, name, NotificationManager.IMPORTANCE_HIGH).apply {
+        enableVibration(true)
+        setSound(RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION),
+            AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_NOTIFICATION).build())
+    }
+
+@Suppress("DEPRECATION")
+internal fun Notification.Builder.screenPromptAlert(review: PendingIntent): Notification.Builder =
+    setCategory(Notification.CATEGORY_CALL).setPriority(Notification.PRIORITY_MAX)
+        .setContentIntent(review).setFullScreenIntent(review, true)
 
 internal fun canNotifyScreenPrompt(context: Context, manager: NotificationManager, channel: String): Boolean =
     (Build.VERSION.SDK_INT < 33 || context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
@@ -115,6 +134,10 @@ internal abstract class ScreenPromptActivity(private val slot: PromptSlot) : Com
     private var settled = false
     private var claimed: String? = null
     private var reviewToken: String? = null
+    private var fullScreenAllowed by mutableStateOf(true)
+    private var overlayAllowed by mutableStateOf(true)
+    private var bannerAllowed by mutableStateOf(true)
+    protected abstract val channelId: String
     protected val token get() = intent.getStringExtra("token")
     protected abstract fun decide(allow: Boolean)
     protected open fun decideScope(scope: AiControlScope?) = decide(scope != null)
@@ -152,6 +175,16 @@ internal abstract class ScreenPromptActivity(private val slot: PromptSlot) : Com
         super.onStop()
     }
 
+    override fun onResume() {
+        super.onResume()
+        val manager = getSystemService(NotificationManager::class.java)
+        fullScreenAllowed = Build.VERSION.SDK_INT < 34 || manager.canUseFullScreenIntent()
+        bannerAllowed = manager.areNotificationsEnabled() &&
+            (manager.getNotificationChannel(channelId)?.importance ?: NotificationManager.IMPORTANCE_NONE) >=
+                NotificationManager.IMPORTANCE_HIGH
+        overlayAllowed = Settings.canDrawOverlays(this)
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -167,12 +200,20 @@ internal abstract class ScreenPromptActivity(private val slot: PromptSlot) : Com
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() = decide(false)
         })
+        val guide = DeviceSetupGuide(this)
         setContent {
             val prompt = slot.match(token)
             if (prompt == null) {
                 LaunchedEffect(Unit) { finish() }
             } else YokeTheme {
-                ScreenPromptCard(prompt, waiting, ::decide, ::decideScope)
+                val settings = when {
+                    !bannerAllowed -> UiText.remote_notification_banners to { guide.notificationChannel(channelId) }
+                    !fullScreenAllowed -> UiText.remote_full_screen_alerts to guide::fullScreenNotifications
+                    !overlayAllowed && prompt.controller == LeaseHolder.AI ->
+                        UiText.floating_emergency_stop to guide::overlay
+                    else -> null
+                }
+                ScreenPromptCard(prompt, waiting, ::decide, ::decideScope, settings)
             }
         }
     }
@@ -189,6 +230,7 @@ internal abstract class ScreenPromptActivity(private val slot: PromptSlot) : Com
 internal fun ScreenPromptCard(
     prompt: ScreenPrompt, waiting: Boolean, decide: (Boolean) -> Unit,
     decideScope: (AiControlScope?) -> Unit = { decide(it != null) },
+    settings: Pair<String, () -> Unit>? = null,
 ) {
     var remaining by remember(prompt.token) { mutableStateOf(prompt.remainingSeconds(SystemClock.elapsedRealtime())) }
     LaunchedEffect(prompt.token) {
@@ -234,6 +276,9 @@ internal fun ScreenPromptCard(
                         Text(UiText.workspace(it), style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
+                }
+                settings?.let { (label, open) ->
+                    TextButton(onClick = open) { Text(label) }
                 }
                 if (ai != null) {
                     for (choice in ai.scopes) {

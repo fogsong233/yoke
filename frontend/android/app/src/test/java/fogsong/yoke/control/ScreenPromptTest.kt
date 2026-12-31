@@ -12,8 +12,13 @@ import fogsong.yoke.surface.CenterLeaseOffer
 import fogsong.yoke.surface.ScreenBounds
 import fogsong.yoke.surface.ScreenPoint
 
+import android.app.Notification
+import android.app.Activity
+import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Intent
+import android.content.pm.ActivityInfo
+import fogsong.yoke.ui.screens.surface.RemoteOrientation
 import android.view.WindowManager
 import org.junit.Assert.*
 import org.junit.Test
@@ -27,6 +32,21 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], manifest = Config.NONE)
 class ScreenPromptTest {
+    @Test fun remoteOrientationRestoresThePreviousActivityOrientation() {
+        val controller = Robolectric.buildActivity(Activity::class.java).create()
+        try {
+            val activity = controller.get()
+            activity.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_USER
+            val orientation = RemoteOrientation(activity)
+            orientation.toggle()
+            assertEquals(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE, activity.requestedOrientation)
+            orientation.restore()
+            assertEquals(ActivityInfo.SCREEN_ORIENTATION_USER, activity.requestedOrientation)
+        } finally {
+            controller.destroy()
+        }
+    }
+
     @Test fun overlaySeparatesStopFromTouchTransparentCuesAndRestoresAfterCancellation() {
         val context = RuntimeEnvironment.getApplication()
         org.robolectric.shadows.ShadowSettings.setCanDrawOverlays(true)
@@ -110,13 +130,13 @@ class ScreenPromptTest {
         val context = RuntimeEnvironment.getApplication()
         shadowOf(context).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
         val manager = context.getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(NotificationChannel("arteam-projection", "Previous", NotificationManager.IMPORTANCE_LOW))
         val notice = ProjectionPromptNotification(context)
         try {
             val token = notice.begin("https://center.example", ai = false)
             assertTrue(notice.show(token))
             val notification = manager.activeNotifications.single().notification
-            assertEquals(NotificationManager.IMPORTANCE_HIGH,
-                manager.getNotificationChannel(notification.channelId).importance)
+            assertAlert(manager, notification, "arteam-projection")
             assertEquals("https://center.example", notification.extras.getCharSequence(android.app.Notification.EXTRA_TEXT))
             assertEquals(NodeIpc.PROJECTION_DENIED, shadowOf(notification.deleteIntent).savedIntent.action)
             val review = shadowOf(notification.contentIntent).savedIntent
@@ -177,11 +197,13 @@ class ScreenPromptTest {
         val context = RuntimeEnvironment.getApplication()
         shadowOf(context).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
         val manager = context.getSystemService(NotificationManager::class.java)
+        manager.createNotificationChannel(NotificationChannel("arteam-control", "Previous", NotificationManager.IMPORTANCE_LOW))
         val notice = RemoteControlNotification(context)
         try {
             val offer = CenterLeaseOffer("offer", LeaseHolder.HUMAN, "private-workspace", 45_000)
             assertTrue(notice.show("request", offer, "https://center.example"))
             val notification = manager.activeNotifications.single().notification
+            assertAlert(manager, notification, "arteam-control")
             val review: Intent = shadowOf(notification.contentIntent).savedIntent
             assertFalse(review.hasExtra("workspace"))
             assertEquals(30_000L, notification.timeoutAfter)
@@ -200,5 +222,16 @@ class ScreenPromptTest {
         } finally {
             notice.dismiss()
         }
+    }
+
+    private fun assertAlert(manager: NotificationManager, notice: Notification, oldChannel: String) {
+        assertNotEquals(oldChannel, notice.channelId)
+        val channel = manager.getNotificationChannel(notice.channelId)
+        assertEquals(NotificationManager.IMPORTANCE_HIGH, channel.importance)
+        assertNotNull(channel.sound)
+        assertTrue(channel.shouldVibrate())
+        assertEquals(Notification.CATEGORY_CALL, notice.category)
+        assertEquals(Notification.PRIORITY_MAX, notice.priority)
+        assertEquals(notice.contentIntent, notice.fullScreenIntent)
     }
 }

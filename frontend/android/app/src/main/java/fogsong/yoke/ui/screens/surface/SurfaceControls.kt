@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.Mouse
 import androidx.compose.material.icons.rounded.PanTool
 import androidx.compose.material.icons.rounded.PersonOutline
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.ZoomOutMap
 import androidx.compose.material3.Icon
@@ -120,6 +121,7 @@ internal fun BoxScope.SurfaceHeader(
     route: String,
     exit: (() -> Unit)?,
     expand: () -> Unit,
+    orientation: RemoteOrientation?,
     refresh: () -> Unit,
 ) {
     Row(
@@ -132,6 +134,11 @@ internal fun BoxScope.SurfaceHeader(
         Text(surface.title, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
             color = Color.White, fontSize = 13.sp)
         Text(route, color = Color.LightGray, maxLines = 1, fontSize = 11.sp)
+        orientation?.let {
+            ToolButton(Icons.Rounded.ScreenRotation,
+                if (it.landscape) UiText.remote_restore_orientation else UiText.remote_landscape,
+                active = it.landscape, click = it::toggle)
+        }
         ToolButton(Icons.Rounded.Refresh, UiText.refresh, click = refresh)
     }
 }

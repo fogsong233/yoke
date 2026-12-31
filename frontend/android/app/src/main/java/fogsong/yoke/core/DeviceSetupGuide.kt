@@ -37,6 +37,20 @@ internal class DeviceSetupGuide(private val activity: Activity) {
         Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, app),
     )
 
+    fun notificationChannel(channel: String) = open(
+        Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS)
+            .putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName)
+            .putExtra(Settings.EXTRA_CHANNEL_ID, channel),
+        Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName),
+    )
+
+    fun fullScreenNotifications() {
+        if (Build.VERSION.SDK_INT >= 34) {
+            open(Intent(Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, app),
+                Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(Settings.EXTRA_APP_PACKAGE, activity.packageName))
+        } else notifications()
+    }
+
     fun developerOptions() = open(
         Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS),
         Intent(Settings.ACTION_SETTINGS),

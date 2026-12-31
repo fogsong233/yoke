@@ -1,5 +1,7 @@
 package fogsong.yoke.ui.screens.surface
 
+import android.app.Activity
+import android.content.pm.ActivityInfo
 import android.graphics.BitmapFactory
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -11,6 +13,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -24,9 +27,11 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import fogsong.yoke.core.UiText
+import fogsong.yoke.core.hostActivity
 import fogsong.yoke.data.model.CenterUiState
 import fogsong.yoke.data.model.RemoteSurfaceInfo
 import fogsong.yoke.logic.CenterClient
@@ -51,6 +56,21 @@ internal class SurfaceInteraction(hasControl: Boolean) {
     }
 }
 
+internal class RemoteOrientation(private val activity: Activity) {
+    private val previous = activity.requestedOrientation
+    var landscape by mutableStateOf(false)
+        private set
+
+    fun toggle() {
+        landscape = !landscape
+        activity.requestedOrientation = if (landscape) ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE else previous
+    }
+
+    fun restore() {
+        if (landscape) toggle()
+    }
+}
+
 @Composable
 internal fun LiveViewportPane(
     surface: RemoteSurfaceInfo,
@@ -60,6 +80,9 @@ internal fun LiveViewportPane(
     onExit: (() -> Unit)? = null,
 ) {
     key(surface.hostId, surface.id) {
+        val activity = LocalContext.current.hostActivity()
+        val orientation = remember(activity) { activity?.let(::RemoteOrientation) }
+        DisposableEffect(orientation) { onDispose { orientation?.restore() } }
         var fullscreen by remember { mutableStateOf(false) }
         // A presentation change or rotation cannot switch local panning to remote input.
         val controller = surface.leaseId?.takeIf { surface.leaseHolder == "human" }
@@ -67,10 +90,10 @@ internal fun LiveViewportPane(
         if (onExit != null || fullscreen) {
             val exit = onExit ?: { fullscreen = false }
             FullscreenCanvas(onDismiss = exit) {
-                LiveCanvas(surface, state, client, interaction, Modifier.fillMaxSize(), exit)
+                LiveCanvas(surface, state, client, interaction, orientation, Modifier.fillMaxSize(), exit)
             }
         } else {
-            LiveCanvas(surface, state, client, interaction, modifier, null) { fullscreen = true }
+            LiveCanvas(surface, state, client, interaction, orientation, modifier, null) { fullscreen = true }
         }
     }
 }
@@ -81,6 +104,7 @@ private fun LiveCanvas(
     state: CenterUiState,
     client: CenterClient,
     interaction: SurfaceInteraction,
+    orientation: RemoteOrientation?,
     modifier: Modifier,
     exit: (() -> Unit)?,
     expand: () -> Unit = {},
@@ -172,7 +196,7 @@ private fun LiveCanvas(
             if (pad) RemoteCursor(mapping.toView(cursor))
         }
         if (open) {
-            SurfaceHeader(surface, route, exit, expand) { client.refreshSurface(surface.hostId, surface.id) }
+            SurfaceHeader(surface, route, exit, expand, orientation) { client.refreshSurface(surface.hostId, surface.id) }
             SurfaceDock(surface, client, state, zoom, viewport, input, tool, select = interaction::select, feedback = feedback.takeIf { ready || waitingForControl }) {
                 if (input != null) {
                     RemoteTrackpad(input, zoom, viewport, remote, { cursor }, { cursor = it })
