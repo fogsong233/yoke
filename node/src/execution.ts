@@ -1,3 +1,10 @@
+import {
+  deviceUsagePricing,
+  probeNodeRequest,
+  turnTelemetry,
+  usageDeliveryReceipt,
+  type TurnTelemetry,
+} from "yoke-wire/protocol/usage";
 import { configurationFile } from "yoke-wire/runtime-storage";
 import { pluginNodeEnvelope, pluginScope } from "yoke-wire/protocol/plugin";
 import { PdfJobs } from "./pdf-jobs";
@@ -22,7 +29,7 @@ import { LocalHost } from "./session/host";
 import type { Host, HostSessionHandle } from "yoke-wire/protocol/host";
 import type { SessionState } from "yoke-wire/protocol/session";
 import { nodeProxy, type NodeConfig } from "yoke-wire/config";
-import { sessionEnvironment } from "yoke-wire/environment";
+import { providerNameForModel, sessionEnvironment } from "yoke-wire/environment";
 import { BrowserController } from "./browser/setup";
 import { ModelDiscovery, type ModelDiscoveryOptions } from "./models";
 import { QuotaMonitor } from "./quota";
@@ -57,6 +64,10 @@ function nodeAgent(node: NodeConfig) {
 const actions = K.AGENT_ACTIONS.split("/");
 type Entry = { s: HostSessionHandle; account?: string; machine: AgentSession };
 export class ExecutionNode {
+  private readonly probes = new Map<string, AbortController>();
+  private usageCenter = "";
+  private usageReady = false;
+  private usageFlight?: Channel;
   private searches = new Map<string, () => void>();
   private source?: PortableSource;
   private subscribed = false;
@@ -232,10 +243,12 @@ export class ExecutionNode {
     );
   }
   private newChannel() {
+    this.usageCenter = JSON.stringify([this.config.node.id, this.config.node.url]);
     return new Channel(
       (method, data) => this.handle(method, data),
       (online, reset) => {
         if (!online) {
+          this.usageReady = false;
           this.surface?.close();
           this.surface = undefined;
           for (const stop of this.searches.values()) stop();
@@ -249,11 +262,21 @@ export class ExecutionNode {
         if (reset) this.disposeSessions();
         if (online) {
           this.shares.configure(this.config.node.shares, this.transferScope.signal);
-          this.refresh = setInterval(() => this.publish(true), 10000);
+          this.refresh = setInterval(() => {
+            this.publish(true);
+            void this.flushUsage();
+          }, 10000);
           this.openSurface();
         }
       },
-      { publish: () => this.publish(true), ready: () => this.surface?.announce() },
+      {
+        publish: () => this.publish(true),
+        ready: () => {
+          this.surface?.announce();
+          this.usageReady = true;
+          void this.flushUsage();
+        },
+      },
     );
   }
   private watch(base: string) {
@@ -433,6 +456,7 @@ export class ExecutionNode {
     this.ws?.terminate();
     this.disposeSessions();
     this.source?.close();
+    this.services.closeUsageOutbox?.(this.base);
     for (const host of new Set([this.host, this.portableHost])) host?.closePlugins?.();
     this.browser.close();
     this.modelDiscovery.close();
@@ -488,6 +512,33 @@ export class ExecutionNode {
       commit: string;
     };
     switch (method) {
+      case "fingerprint_rpc": {
+        const request = probeNodeRequest.parse(data);
+        if (request.type === "fingerprint_cancel") {
+          this.probes.get(request.runId)?.abort();
+          return;
+        }
+        const config = this.sessions.get(request.id)?.s.getState().config;
+        const endpoint = Object.hasOwn(this.config.modelProbes ?? {}, request.model)
+          ? this.config.modelProbes?.[request.model]
+          : undefined;
+        if (config?.model && config.model !== request.model) return { status: "model-changed" };
+        if (!config?.model || !endpoint || !this.host.probeModel) return { status: "unsupported" };
+        if (this.probes.size) return { status: "busy" };
+        const controller = new AbortController();
+        this.probes.set(request.runId, controller);
+        return this.host
+          .probeModel(
+            endpoint,
+            request.model,
+            AbortSignal.any([controller.signal, this.transferScope.signal]),
+          )
+          .finally(() => this.probes.delete(request.runId));
+      }
+      case "usage_library":
+        if (!this.subscribed || !this.source || this.source.id !== id)
+          throw Error("Library unavailable");
+        return this.source.usage(data, this.transferScope.signal);
       case "plugin_rpc": {
         const { scope, request } = pluginNodeEnvelope.parse(data);
         if (!this.host.pluginRequest) throw Error("Project plugins unavailable");
@@ -667,6 +718,11 @@ export class ExecutionNode {
         const s = this.host.restoreSession(id, state);
         const entry: Entry = { s, account, machine };
         this.sessions.set(id, entry);
+        const center = this.usageCenter;
+        s.on("turnTelemetry", (raw) => {
+          const telemetry = turnTelemetry.safeParse(raw).data;
+          if (telemetry && this.sessions.get(id) === entry) this.recordUsage(center, id, telemetry);
+        });
         for (const name of events)
           s.on(name, (...args: unknown[]) => this.publishEvent(id, entry, name, args));
         s.on("quota", (limits: Parameters<QuotaMonitor["noteCodex"]>[0]) => {
@@ -684,6 +740,49 @@ export class ExecutionNode {
         throw Error("Unknown operation");
     }
   }
+  private recordUsage(center: string, agentId: string, turn: TurnTelemetry) {
+    try {
+      const overrides = this.config.usagePricing;
+      const relay = turn.requestedModel
+        ? providerNameForModel(this.config.providers, turn.requestedModel)
+        : undefined;
+      const pricing = overrides && deviceUsagePricing.safeParse({ overrides, relay }).data;
+      this.services.usageOutbox?.(this.base).record(center, { agentId, turn, pricing });
+      void this.flushUsage();
+    } catch (error) {
+      console.error("Could not save device turn usage", error);
+    }
+  }
+
+  private async flushUsage() {
+    const channel = this.channel;
+    if (
+      !this.usageReady ||
+      this.stopped ||
+      this.usageFlight === channel ||
+      !this.services.usageOutbox
+    )
+      return;
+    const center = this.usageCenter;
+    this.usageFlight = channel;
+    try {
+      const outbox = this.services.usageOutbox(this.base);
+      while (this.usageReady && channel === this.channel && !this.stopped) {
+        const entry = outbox.first(center);
+        if (!entry) return;
+        const receipt = usageDeliveryReceipt.parse(
+          await channel.call("node_sync_usage", entry, 10_000),
+        );
+        if (this.stopped || receipt.id !== entry.turn.id || receipt.status === "retry") return;
+        outbox.confirm(center, receipt.id);
+      }
+    } catch {
+      // The local row can be sent again after a connection or storage failure.
+    } finally {
+      if (this.usageFlight === channel) this.usageFlight = undefined;
+    }
+  }
+
   private publishEvent(
     id: string,
     entry: Entry,

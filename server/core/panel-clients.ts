@@ -10,6 +10,7 @@ import type { SurfaceClientAccess } from "./surface/router";
 import type { SurfaceSessions } from "./surface/sessions";
 import { peerResourcesChanged } from "./transport/browser-peers";
 import type { Workspace } from "./workspace/workspace";
+import type { UsagePanel } from "./usage/panel";
 
 interface Services<Socket> {
   projects: ProjectManager;
@@ -18,6 +19,7 @@ interface Services<Socket> {
   searches: Pick<TaskSearches, "route" | "close">;
   surfaces: Pick<SurfaceSessions<Socket>, "connect" | "disconnect" | "close" | "route">;
   library: () => Pick<Libraries, "route"> | undefined;
+  usage?: UsagePanel;
   resource: (id: string) => { hostId?: string; archivedAt?: number | null } | undefined;
   resourcesChanged: () => void;
   store: { loadPermissions(): unknown; savePermissions(policy: PermissionPolicy): void };
@@ -35,6 +37,7 @@ interface Browser extends Pick<SurfaceClientAccess, "delegationAllowed" | "bindP
 interface Connection {
   browser: Browser;
   authorized: () => boolean;
+  usage: AbortController;
 }
 
 // The environment authenticates the browser and writes frames. Both centers
@@ -72,7 +75,7 @@ export class PanelClients<Socket extends { readonly readyState: number }> {
     if (this.connections.has(socket)) this.disconnect(socket);
     const authorized = () =>
       this.connections.get(socket) === connection && socket.readyState === 1 && browser.allowed();
-    const connection: Connection = { browser, authorized };
+    const connection: Connection = { browser, authorized, usage: new AbortController() };
     this.connections.set(socket, connection);
     // A confirmed delegation can outlive the socket. Keep its session check
     // separate from the live connection required for requests and delivery.
@@ -98,17 +101,23 @@ export class PanelClients<Socket extends { readonly readyState: number }> {
     );
     return {
       authorized,
-      capabilities: { projectPlugins: true, ...(browser.owner && { permissions: true }) },
+      capabilities: {
+        projectPlugins: true,
+        ...(this.services.usage && { usageLedger: true }),
+        ...(browser.owner && { permissions: true }),
+      },
     };
   }
 
   disconnect(socket: Socket) {
+    this.connections.get(socket)?.usage.abort();
     this.services.surfaces.disconnect(socket);
     this.services.searches.close(socket);
     this.connections.delete(socket);
   }
 
   close() {
+    for (const connection of this.connections.values()) connection.usage.abort();
     this.connections.clear();
     this.permissions.close();
     this.services.searches.close();
@@ -137,6 +146,14 @@ export class PanelClients<Socket extends { readonly readyState: number }> {
     if (!connection) return true;
     const { authorized, browser } = connection;
     const { reply } = browser;
+    const usage = this.services.usage?.route(
+      raw,
+      reply,
+      authorized,
+      browser.owner,
+      connection.usage.signal,
+    );
+    if (usage) return usage;
     if (this.permissions.route(raw, reply, () => browser.owner && authorized())) return true;
     if (
       raw &&

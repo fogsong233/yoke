@@ -12,6 +12,7 @@ import { summarizeMessage } from "../core/workspace/summary";
 import { RemoteHost } from "../core/remote";
 import { HistoryCatalog } from "./history-catalog";
 import { NodeMessageStore, type PersistNodeMessage } from "../core/workspace/node-sync";
+import { UsageLedger } from "../core/usage/ledger";
 
 const chunk = 512 * 1024;
 const uncertain =
@@ -30,6 +31,12 @@ export interface RegisteredNodeRecord {
 }
 
 export class Store {
+  private usageLedger?: UsageLedger;
+  usage() {
+    return (this.usageLedger ??= new UsageLedger((query, ...params) =>
+      this.state.storage.sql.exec(query, ...params),
+    ));
+  }
   private nodeMessages?: NodeMessageStore;
   recordNodeMessage: PersistNodeMessage = async (host, message) => {
     const store = (this.nodeMessages ??= new NodeMessageStore((query, ...params) =>
@@ -529,9 +536,11 @@ export class Store {
   }
 
   delete(id: string, commit?: () => void) {
+    const usage = this.usage();
     this.state.storage.transactionSync(() => {
       this.state.storage.sql.exec("DELETE FROM history WHERE workspace=?", id);
       this.catalog.delete(id);
+      usage.delete(id);
       commit?.();
     });
     this.previous.delete(id);

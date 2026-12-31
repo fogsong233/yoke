@@ -8,7 +8,12 @@ import { loadConfig } from "../server/local/config/config";
 import { scopedSettings, SettingsError } from "../server/local/config/settings";
 import { isHarnessRequest } from "yoke-wire/protocol/harness";
 import { ZodError } from "zod";
-import { loadSettings, saveSettings } from "../server/local/workspace/state";
+import {
+  closeHistory,
+  historyOf,
+  loadSettings,
+  saveSettings,
+} from "../server/local/workspace/state";
 import { SystemMonitor } from "../server/local/system";
 import { Source } from "../server/local/library/source";
 import {
@@ -108,6 +113,8 @@ const services: DeviceServices = {
     }
   },
   system: () => new SystemMonitor(),
+  usageOutbox: (base) => historyOf(base).usageOutbox(),
+  closeUsageOutbox: closeHistory,
   openSource: (base, publish, host, noteQuota) => openSource(base, publish, host, false, noteQuota),
 };
 

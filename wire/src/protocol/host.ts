@@ -12,8 +12,10 @@ import type {
 } from "./session";
 import type { PanelToolset } from "./panel-tools";
 import type { ModelOption } from "../presets";
+import type { DeviceUsagePricing, ProbeEndpoint, ProbeOutcome, TurnTelemetry } from "./usage";
 interface SessionEvents {
   event: [StreamEvent];
+  turnTelemetry: [TurnTelemetry, DeviceUsagePricing?, (() => void)?];
   commands: [CommandInfo[]];
   rateLimit: [{ rateLimitType?: string; resetsAt?: number }];
   steered: [inputId: string, aborted?: boolean];
@@ -98,6 +100,7 @@ export interface Host {
   readonly type: "local" | "remote";
   readonly connected: boolean;
   getInfo(): HostInfo;
+  probeModel?(endpoint: ProbeEndpoint, model: string, signal: AbortSignal): Promise<ProbeOutcome>;
   pluginRequest?(scope: PluginScope, request: PluginNodeRequest): Promise<unknown>;
   onPluginEvent?: (scope: PluginScope, event: PluginEvent) => Promise<boolean>;
   closePlugins?(): void;

@@ -1,0 +1,155 @@
+import {
+  usageClientReply,
+  usageReplyTypes,
+  type FingerprintTarget,
+  type FingerprintUpdate,
+  type ProbeOutcome,
+  type ProbeTarget,
+  type UsageClientReply,
+  type UsagePeriod,
+  type UsageScope,
+  type usageClientRequest,
+} from "yoke-wire/protocol/usage";
+import { requestId } from "./request-id";
+
+export type UsageRequest = ReturnType<typeof usageClientRequest.parse>;
+type Correlated = Exclude<UsageClientReply, FingerprintUpdate>;
+type RequestEnd = Correlated | "offline" | "timeout" | "cancelled";
+
+export class UsageClient {
+  private send?: (request: UsageRequest) => void;
+  private readonly pending = new Map<string, (value: RequestEnd) => void>();
+  private readonly connectionListeners = new Set<() => void>();
+  private readonly passiveListeners = new Set<(update: FingerprintUpdate) => void>();
+  private readonly usageListeners = new Set<(update?: FingerprintUpdate) => void>();
+  private devices = new Map<string, boolean>();
+  readonly connected = () => this.send !== undefined;
+  readonly subscribe = (listener: () => void) => {
+    this.connectionListeners.add(listener);
+    return () => {
+      this.connectionListeners.delete(listener);
+    };
+  };
+  readonly subscribePassive = (listener: (update: FingerprintUpdate) => void) => {
+    this.passiveListeners.add(listener);
+    return () => {
+      this.passiveListeners.delete(listener);
+    };
+  };
+  readonly subscribeUsage = (listener: (update?: FingerprintUpdate) => void) => {
+    this.usageListeners.add(listener);
+    return () => {
+      this.usageListeners.delete(listener);
+    };
+  };
+
+  hostsChanged(hosts: readonly { id: string; connected: boolean }[]) {
+    if (
+      hosts.length === this.devices.size &&
+      hosts.every((host) => this.devices.get(host.id) === host.connected)
+    )
+      return;
+    this.devices = new Map(hosts.map((host) => [host.id, host.connected]));
+    for (const listener of this.usageListeners) listener();
+  }
+
+  connect(send: (request: UsageRequest) => void) {
+    this.send = send;
+    for (const listener of this.connectionListeners) listener();
+  }
+
+  disconnect() {
+    if (!this.send) return;
+    this.send = undefined;
+    for (const finish of this.pending.values()) finish("offline");
+    for (const listener of this.connectionListeners) listener();
+  }
+
+  receive(raw: unknown): boolean {
+    if (
+      !raw ||
+      typeof raw !== "object" ||
+      !("type" in raw) ||
+      typeof raw.type !== "string" ||
+      !usageReplyTypes.has(raw.type)
+    )
+      return false;
+    const message = usageClientReply.safeParse(raw).data;
+    if (!message) return false;
+    if (message.type === "fingerprint_passive") {
+      for (const listener of this.passiveListeners) listener(message);
+      for (const listener of this.usageListeners) listener(message);
+    } else {
+      this.pending.get(message.requestId)?.(message);
+    }
+    return true;
+  }
+
+  private request(request: UsageRequest, signal: AbortSignal) {
+    const { requestId } = request;
+    return new Promise<RequestEnd>((resolve) => {
+      if (signal.aborted) return resolve("cancelled");
+      const send = this.send;
+      if (!send) return resolve("offline");
+      const finish = (value: RequestEnd) => {
+        signal.removeEventListener("abort", cancel);
+        clearTimeout(timer);
+        this.pending.delete(requestId);
+        resolve(value);
+      };
+      const stop = (reason: "cancelled" | "timeout") => {
+        try {
+          if (request.type === "fingerprint_run" && this.send === send) {
+            send({ type: "fingerprint_cancel", requestId });
+          }
+        } catch {
+          // The server cancels a manual probe when its socket closes.
+        } finally {
+          finish(reason);
+        }
+      };
+      const cancel = () => stop("cancelled");
+      const timer = setTimeout(() => stop("timeout"), 20_000);
+      this.pending.set(requestId, finish);
+      signal.addEventListener("abort", cancel, { once: true });
+      try {
+        send(request);
+      } catch {
+        finish("offline");
+      }
+    });
+  }
+
+  async query(scope: UsageScope, window: UsagePeriod, signal: AbortSignal) {
+    const reply = await this.request(
+      { type: "usage_query", requestId: requestId(), scope, window },
+      signal,
+    );
+    return typeof reply === "string"
+      ? reply
+      : reply.type === "usage_result"
+        ? reply.result
+        : "failed";
+  }
+  async fingerprint(target: FingerprintTarget, signal: AbortSignal) {
+    const reply = await this.request(
+      { type: "fingerprint_get", requestId: requestId(), ...target },
+      signal,
+    );
+    return typeof reply !== "string" && reply.type === "fingerprint_snapshot"
+      ? reply.passive
+      : null;
+  }
+  async probe(target: ProbeTarget, signal: AbortSignal): Promise<ProbeOutcome> {
+    const reply = await this.request(
+      { type: "fingerprint_run", requestId: requestId(), ...target },
+      signal,
+    );
+    if (typeof reply === "string") return { status: reply };
+    return reply.type === "fingerprint_report" &&
+      reply.workspaceId === target.workspaceId &&
+      reply.agentId === target.agentId
+      ? reply.outcome
+      : { status: "failed" };
+  }
+}

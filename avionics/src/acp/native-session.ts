@@ -12,6 +12,7 @@ import { EMPTY_USAGE } from "./driver";
 
 function stream(event: AvionicsEvent): StreamEvent | undefined {
   switch (event.kind) {
+    case "turn_telemetry":
     case "tool_progress":
     case "subagent_start":
     case "subagent_progress":

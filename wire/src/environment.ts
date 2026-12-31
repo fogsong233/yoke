@@ -1,6 +1,9 @@
 import { effectiveAccount, type DeviceConfig } from "./config";
 import { backendForModel } from "./presets";
 import type { Backend } from "./models";
+export function providerNameForModel(providers: DeviceConfig["providers"], model: string) {
+  return Object.keys(providers).find((name) => model.startsWith(name));
+}
 export function sessionEnvironment(
   config: Pick<DeviceConfig, "accounts" | "cursor" | "providers">,
   defaultAccount: string | null,
@@ -21,18 +24,16 @@ export function sessionEnvironment(
   return { ...provider, ...acct };
 
   function resolveProviderEnv(model: string): Record<string, string> | undefined {
-    for (const [name, cfg] of Object.entries(config.providers)) {
-      if (model.startsWith(name)) {
-        return {
-          ANTHROPIC_BASE_URL: cfg.base_url,
-          ANTHROPIC_AUTH_TOKEN: cfg.api_key,
-          ANTHROPIC_MODEL: model,
-          ANTHROPIC_DEFAULT_OPUS_MODEL: model,
-          ANTHROPIC_DEFAULT_SONNET_MODEL: model,
-          ANTHROPIC_DEFAULT_HAIKU_MODEL: model,
-        };
-      }
-    }
-    return undefined;
+    const name = providerNameForModel(config.providers, model);
+    if (name === undefined) return;
+    const cfg = config.providers[name];
+    return {
+      ANTHROPIC_BASE_URL: cfg.base_url,
+      ANTHROPIC_AUTH_TOKEN: cfg.api_key,
+      ANTHROPIC_MODEL: model,
+      ANTHROPIC_DEFAULT_OPUS_MODEL: model,
+      ANTHROPIC_DEFAULT_SONNET_MODEL: model,
+      ANTHROPIC_DEFAULT_HAIKU_MODEL: model,
+    };
   }
 }

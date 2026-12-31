@@ -42,6 +42,22 @@ export default fixture({
     wait("idle"),
   ],
   verify(r) {
+    const children = r.telemetry.filter((turn) => turn.granularity === "subagent-turn");
+    expect(children).toHaveLength(2);
+    expect(
+      children.reduce((total, turn) => {
+        const [usage] = turn.usage;
+        return (
+          total +
+          [
+            usage.inputTokens,
+            usage.cacheReadTokens,
+            usage.cacheCreationTokens,
+            usage.outputTokens,
+          ].reduce<number>((sum, count) => sum + (count ?? 0), 0)
+        );
+      }, 0),
+    ).toBe(126493);
     const [direct, spawned] = agentMessages(r);
     // Declared once, as the panel namespace, with the zod shapes as JSON Schema.
     const start = r.sent.find((s) => s.method === "thread/start");

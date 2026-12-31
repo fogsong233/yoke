@@ -1,3 +1,12 @@
+import {
+  addTokens,
+  count,
+  reportedTokens,
+  turnTelemetry,
+  uncachedInput,
+  usageFor,
+  type Tokens,
+} from "../../telemetry";
 import type {
   RateLimitSnapshot,
   RateLimitWindow,
@@ -110,6 +119,10 @@ export class CodexSession extends EventEmitter {
   private turnId: string | null = null;
   // Codex announced the turn (turn/started): it can be interrupted.
   private turnStarted = false;
+  private measuredTokens?: Tokens;
+  private usageWatermark: number | null = null;
+  private measuredModel?: string;
+  private reasoningObserved = false;
   private turnStartedAt = 0;
   private interruptRequested = false;
   private interruptSent = false;
@@ -148,6 +161,13 @@ export class CodexSession extends EventEmitter {
   private goalMayRun?: boolean;
   private readonly runningCommands = new Set<string>();
   private readonly runningAgents = new Set<string>();
+  private readonly childUsage = new Map<
+    string,
+    {
+      watermark: number | null;
+      turns: Map<string, Tokens>;
+    }
+  >();
   private readonly reaper = new IdleReaper(
     () =>
       !!this.client &&
@@ -348,6 +368,7 @@ export class CodexSession extends EventEmitter {
       activity: this.reaper.refresh,
     });
     this.client = client;
+    this.usageWatermark = null;
     try {
       await client.initialize({ timeoutMs: this.launch?.startupTimeoutMs });
       if (this.config.task) {
@@ -631,6 +652,7 @@ export class CodexSession extends EventEmitter {
               : "",
           ].join("\n\n")
         : undefined;
+    this.measuredModel = this.config.model;
     const res = await client.request<{ turn: CodexTurn }>("turn/start", {
       threadId: this.sessionId,
       input: [{ type: "text", text, text_elements: [] }],
@@ -761,6 +783,7 @@ export class CodexSession extends EventEmitter {
     this.closeBridge();
     this.runningCommands.clear();
     this.runningAgents.clear();
+    this.childUsage.clear();
     this.reaper.refresh();
   }
 
@@ -777,6 +800,9 @@ export class CodexSession extends EventEmitter {
   }
 
   private beginTurn(withPrompt: boolean): void {
+    this.measuredTokens = undefined;
+    this.measuredModel = this.config.model;
+    this.reasoningObserved = false;
     this.generation++;
     this.busy = true;
     this.turnId = null;
@@ -798,7 +824,24 @@ export class CodexSession extends EventEmitter {
 
   // busy clears before the terminal event: the workspace moves its queue
   // on that event and checks isRunning.
-  private endTurn(terminal?: StreamEvent): void {
+  private endTurn(terminal?: StreamEvent, stopReason?: CodexTurn["status"]): void {
+    if (this.measuredTokens || this.turnStarted) {
+      this.emit(
+        "turnTelemetry",
+        turnTelemetry(
+          "codex",
+          "app-server",
+          this.measuredModel,
+          null,
+          [usageFor(null, this.measuredTokens ?? reportedTokens())],
+          [],
+          stopReason,
+          this.reasoningObserved ? "reasoning-present" : null,
+        ),
+      );
+    }
+    this.measuredTokens = undefined;
+    this.turnStarted = false;
     this.busy = false;
     clearTimeout(this.capacityRetry ?? undefined);
     this.capacityRetry = null;
@@ -849,22 +892,25 @@ export class CodexSession extends EventEmitter {
     if (!this.busy || (this.turnId && turn.id !== this.turnId)) return;
     if (turn.status === "interrupted") {
       this.closeTools("(interrupted)", "cancelled");
-      this.endTurn(this.resultEvent(true));
+      this.endTurn(this.resultEvent(true), turn.status);
       return;
     }
     if (turn.status === "failed") {
       const error = turn.error ?? this.turnError;
       this.closeTools("(stopped)");
       if (error?.codexErrorInfo === "usageLimitExceeded") {
-        this.endTurn(this.refused(error));
+        this.endTurn(this.refused(error), turn.status);
         return;
       }
       if (error?.codexErrorInfo === "serverOverloaded" && this.retryAfterCapacity(error)) return;
-      this.endTurn({ kind: "error", content: `[Codex error] ${errorText(error?.message)}` });
+      this.endTurn(
+        { kind: "error", content: `[Codex error] ${errorText(error?.message)}` },
+        turn.status,
+      );
       return;
     }
     this.closeTools("(no result)");
-    this.endTurn(this.resultEvent(false));
+    this.endTurn(this.resultEvent(false), turn.status);
   }
 
   private resultEvent(interrupted: boolean): StreamEvent {
@@ -963,6 +1009,13 @@ export class CodexSession extends EventEmitter {
     }
     const threadId = params.threadId as string | undefined;
     if (threadId && threadId !== this.sessionId) {
+      if (
+        this.runningAgents.has(threadId) ||
+        this.subagents.has(threadId) ||
+        this.childUsage.has(threadId)
+      ) {
+        this.noteChildUsage(threadId, method, params);
+      }
       this.onSubagentNotification(threadId, method, params);
       return;
     }
@@ -994,6 +1047,7 @@ export class CodexSession extends EventEmitter {
         this.completeTurn(params.turn as CodexTurn);
         break;
       case "item/started":
+        if (item?.type === "reasoning") this.reasoningObserved = true;
         this.itemStarted(params.item as ThreadItem);
         break;
       case "item/completed":
@@ -1006,7 +1060,8 @@ export class CodexSession extends EventEmitter {
         this.emit("event", { kind: "thinking_delta", content: params.delta as string });
         break;
       case "thread/tokenUsage/updated":
-        this.noteTokens(params.tokenUsage as ThreadTokenUsage);
+        if (this.busy && (!this.turnId || params.turnId === this.turnId))
+          this.noteTokens(params.tokenUsage as ThreadTokenUsage);
         break;
       case "account/rateLimits/updated":
         this.noteRateLimits(params.rateLimits as RateLimitSnapshot);
@@ -1341,20 +1396,77 @@ export class CodexSession extends EventEmitter {
 
   // Context occupancy after each request: the last request's tokens less
   // its reasoning, which is not kept in context, over the effective window.
-  private noteTokens(usage: ThreadTokenUsage): void {
-    const last = usage.last;
-    this.usage.input_tokens += last.inputTokens - last.cachedInputTokens;
-    this.usage.output_tokens += last.outputTokens;
-    this.usage.cache_read_tokens += last.cachedInputTokens;
-    this.usage.cache_creation_tokens += last.cacheWriteInputTokens;
-    const tokens = last.totalTokens - last.reasoningOutputTokens;
-    if (usage.modelContextWindow && tokens > 0) {
-      this.context = {
-        tokens,
-        window: usage.modelContextWindow,
+  private noteChildUsage(threadId: string, method: string, params: Record<string, unknown>) {
+    if (method === "thread/tokenUsage/updated") {
+      const turnId = z.uuid().safeParse(params.turnId).data;
+      const usage = params.tokenUsage as ThreadTokenUsage | undefined;
+      if (!turnId || !usage?.last) return;
+      const state = this.childUsage.get(threadId) ?? {
+        watermark: null,
+        turns: new Map<string, Tokens>(),
       };
+      const total = count(usage.total?.totalTokens);
+      if (total !== null && state.watermark !== null && total <= state.watermark) return;
+      const tokens = this.accountingTokens(usage.last);
+      const previous = state.turns.get(turnId);
+      state.watermark = total;
+      state.turns.set(turnId, previous ? addTokens(previous, tokens) : tokens);
+      this.childUsage.set(threadId, state);
+    } else if (method === "turn/completed") {
+      const turn = params.turn as CodexTurn;
+      const state = this.childUsage.get(threadId);
+      const tokens = state?.turns.get(turn.id);
+      if (!tokens) return;
+      state?.turns.delete(turn.id);
+      const telemetry = turnTelemetry(
+        "codex",
+        "app-server",
+        null,
+        null,
+        [usageFor(null, tokens)],
+        [],
+        turn.status,
+        tokens.reasoningTokens ? "reasoning-present" : null,
+        "subagent-turn",
+      );
+      this.emit("turnTelemetry", { ...telemetry, id: turn.id });
+    }
+  }
+
+  private accountingTokens(last: ThreadTokenUsage["last"]) {
+    return reportedTokens({
+      inputTokens: uncachedInput(
+        last.inputTokens,
+        last.cachedInputTokens,
+        last.cacheWriteInputTokens,
+      ),
+      outputTokens: last.outputTokens,
+      cacheReadTokens: last.cachedInputTokens,
+      cacheCreationTokens: last.cacheWriteInputTokens,
+      reasoningTokens: last.reasoningOutputTokens,
+    });
+  }
+
+  private noteTokens(usage: ThreadTokenUsage): void {
+    const last = usage?.last;
+    if (!last) return;
+    const contextTokens = last.totalTokens - last.reasoningOutputTokens;
+    if (usage.modelContextWindow && contextTokens > 0) {
+      this.context = { tokens: contextTokens, window: usage.modelContextWindow };
       this.emit("context", this.context);
     }
+    // The compact notification carries context occupancy in last.totalTokens
+    // with zeroed accounting fields and a zero cumulative total.
+    if (this.compacting && usage.total?.totalTokens === 0) return;
+    const total = count(usage.total?.totalTokens);
+    if (total !== null && this.usageWatermark !== null && total <= this.usageWatermark) return;
+    this.usageWatermark = total;
+    const tokens = this.accountingTokens(last);
+    this.measuredTokens = this.measuredTokens ? addTokens(this.measuredTokens, tokens) : tokens;
+    this.usage.input_tokens += tokens.inputTokens ?? 0;
+    this.usage.output_tokens += tokens.outputTokens ?? 0;
+    this.usage.cache_read_tokens += tokens.cacheReadTokens ?? 0;
+    this.usage.cache_creation_tokens += tokens.cacheCreationTokens ?? 0;
   }
 
   // Updates are sparse: a missing window keeps the one seen last.

@@ -197,6 +197,7 @@ export interface SubAgentUpdate {
 export type NoticeLevel = "info" | "notice" | "warning" | "error" | "schedule" | "wakeup" | "skill";
 
 export type AvionicsEvent =
+  | { readonly kind: "turn_telemetry"; readonly telemetry: import("./telemetry").TurnTelemetry }
   | { readonly kind: "text_delta"; readonly content: string }
   | { readonly kind: "text"; readonly content: string; readonly streamed?: boolean }
   | { readonly kind: "thinking_delta"; readonly content: string }

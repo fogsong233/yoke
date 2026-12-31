@@ -30,6 +30,10 @@ export default fixture({
     wait("idle"),
   ],
   verify(r) {
+    expect(r.telemetry.map((turn) => turn.usage[0])).toMatchObject([
+      { model: null, inputTokens: 19545, cacheReadTokens: 35579, outputTokens: 135 },
+      { model: null, inputTokens: 2267, cacheReadTokens: 9385, outputTokens: 3 },
+    ]);
     const [first, second] = agentMessages(r);
     expect(first.content.trim()).toBe("world");
     const calls = first.events!.filter((e) => e.kind === "tool_use");

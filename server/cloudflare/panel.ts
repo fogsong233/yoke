@@ -1,3 +1,4 @@
+import { probeRemoteSession, UsagePanel } from "../core/usage/panel";
 import { PanelClients } from "../core/panel-clients";
 import type { GitInfo } from "yoke-wire/protocol/git";
 import { PluginStore, ProjectPlugins } from "../core/project/plugins";
@@ -126,6 +127,22 @@ export class Panel {
       library: () => this.libraries,
     });
     this.clients = new PanelClients<WorkerSocket>({
+      usage: new UsagePanel(
+        {
+          ledger: () => store.usage(),
+          workspace: (id) => this.workspaces.get(id),
+          project: (id) => this.projects.get(id),
+          probe: (target, runId, signal) => {
+            const w = this.workspaces.get(target.workspaceId);
+            const model = w?.agents.get(target.agentId)?.info.model;
+            const host = w && this.hosts.get(w.hostId);
+            if (!model || !host || w.isArchived) return Promise.resolve({ status: "unsupported" });
+            if (model !== target.expectedModel) return Promise.resolve({ status: "model-changed" });
+            return probeRemoteSession(host, target.agentId, model, runId, signal);
+          },
+        },
+        () => this.libraries,
+      ),
       projects: this.projects.manager,
       workspaces: this.workspaces,
       plugins: this.plugins,
@@ -556,6 +573,11 @@ export class Panel {
     );
   }
   private callbacks: WorkspaceCallbacks = {
+    onTurnTelemetry: (workspaceId, projectId, agentId, turn, pricing) => {
+      const ledger = this.store.usage();
+      if (ledger.record(workspaceId, projectId, agentId, turn, pricing))
+        this.broadcast(ledger.update({ ...turn, workspaceId, projectId, agentId }));
+    },
     lookupMessage: (workspaceId, messageId) => this.store.message(workspaceId, messageId),
     onNewMessage: (workspaceId, message) =>
       this.broadcast({ type: "new_message", workspaceId, message }),

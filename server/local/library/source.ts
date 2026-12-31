@@ -11,6 +11,7 @@ import { Library, libraryWrites, type LibraryFiles } from "./library";
 import { format } from "yoke-wire/protocol/image";
 import type { Host } from "yoke-wire/protocol/host";
 import { portablePluginRequest } from "yoke-wire/protocol/plugin";
+import { usageLibraryRequest } from "yoke-wire/protocol/usage";
 
 const reads = new Set([
   "load_messages",
@@ -153,6 +154,11 @@ export class Source {
   setSubscribed(subscribed: boolean) {
     this.subscribed = subscribed;
     this.library.setGitPolling(subscribed);
+  }
+  async usage(input: unknown, signal: AbortSignal) {
+    if (this.closed || !this.subscribed) throw Error("Library unavailable");
+    const { body } = z.object({ body: usageLibraryRequest }).parse(input);
+    return this.clean(await this.library.readUsage(body, signal));
   }
   private rememberSecrets() {
     const cfg = loadConfig(this.base);

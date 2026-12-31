@@ -258,10 +258,12 @@ class SnapHost extends LocalHost {
 }
 
 function makeWorkspace(model: string, effort: string | undefined) {
+  const telemetry: Replay["telemetry"] = [];
   const host = new SnapHost(restrictDirectory, "local", "Local");
   const registry = new HostRegistry();
   registry.register(host);
   const cb: WorkspaceCallbacks = {
+    onTurnTelemetry: (_workspace, _project, _agent, turn) => telemetry.push(turn),
     onNewMessage: () => {},
     onStreamEvent: () => {},
     onMessageDone: () => {},
@@ -276,7 +278,7 @@ function makeWorkspace(model: string, effort: string | undefined) {
     providerEnv,
     effort: effort ?? RECORD_EFFORT[backend],
   });
-  return { ws, host };
+  return { ws, host, telemetry };
 }
 
 // A server restart: the process is gone and the session comes back from
@@ -304,7 +306,7 @@ function restart(ws: Workspace, host: SnapHost, tools: PanelToolset | null): voi
 
 export async function replay(backend: Backend, rec: Recording, fixture: Fixture): Promise<Replay> {
   const model = rec.header.model || DEFAULT_MODEL[backend];
-  const { ws, host } = makeWorkspace(model, fixture.effort);
+  const { ws, host, telemetry } = makeWorkspace(model, fixture.effort);
   const tools = fixture.tools ? panelTools(fixture.tools, fixture.instructions) : null;
   for (const entry of ws.agents.values()) entry.session.setPanelTools?.(tools);
   const events: StreamEvent[] = [];
@@ -417,6 +419,7 @@ export async function replay(backend: Backend, rec: Recording, fixture: Fixture)
     if (backend === "codex" || backend === "agy") {
       await replayRpc(rec, ws, host, player, tools, at, attach);
       return {
+        telemetry,
         messages: ws.messages,
         events,
         states,
@@ -486,6 +489,7 @@ export async function replay(backend: Backend, rec: Recording, fixture: Fixture)
     AgySession.hooks = null;
   }
   return {
+    telemetry,
     messages: ws.messages,
     events,
     states,

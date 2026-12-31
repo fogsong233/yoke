@@ -14,6 +14,11 @@ import type {
 import type { GitInfo, PrInfo } from "yoke-wire/protocol/git";
 import { HostSessionHandle, HostRegistry } from "yoke-wire/protocol/host";
 import {
+  turnTelemetry,
+  type DeviceUsagePricing,
+  type TurnTelemetry,
+} from "yoke-wire/protocol/usage";
+import {
   MODEL_OPTIONS,
   backendForModel,
   defaultEffortForModel,
@@ -260,6 +265,13 @@ function markUncertain(msg: Message) {
   msg.content += "\n\n*[Device connection reset. Verify delivery before retrying.]*";
 }
 export interface WorkspaceCallbacks {
+  onTurnTelemetry?: (
+    workspaceId: string,
+    projectId: string | null,
+    agentId: string,
+    turn: TurnTelemetry,
+    pricing?: DeviceUsagePricing,
+  ) => void;
   onSessionActivity?: (wsId: string) => boolean;
   lookupMessage?: (workspaceId: string, messageId: string) => Message | undefined;
   onNewMessage: (wsId: string, msg: Message) => void;
@@ -1012,6 +1024,23 @@ export class Workspace {
   private attachSession(agentId: string, session: HostSessionHandle): (e: StreamEvent) => void {
     const handler = this.createEventHandler(agentId);
     session.on("event", handler);
+    session.on("turnTelemetry", (raw, pricing, stored) => {
+      const turn = turnTelemetry.safeParse(raw).data;
+      if (!turn || this.agents.get(agentId)?.session !== session) return;
+      try {
+        if (!this.cb?.onTurnTelemetry) return;
+        this.cb.onTurnTelemetry(
+          this.id,
+          this.projectLink?.projectId ?? null,
+          agentId,
+          turn,
+          pricing,
+        );
+        stored?.();
+      } catch (error) {
+        console.error("Could not persist turn usage", error);
+      }
+    });
     session.on("commands", (cmds: CommandInfo[]) => {
       this.cb?.onCommandsChanged?.(this.id, cmds);
     });

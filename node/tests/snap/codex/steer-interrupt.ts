@@ -19,6 +19,10 @@ export default fixture({
     wait("idle"),
   ],
   verify(r) {
+    expect(r.telemetry.map((turn) => turn.usage[0])).toMatchObject([
+      { inputTokens: 49478, cacheReadTokens: 3712, outputTokens: 58 },
+      { inputTokens: 668, cacheReadTokens: 106112, outputTokens: 73 },
+    ]);
     const starts = r.sent.filter((s) => s.method === "turn/start");
     const text = (s: (typeof starts)[number]) =>
       (s.params as { input: Array<{ text: string }> }).input[0].text;

@@ -1,3 +1,4 @@
+import { probeEndpoint, usagePricing, type UsagePricing } from "yoke-wire/protocol/usage";
 import { storageSchema, type StorageFields } from "./storage";
 import { configurationFile } from "yoke-wire/runtime-storage";
 import * as fs from "fs";
@@ -119,6 +120,7 @@ export function isSetupPending(raw: string) {
 }
 
 export interface AppConfig extends DeviceConfig {
+  usagePricing?: UsagePricing;
   storage?: StorageFields;
   node: NodeConfig & { idle_reap_sec: number };
   serverEnabled: boolean;
@@ -343,6 +345,16 @@ export function parseConfig(raw: string): AppConfig {
   }
   return {
     ...(parsed.storage !== undefined ? { storage: storageSchema.parse(parsed.storage) } : {}),
+    ...(parsed.usage_pricing !== undefined
+      ? { usagePricing: usagePricing.parse(parsed.usage_pricing) }
+      : {}),
+    ...(parsed.model_probes !== undefined
+      ? {
+          modelProbes: z
+            .record(z.string().min(1).max(200), probeEndpoint)
+            .parse(parsed.model_probes),
+        }
+      : {}),
     serverEnabled,
     node,
     nodes,

@@ -1,21 +1,11 @@
 import { t as uiText } from "../i18n/runtime";
 import type { Outgoing } from "./delivery";
+import { requestId as uuid } from "./request-id";
 
 const week = 7 * 86400000;
 const unavailable = () => uiText("retryProtectionIsLimitedToThisTab");
 type Entry = { clientId: string; started: number; after?: string };
 type Ticket = Entry & { key: string; persistent: boolean; workspace: string };
-
-function uuid() {
-  if (crypto.randomUUID) return crypto.randomUUID();
-  const bytes = crypto.getRandomValues(new Uint8Array(16));
-  bytes[6] = (bytes[6] & 15) | 64;
-  bytes[8] = (bytes[8] & 63) | 128;
-  return Array.from(
-    bytes,
-    (b, i) => ([4, 6, 8, 10].includes(i) ? "-" : "") + b.toString(16).padStart(2, "0"),
-  ).join("");
-}
 
 async function digest(data: BufferSource) {
   const bytes = new Uint8Array(await crypto.subtle.digest("SHA-256", data));

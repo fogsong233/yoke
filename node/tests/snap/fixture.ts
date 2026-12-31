@@ -5,6 +5,7 @@ import type { Message } from "../../../server/core/workspace/workspace";
 import type { StreamEvent, UsageStats } from "yoke-wire/protocol/session";
 import type { RpcMessage } from "../../src/session/codex-rpc";
 import type { PanelToolset } from "yoke-wire/protocol/panel-tools";
+import type { TurnTelemetry } from "yoke-wire/protocol/usage";
 import { z } from "zod";
 
 export type Backend = "claude" | "codex" | "cursor" | "agy" | "qoder";
@@ -30,6 +31,7 @@ export type Step =
   | { op: "compact" };
 
 export interface Replay {
+  telemetry: TurnTelemetry[];
   messages: Message[];
   events: StreamEvent[];
   states: string[];

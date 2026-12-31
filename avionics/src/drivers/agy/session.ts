@@ -1,3 +1,4 @@
+import { reportedTokens, turnTelemetry, usageFor } from "../../telemetry";
 import { randomBytes } from "crypto";
 import { EventEmitter } from "events";
 import { emitTool } from "../shared/tool-event";
@@ -289,6 +290,7 @@ export class AgySession extends EventEmitter {
   // ended on it, and the commands open when a model call of the turn ended
   // (one the model went on past runs in the background).
   private heldPrompt = 0;
+  private readonly heldForUsage = new Set<number>();
   private openAtCallEnd: string[] = [];
   private heldTimer: NodeJS.Timeout | null = null;
   // A wake-up turn of what agy streams outside any prompt.
@@ -850,7 +852,7 @@ export class AgySession extends EventEmitter {
     }
   }
 
-  private async applyConfig(client: AcpConnection): Promise<void> {
+  private async applyConfig(client: AcpConnection): Promise<string | undefined> {
     const set = async (configId: string, value: string) => {
       const res = await client.request<SessionResponse>("session/set_config_option", {
         sessionId: this.sessionId,
@@ -868,6 +870,7 @@ export class AgySession extends EventEmitter {
         await set("thought_level", effort);
       }
     }
+    return model;
   }
 
   // --- turns -----------------------------------------------------------------
@@ -899,7 +902,7 @@ export class AgySession extends EventEmitter {
       // A subagents' load still replaying: its updates are not this turn's.
       await this.loaded();
       if (generation !== this.generation) return;
-      await this.applyConfig(client);
+      let requestedModel = await this.applyConfig(client);
       if (generation !== this.generation) return;
       // agy waits on a question in this process: the answer goes to a new
       // one, unless that would end work still running here (agy then only
@@ -909,7 +912,7 @@ export class AgySession extends EventEmitter {
         this.closeProcess();
         client = await this.connect();
         if (generation !== this.generation) return;
-        await this.applyConfig(client);
+        requestedModel = await this.applyConfig(client);
         if (generation !== this.generation) return;
       }
       await this.loaded();
@@ -955,7 +958,36 @@ export class AgySession extends EventEmitter {
       // A held prompt's usage sums its wake-ups too, and it answers late:
       // when its work ended, or the next prompt went in (then no longer
       // held). A turn started since that sent no prompt is not its.
-      if (client === this.client) this.countUsage(res.usage);
+      const held = this.heldForUsage.delete(generation);
+      if (client === this.client) {
+        this.countUsage(res.usage);
+        const u = res.usage;
+        this.emit(
+          "turnTelemetry",
+          turnTelemetry(
+            "agy",
+            "acp",
+            requestedModel,
+            null,
+            [
+              usageFor(
+                null,
+                reportedTokens({
+                  inputTokens: u?.inputTokens,
+                  outputTokens: u?.outputTokens,
+                  cacheReadTokens: u?.cachedReadTokens,
+                  cacheCreationTokens: u?.cachedWriteTokens,
+                  reasoningTokens: u?.thoughtTokens,
+                }),
+              ),
+            ],
+            [],
+            res.stopReason,
+            u?.thoughtTokens ? "reasoning-present" : null,
+            held ? "prompt-with-wakeups" : "turn",
+          ),
+        );
+      }
       if (this.heldPrompt === generation) {
         this.heldEnded(res, generation);
         return;
@@ -964,6 +996,7 @@ export class AgySession extends EventEmitter {
       this.inFlightNotes = [];
       this.completeTurn(res);
     } catch (e) {
+      this.heldForUsage.delete(generation);
       const error = `[agy error] ${e instanceof Error ? e.message : String(e)}`;
       // The prompt agy held failed: nothing holds it now.
       if (this.heldPrompt === generation) {
@@ -1208,6 +1241,7 @@ export class AgySession extends EventEmitter {
     }
     (this.constructor as typeof AgySession).hooks?.onRelease?.(this);
     this.heldPrompt = this.generation;
+    this.heldForUsage.add(this.generation);
     this.prompting = false;
     this.inFlightNotes = [];
     this.drainLog?.();

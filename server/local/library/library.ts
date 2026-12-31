@@ -1,3 +1,5 @@
+import { LibraryUsage } from "../../core/usage/panel";
+import type { usageLibraryRequest } from "yoke-wire/protocol/usage";
 import { bindSearch } from "../../core/search/delegate";
 import type { SearchFilter, SearchBinding } from "yoke-wire/protocol/task-search";
 import type { TransferEndpoint } from "yoke-wire/protocol/transfer";
@@ -70,6 +72,15 @@ export type LibraryFiles = (
 
 export class Library extends LocalWorkspaces {
   private closed = false;
+  private readonly usage = new LibraryUsage(
+    this.usageAccess(),
+    () => new Set(this.workspaces.keys()),
+  );
+
+  readUsage(request: ReturnType<typeof usageLibraryRequest.parse>, signal: AbortSignal) {
+    if (this.closed) throw Error("Library closed");
+    return this.usage.request(request, signal);
+  }
   constructor(
     base: string,
     private readonly publish: (frame: Record<string, unknown>) => void,

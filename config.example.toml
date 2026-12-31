@@ -152,6 +152,26 @@
 # api_key = "your-api-key"
 # base_url = "https://api.deepseek.com/anthropic"
 
+# Optional estimates in USD per million tokens. Model overrides take precedence.
+# A provider key can name a [providers] relay, a harness such as "codex",
+# or an official catalog provider such as "openai".
+# [usage_pricing.models."your-model-id"]
+# input = 2.0
+# output = 10.0
+# cache_read = 0.10
+# cache_creation = 2.5
+# [usage_pricing.providers."your-relay"]
+# input = 2.0
+# output = 10.0
+
+# Optional manual fingerprint endpoint on the device running the model.
+# The table name is the exact model selected in Yoke. api_model overrides
+# the identifier sent to this API. protocol also accepts "messages" or "chat-completions".
+# [model_probes."gpt-6.2-sol"]
+# protocol = "responses"
+# url = "https://api.openai.com/v1/responses"
+# api_key_env = "OPENAI_API_KEY"
+
 # Browser control (optional): drives your live Chrome via the bundled
 # `chrome-devtools` CLI (writes ~/.config/cd4a/config.json with mode 0600,
 # adds node_modules/.bin to PATH, and links skills/browser-control for all

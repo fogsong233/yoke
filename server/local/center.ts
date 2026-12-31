@@ -111,6 +111,7 @@ export class LocalCenter extends LocalWorkspaces {
       library: () => this.libraries,
     });
     this.uiClients = new PanelClients<WebSocket>({
+      usage: this.usagePanel(() => this.libraries),
       projects: this.projects,
       workspaces: this.workspaces,
       plugins: this.plugins,

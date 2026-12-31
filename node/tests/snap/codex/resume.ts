@@ -33,6 +33,15 @@ export default fixture({
     const [first, compacted, last] = agentMessages(r);
     expect(first.content).toBe("ok");
     expect(compacted.events!.filter((e) => e.kind === "compact")).toHaveLength(1);
+    expect(compacted.context?.tokens).toBe(5493);
+    expect(
+      r.telemetry
+        .flatMap((turn) => turn.usage)
+        .some(
+          (usage) =>
+            usage.inputTokens === 0 && usage.cacheReadTokens === 0 && usage.outputTokens === 0,
+        ),
+    ).toBe(false);
     expect(last.content).toBe("kiwi 4051");
     // A new process resumes the thread, whose tools and instructions codex
     // kept: neither goes in again.

@@ -250,6 +250,9 @@ export class NativeSession implements Session {
     };
     engine.on("event", receive);
     engine.on(nativeToolEvent, receive);
+    engine.on("turnTelemetry", (telemetry: import("../../telemetry").TurnTelemetry) => {
+      if (engine === this.backend && !this.closed) this.emit({ kind: "turn_telemetry", telemetry });
+    });
     engine.on("commands", (cmds: CommandDescriptor[]) =>
       this.definition.commands(this.spec.cwd, cmds),
     );

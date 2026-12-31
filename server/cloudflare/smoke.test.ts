@@ -22,6 +22,7 @@ import { ExecutionNode } from "../../scripts/device-runtime";
 import { FakeHost } from "../tests/fakes";
 import { Channel } from "yoke-wire/protocol/channel";
 import type { SurfaceInfo } from "yoke-wire/protocol/surface";
+import { usageClientReply, type TurnTelemetry } from "yoke-wire/protocol/usage";
 
 type Frame = {
   type: string;
@@ -301,10 +302,12 @@ void test("Cloudflare authenticates both sockets and restores history and queued
   send("surface_unwatch", target);
   await wait(() => watch.includes("surface_unwatch"));
   androidChannel.close();
+  const pricing = "\n[usage_pricing.providers.codex]\ninput=0.5\noutput=4\n";
   const attach = async (host: FakeHost) => {
     await writeFile(
       join(root, "config.toml"),
-      `[server]\nenabled=false\n[node]\nid="desktop"\nurl="${ws}/api/node"\ntoken="${token}"\n[node.shares.books]\npath=${JSON.stringify(root)}\n`,
+      `[server]\nenabled=false\n[node]\nid="desktop"\nurl="${ws}/api/node"\ntoken="${token}"\n[node.shares.books]\npath=${JSON.stringify(root)}\n` +
+        pricing,
     );
     const node = new ExecutionNode(root, host);
     nodes.push(node);
@@ -341,7 +344,8 @@ void test("Cloudflare authenticates both sockets and restores history and queued
   await checkSharedDownload(origin, headers, "desktop", share.version, root, async () => {
     await writeFile(
       join(root, "config.toml"),
-      `[server]\nenabled=false\n[node]\nid="desktop"\nurl="${ws}/api/node"\ntoken="${token}"\n`,
+      `[server]\nenabled=false\n[node]\nid="desktop"\nurl="${ws}/api/node"\ntoken="${token}"\n` +
+        pricing,
     );
     await wait(() =>
       frames.some((f) => f.hosts?.[0]?.connected && f.hosts[0].shares?.length === 0),
@@ -393,10 +397,40 @@ void test("Cloudflare authenticates both sockets and restores history and queued
   await wait(() => host.lastSession?.sent[0] === "First");
   const agent = host.lastSession!;
   agent.getState().config.providerEnv = { API_KEY: providerKey };
+  const telemetry: TurnTelemetry = {
+    id: randomUUID(),
+    backend: "codex",
+    requestedModel: agent.getState().config.model ?? null,
+    timestamp: Date.now(),
+    granularity: "turn",
+    usage: [
+      {
+        model: null,
+        inputTokens: 21,
+        outputTokens: 4,
+        cacheReadTokens: 10,
+        cacheCreationTokens: 0,
+        reasoningTokens: 2,
+        completeness: "complete",
+      },
+    ],
+    fingerprint: {
+      status: "inconclusive",
+      protocol: "app-server",
+      observedModels: [],
+      reasoning: "reasoning-present",
+      stopReason: "completed",
+      usageFields: ["inputTokens"],
+    },
+  };
+  agent.emit("turnTelemetry", telemetry);
   agent.emit("event", { kind: "text_delta", content: "Result" });
   agent.isRunning = false;
   agent.emit("event", { kind: "result", content: "" });
   await wait(() => frames.some((f) => f.type === "message_done" && f.content === "Result"));
+  await wait(() =>
+    frames.some((f) => f.type === "fingerprint_passive" && f.workspaceId === workspaceId),
+  );
   assert.ok(frames.some((f) => f.type === "stream_event"));
   send("load_messages", { workspaceId });
   await wait(() => frames.some((f) => !!f.messages?.some((m) => m.content === "Result")));
@@ -598,6 +632,19 @@ void test("Cloudflare authenticates both sockets and restores history and queued
     frames.some((f) => f.message?.content === "After restart" && f.message.status === "queued"),
   );
   await restart();
+  const usageRequest = randomUUID();
+  send("usage_query", {
+    requestId: usageRequest,
+    scope: { kind: "session", workspaceId },
+    window: "30d",
+  });
+  await wait(() => frames.some((frame) => frame.requestId === usageRequest));
+  const usage = usageClientReply.parse(frames.find((frame) => frame.requestId === usageRequest));
+  assert.ok(usage.type === "usage_result" && typeof usage.result !== "string");
+  assert.equal(usage.result.turnCount, 1);
+  assert.equal(usage.result.turns[0].id, telemetry.id);
+  assert.equal(usage.result.turns[0].usage[0].estimate.source, "custom");
+  assert.deepEqual(usage.result.totals.tokens.inputTokens, { known: 21, reported: 1 });
   assert.equal((await fetch(origin, { headers: { cookie } })).status, 200);
   const loginSocket = new WebSocket(ws, { origin, headers: { cookie } });
   sockets.push(loginSocket);

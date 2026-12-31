@@ -20,6 +20,8 @@ import { GitScanner } from "../../../server/local/repo/scanner";
 import { parseConfig } from "../../../server/local/config/config";
 import type { HostInfo } from "yoke-wire/protocol/host";
 import type { WorkspaceInfo, Message } from "../../../server/core/workspace/workspace";
+import { usageClientReply, type TurnTelemetry } from "yoke-wire/protocol/usage";
+import { historyOf } from "../../../server/local/workspace/state";
 const key = () => randomBytes(32).toString("base64url");
 const hash = (s: string) => createHash("sha256").update(s).digest("hex");
 const auth = '[auth]\nusername="tester"\npassword="test"\nsession_secret="' + key() + '"\n';
@@ -517,10 +519,16 @@ async function rig(portable = false, secondToken?: string, shareRepo = false) {
   const node = new ExecutionNode(base, host);
   const remote = server["remote"]("r")!;
   const nodes = [node];
+  let centerOpen = true;
+  const closeCenter = () => {
+    if (!centerOpen) return;
+    centerOpen = false;
+    server.close();
+  };
   onTestFinished(async () => {
     await vi.waitFor(() => expect(remote.channel["waiting"].size).toBe(0), { interval: 10 });
     for (const n of nodes) n.close();
-    server.close();
+    closeCenter();
     await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 5 });
   });
   const wait = (test: () => boolean) =>
@@ -557,8 +565,167 @@ async function rig(portable = false, secondToken?: string, shareRepo = false) {
     up,
     nodes,
     url,
+    closeCenter,
   };
 }
+
+it.each([false, true])(
+  "reads the usage ledger across real device sockets (portable %s)",
+  async (portable) => {
+    const { server, node, host, remote, wait, url, create } = await rig(portable);
+    let workspaceId: string;
+    let agentId: string;
+    if (portable) {
+      vi.spyOn(host, "getInfo").mockReturnValue({ ...host.getInfo(), taskChat: true });
+      node["publish"]();
+      await wait(() => remote.settings.taskChat === true);
+      const libraries = server["libraries"]!;
+      await libraries.route(
+        {
+          type: "create_task",
+          name: "Usage",
+          hostId: "r",
+          model: "claude-opus-5-5",
+        },
+        () => {},
+      );
+      await wait(() => libraries.view().workspaces.length === 1);
+      const [workspace] = libraries.view().workspaces;
+      workspaceId = workspace.id;
+      agentId = workspace.agents[0].id;
+    } else {
+      const { w, id } = await create();
+      workspaceId = w.id;
+      agentId = id;
+    }
+    const login = await fetch("http://" + url + "/login", {
+      method: "POST",
+      body: "username=tester&password=test",
+      redirect: "manual",
+    });
+    const browser = new WebSocket("ws://" + url, {
+      headers: { Cookie: login.headers.get("set-cookie")!.split(";")[0] },
+    });
+    onTestFinished(() => browser.terminate());
+    const receive = (match: (frame: Record<string, unknown>) => boolean) =>
+      new Promise<Record<string, unknown>>((resolve) => {
+        const listen = (raw: Buffer) => {
+          const frame = JSON.parse(raw.toString()) as Record<string, unknown>;
+          if (!match(frame)) return;
+          browser.off("message", listen);
+          resolve(frame);
+        };
+        browser.on("message", listen);
+      });
+    await receive((frame) => frame.type === "init");
+    const live = receive((frame) => frame.type === "fingerprint_passive");
+    const observation: TurnTelemetry = {
+      id: randomUUID(),
+      backend: "claude",
+      timestamp: Date.now(),
+      requestedModel: host.lastSession!.getState().config.model ?? null,
+      granularity: "turn",
+      usage: [
+        {
+          model: "claude-opus-5-5",
+          inputTokens: 4,
+          outputTokens: 3,
+          cacheReadTokens: 2,
+          cacheCreationTokens: 1,
+          reasoningTokens: 0,
+          completeness: "complete",
+        },
+      ],
+      fingerprint: {
+        status: "consistent",
+        protocol: "agent-sdk",
+        observedModels: ["claude-opus-5-5"],
+        usageFields: ["inputTokens"],
+        reasoning: null,
+        stopReason: "end_turn",
+      },
+    };
+    host.lastSession!.emit("turnTelemetry", observation);
+    expect(usageClientReply.parse(await live)).toMatchObject({ workspaceId, agentId });
+    const query = async () => {
+      const requestId = randomUUID();
+      const reply = receive((frame) => frame.requestId === requestId);
+      browser.send(
+        JSON.stringify({ type: "usage_query", requestId, scope: { kind: "all" }, window: "7d" }),
+      );
+      return usageClientReply.parse(await reply);
+    };
+    expect(await query()).toMatchObject({
+      type: "usage_result",
+      result: {
+        turnCount: 1,
+        unavailableHosts: [],
+        turns: [{ id: observation.id, workspaceId, agentId }],
+      },
+    });
+    node.close();
+    await wait(() => !server["remote"]("r")!.connected);
+    expect(await query()).toMatchObject({
+      type: "usage_result",
+      result: { turnCount: portable ? 0 : 1, unavailableHosts: portable ? ["r"] : [] },
+    });
+  },
+  15_000,
+);
+
+it("replays SQLite-backed usage from a disconnected node after the center restarts", async () => {
+  const { root, base, url, server, node, create, wait, closeCenter } = await rig();
+  const { w, s } = await create();
+  const channel = node["channel"];
+  const closed = once(server["httpServer"], "close");
+  channel.disconnect();
+  const turn: TurnTelemetry = {
+    id: randomUUID(),
+    backend: "claude",
+    timestamp: Date.now(),
+    requestedModel: s.getState().config.model ?? null,
+    granularity: "turn",
+    usage: [
+      {
+        model: "claude-opus-5-5",
+        inputTokens: 1,
+        outputTokens: 2,
+        cacheReadTokens: 3,
+        cacheCreationTokens: 0,
+        reasoningTokens: null,
+        completeness: "partial",
+      },
+    ],
+    fingerprint: {
+      status: "inconclusive",
+      protocol: "agent-sdk",
+      observedModels: [],
+      usageFields: ["inputTokens"],
+      reasoning: null,
+      stopReason: "end_turn",
+    },
+  };
+  s.emit("turnTelemetry", turn);
+  const center = JSON.stringify(["r", "ws://" + url + "/api/node"]);
+  expect(historyOf(base).usageOutbox().first(center)?.turn.id).toBe(turn.id);
+  closeCenter();
+  await closed;
+  const resumed = new Server(Number(url.split(":").at(-1)), root, root, { AGENT_TEAM_STUN: "" });
+  onTestFinished(() => resumed.close());
+  await resumed.listening;
+  await wait(() => resumed["remote"]("r")!.connected);
+  await wait(() => !historyOf(base).usageOutbox().first(center));
+  expect(
+    historyOf(root)
+      .usage()
+      .read(
+        { kind: "session", workspaceId: w.id },
+        { start: turn.timestamp, end: turn.timestamp, interval: "hour", zone: "UTC" },
+      )
+      .map(({ id }) => id),
+  ).toEqual([turn.id]);
+}, 15_000);
+
 it("allows creation only on a project resolve request sent to the execution node", async () => {
   const { remote, repo } = await rig();
   const request = { root: fs.realpathSync(repo), cwd: "project" };
