@@ -30,9 +30,9 @@ export async function negotiate(
   q: Negotiation,
   check?: () => void,
 ): Promise<Negotiated> {
-  if (q.op === "accept") {
+  if (q.op !== "offer") {
     if ((await send(peer, q, check)).op !== "ok") throw new LinkLost();
-    return { op: "accept" };
+    return { op: q.op };
   }
   if (q.route === "relay") {
     const grant = await send(peer, { op: "authorizeRelay", id: q.id }, check);

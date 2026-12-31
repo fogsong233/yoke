@@ -4,6 +4,11 @@ import fogsong.yoke.core.UiText
 import fogsong.yoke.ui.YokeTheme
 import fogsong.yoke.ui.configureImmersiveEdgeToEdge
 
+import android.Manifest
+import android.app.NotificationManager
+import android.content.Context
+import android.content.pm.PackageManager
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.WindowManager
@@ -48,6 +53,12 @@ import kotlinx.coroutines.delay
 
 internal const val PROMPT_TIMEOUT_MS = 30_000L
 
+internal fun canNotifyScreenPrompt(context: Context, manager: NotificationManager, channel: String): Boolean =
+    (Build.VERSION.SDK_INT < 33 || context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) ==
+        PackageManager.PERMISSION_GRANTED) && manager.areNotificationsEnabled() &&
+        (manager.getNotificationChannel(channel)?.importance ?: NotificationManager.IMPORTANCE_NONE) >
+            NotificationManager.IMPORTANCE_NONE
+
 internal data class ScreenPrompt(
     val token: String,
     val origin: String,
@@ -81,17 +92,29 @@ internal data class ScreenPrompt(
 internal class PromptSlot {
     var current by mutableStateOf<ScreenPrompt?>(null)
         private set
+    private var review: String? = null
 
     fun show(prompt: ScreenPrompt) { current = prompt }
     fun clear() { current = null }
 
     fun match(token: String?, now: Long = SystemClock.elapsedRealtime()): ScreenPrompt? =
         current?.takeIf { it.token == token && it.deadline > now }
+
+    fun claim(token: String): Boolean {
+        if (review == token || match(token) == null) return false
+        review = token
+        return true
+    }
+
+    fun release(token: String) {
+        if (review == token) review = null
+    }
 }
 
 internal abstract class ScreenPromptActivity(private val slot: PromptSlot) : ComponentActivity() {
     private var settled = false
-    private var counted = false
+    private var claimed: String? = null
+    private var reviewToken: String? = null
     protected val token get() = intent.getStringExtra("token")
     protected abstract fun decide(allow: Boolean)
     protected open fun decideScope(scope: AiControlScope?) = decide(scope != null)
@@ -106,21 +129,25 @@ internal abstract class ScreenPromptActivity(private val slot: PromptSlot) : Com
 
     override fun onDestroy() {
         if (isFinishing && !settled) decide(false)
+        claimed?.let(slot::release)
         super.onDestroy()
     }
 
     override fun onStart() {
         super.onStart()
-        if (slot.match(token) != null) {
-            counted = true
-            visibleReviews++
+        slot.match(token)?.token?.let { active ->
+            reviewToken = active
+            visibleReviews[active] = (visibleReviews[active] ?: 0) + 1
+            visibilityChanged?.invoke()
         }
     }
 
     override fun onStop() {
-        if (counted) {
-            counted = false
-            visibleReviews--
+        reviewToken?.let { active ->
+            val count = (visibleReviews[active] ?: 1) - 1
+            if (count == 0) visibleReviews.remove(active) else visibleReviews[active] = count
+            reviewToken = null
+            visibilityChanged?.invoke()
         }
         super.onStop()
     }
@@ -130,10 +157,13 @@ internal abstract class ScreenPromptActivity(private val slot: PromptSlot) : Com
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         window.decorView.filterTouchesWhenObscured = true
         configureImmersiveEdgeToEdge(this)
-        if (slot.match(token) == null) {
+        val request = token
+        if (request == null || !slot.claim(request)) {
+            settled = true
             finish()
             return
         }
+        claimed = request
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() = decide(false)
         })
@@ -148,8 +178,10 @@ internal abstract class ScreenPromptActivity(private val slot: PromptSlot) : Com
     }
 
     companion object {
-        private var visibleReviews = 0
-        val reviewVisible: Boolean get() = visibleReviews > 0
+        private val visibleReviews = mutableMapOf<String, Int>()
+        val reviewVisible: Boolean get() = visibleReviews.isNotEmpty()
+        var visibilityChanged: (() -> Unit)? = null
+        fun isReviewing(token: String?) = token != null && visibleReviews.containsKey(token)
     }
 }
 

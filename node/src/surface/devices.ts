@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { z } from "zod";
 import type { LiveBrowserConfig } from "yoke-wire/config";
+import { surfaceReleaseMessage } from "yoke-wire/protocol/surface";
 import type { PoolLinkCommand } from "yoke-wire/transport/pool-signal";
 import type { BrowserOwner } from "yoke-wire/transport/peer-owner";
 import { devicePeerPool } from "../transport/device-pool";
@@ -27,7 +28,7 @@ export class DeviceSurfaces {
 
   constructor(
     baseDir: string,
-    hostId: string,
+    private readonly hostId: string,
     config: LiveBrowserConfig | undefined,
     signal: AbortSignal,
     publish: Publish,
@@ -82,8 +83,10 @@ export class DeviceSurfaces {
   }
   handle(raw: unknown) {
     const surface = this.entries.get(target.parse(raw).surfaceId);
-    if (!surface) throw Error("Surface unavailable");
-    return surface.handle(raw);
+    if (surface) return surface.handle(raw);
+    const release = surfaceReleaseMessage.safeParse(raw);
+    if (release.success && release.data.hostId === this.hostId) return;
+    throw Error("Surface unavailable");
   }
   close() {
     for (const surface of this.entries.values()) surface.close();

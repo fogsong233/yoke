@@ -59,22 +59,27 @@ export function iceProvider({
         "relay_unavailable",
         "Direct connection failed. TURN is not configured.",
       );
-    const res = await fetch(
-      "https://rtc.live.cloudflare.com/v1/turn/keys/" +
-        encodeURIComponent(TURN_KEY_ID) +
-        "/credentials/generate-ice-servers",
-      {
-        method: "POST",
-        headers: {
-          Authorization: "Bearer " + TURN_KEY_API_TOKEN,
-          "Content-Type": "application/json",
+    let payload: unknown;
+    try {
+      const res = await fetch(
+        "https://rtc.live.cloudflare.com/v1/turn/keys/" +
+          encodeURIComponent(TURN_KEY_ID) +
+          "/credentials/generate-ice-servers",
+        {
+          method: "POST",
+          headers: {
+            Authorization: "Bearer " + TURN_KEY_API_TOKEN,
+            "Content-Type": "application/json",
+          },
+          redirect: "error",
+          body: JSON.stringify({ ttl }),
+          signal: AbortSignal.timeout(4500),
         },
-        redirect: "error",
-        body: JSON.stringify({ ttl }),
-        signal: AbortSignal.timeout(4500),
-      },
-    );
-    if (!res.ok) throw new PeerFailure("relay_unavailable", "TURN credentials unavailable");
+      );
+      if (res.ok) payload = await res.json();
+    } catch {
+      throw new PeerFailure("relay_unavailable", "TURN credentials unavailable");
+    }
     const parsed = z
       .object({
         iceServers: z.array(
@@ -85,7 +90,7 @@ export function iceProvider({
           }),
         ),
       })
-      .safeParse(await res.json());
+      .safeParse(payload);
     const servers =
       parsed.success &&
       parsed.data.iceServers.flatMap(({ urls, username, credential }) => {

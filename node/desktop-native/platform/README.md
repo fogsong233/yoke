@@ -6,7 +6,7 @@
 
 ## 运行环境
 
-- **Windows 10/11** 使用已登录、已解锁的普通交互用户。主显示器默认使用 DXGI Desktop Duplication。`YOKE_DESKTOP_CAPTURE=auto` 允许初始化时在桌面仍可用的情况下使用 GDI，例如旋转显示器。`dxgi` 禁止降级，`gdi` 固定使用 GDI。访问被拒绝或采集开始后会话失效时直接停止。输入使用 SendInput。仅在显式请求控件信息时使用 UI Automation，跳过密码控件及其子树。
+- **Windows 10/11** 使用已登录、已解锁的普通交互用户。主显示器默认使用 DXGI Desktop Duplication。`YOKE_DESKTOP_CAPTURE=auto` 可在初始化不支持、静止桌面首帧超时或 HDR 返回不兼容纹理时使用 GDI，前提是桌面仍可操作且画幅未变。`dxgi` 禁止降级，`gdi` 固定使用 GDI。访问被拒绝或采集开始后会话失效时直接停止。输入使用 SendInput。仅在显式请求控件信息时使用 UI Automation，跳过密码控件及其子树。
 - **Linux X11** 使用当前用户的 `DISPLAY` 和 X11 认证信息。需要 XTEST 和小端序、每像素占 32 位的真彩色根窗口。使用当前键盘映射，可选的 AT-SPI 通过 D-Bus 提供前台窗口控件。检测到 XWayland 扩展时拒绝独立 X11 采集。
 - **Linux Wayland** 需要图形会话 D-Bus、PipeWire、实现 RemoteDesktop 和 ScreenCast 的桌面 Portal 后端，以及 GStreamer 1.0 的 appsink、videoconvert 和 pipewiresrc 插件。Debian 或 Ubuntu 可安装 `xdg-desktop-portal pipewire gstreamer1.0-plugins-base gstreamer1.0-pipewire` 及对应桌面的 Portal 后端。每次会话都要求授权键盘、指针和一个显示器，使用 Portal 返回的文件描述符与流标识。拒绝或撤销授权时不会尝试 X11。仅用共享流的逻辑坐标注入输入，不枚举其他应用的控件。
 - 两种 Linux 会话都在环境提供 `XDG_SESSION_ID` 时通过 logind 核实活动及锁定状态。X11 另外检查可用的屏幕保护扩展。第三方锁屏器若没有提供锁定信号，应在离开前主动停止共享。

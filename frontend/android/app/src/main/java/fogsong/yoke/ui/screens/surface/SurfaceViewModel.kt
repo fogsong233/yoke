@@ -26,10 +26,6 @@ internal class SurfaceViewModel(
         client.unwatchSurface(hostId, surfaceId)
     }
 
-    fun snapshot(hostId: String, surfaceId: String) {
-        client.requestSurfaceSnapshot(hostId, surfaceId)
-    }
-
     fun grantLease(hostId: String, surfaceId: String) {
         client.grantSurfaceLease(hostId, surfaceId)
     }

@@ -4,6 +4,7 @@ import fogsong.yoke.control.PROMPT_TIMEOUT_MS
 import fogsong.yoke.control.PromptSlot
 import fogsong.yoke.control.ScreenPrompt
 import fogsong.yoke.control.ScreenPromptActivity
+import fogsong.yoke.control.canNotifyScreenPrompt
 import fogsong.yoke.core.NodeIpc
 import fogsong.yoke.core.UiText
 
@@ -56,22 +57,21 @@ internal class ProjectionPromptNotification(private val context: Context) {
 
     fun show(token: String): Boolean {
         val prompt = projectionPrompt.match(token) ?: return false
-        if (!manager.areNotificationsEnabled() ||
-            manager.getNotificationChannel(CHANNEL)?.importance == NotificationManager.IMPORTANCE_NONE
-        ) return false
+        if (!canNotifyScreenPrompt(context, manager, CHANNEL)) return false
         val flags = PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_IMMUTABLE
         val review = PendingIntent.getActivity(context, ID,
             projectionReview(context, token).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), flags)
         val deny = PendingIntent.getService(context, ID, projectionDenied(context, token), flags)
         val notice = Notification.Builder(context, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_menu_view)
+            .setCategory(Notification.CATEGORY_EVENT)
             .setContentTitle(prompt.title)
             .setContentText(prompt.origin.ifBlank { UiText.yoke_local })
             .setContentIntent(review)
             .setDeleteIntent(deny)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setAutoCancel(true)
-            .setTimeoutAfter(PROMPT_TIMEOUT_MS)
+            .setTimeoutAfter((prompt.deadline - SystemClock.elapsedRealtime()).coerceAtLeast(1))
             .addAction(Notification.Action.Builder(null, UiText.decline, deny).build())
             .addAction(Notification.Action.Builder(null, UiText.review_request, review).build())
             .build()

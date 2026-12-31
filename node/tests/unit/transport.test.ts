@@ -7,8 +7,61 @@ import { PeerSession } from "yoke-wire/transport/session";
 import { iceProvider } from "yoke-wire/transport/ice";
 import { negotiation, type SignalCommand } from "yoke-wire/transport/signal";
 import { LinkLost } from "yoke-wire/transport/route";
+import { setupTime } from "yoke-wire/transport/pool";
+import type { RtcFactory } from "yoke-wire/transport/peer";
 
 const direct = iceProvider({ AGENT_TEAM_STUN: "" });
+
+it("releases the native peer when a file offer is abandoned before the ICE answer", async () => {
+  vi.useFakeTimers();
+  const close = vi.fn();
+  const sdp = "v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=candidate:host\r\n";
+  const factory: RtcFactory = () => ({
+    close,
+    iceGatheringState: "complete",
+    iceConnectionState: "new",
+    onicecandidate: null,
+    oniceconnectionstatechange: null,
+    onicegatheringstatechange: null,
+    ondatachannel: null,
+    localDescription: { type: "offer", sdp },
+    createOffer: () => Promise.resolve({ type: "offer", sdp }),
+    createAnswer: () => Promise.resolve({ type: "answer", sdp }),
+    setLocalDescription: async () => {},
+    setRemoteDescription: async () => {},
+    createDataChannel: () => ({
+      label: "transfer-v1",
+      readyState: "connecting",
+      close: vi.fn(),
+      send: vi.fn(),
+      binaryType: "arraybuffer",
+      bufferedAmount: 0,
+      onopen: null,
+      onclose: null,
+      onerror: null,
+      onmessage: null,
+    }),
+  });
+  const session = new PeerSession(
+    () => Promise.resolve(factory),
+    (block) => Promise.resolve(block),
+  );
+  try {
+    const id = randomUUID();
+    expect(await session.command({ op: "offer", id, route: "direct", servers: [] })).toEqual({
+      op: "description",
+      sdp,
+    });
+    await vi.advanceTimersByTimeAsync(setupTime);
+    expect(close).toHaveBeenCalledOnce();
+    expect(await session.command({ op: "accept", id, route: "direct", sdp })).toEqual({
+      op: "lost",
+    });
+  } finally {
+    session.close();
+    vi.useRealTimers();
+  }
+});
 
 it("exchanges fragmented application data on a real client connection without a file or HTTP", async () => {
   const controller = new AbortController();

@@ -7,6 +7,7 @@ import fogsong.yoke.control.PendingAiConsent
 import fogsong.yoke.control.PromptSlot
 import fogsong.yoke.control.ScreenPrompt
 import fogsong.yoke.control.ScreenPromptActivity
+import fogsong.yoke.control.canNotifyScreenPrompt
 import fogsong.yoke.core.NodeIpc
 import fogsong.yoke.core.UiText
 import fogsong.yoke.surface.CenterLeaseOffer
@@ -37,10 +38,10 @@ internal class RemoteControlNotification(private val context: Context) {
         val prompt = ScreenPrompt(token, origin, SystemClock.elapsedRealtime() + duration,
             offer.holder, offer.workspace, offer.ttl)
         controlPrompt.show(prompt)
-        if (notify(prompt)) return true
-        dismiss(token)
-        return false
+        return notify(prompt)
     }
+
+    val remoteToken get() = controlPrompt.current?.takeIf { it.aiConsent == null }?.token
 
     fun showAi(request: PendingAiConsent, deadline: Long, origin: String) {
         val prompt = ScreenPrompt(
@@ -51,17 +52,16 @@ internal class RemoteControlNotification(private val context: Context) {
     }
 
     private fun notify(prompt: ScreenPrompt): Boolean {
-        if (!manager.areNotificationsEnabled() ||
-            manager.getNotificationChannel(CHANNEL)?.importance == NotificationManager.IMPORTANCE_NONE
-        ) return false
+        if (!canNotifyScreenPrompt(context, manager, CHANNEL)) return false
         val flags = PendingIntent.FLAG_CANCEL_CURRENT or PendingIntent.FLAG_IMMUTABLE
         val review = PendingIntent.getActivity(context, ID,
             controlReview(context, prompt.token).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK), flags)
         val deny = PendingIntent.getService(context, ID, decision(context, prompt, false), flags)
         val notice = Notification.Builder(context, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_menu_view)
+            .setCategory(Notification.CATEGORY_EVENT)
             .setContentTitle(prompt.title)
-            .setContentText(prompt.aiConsent?.intent ?: prompt.origin)
+            .setContentText(prompt.aiConsent?.intent ?: prompt.origin.ifBlank { UiText.yoke_local })
             .setContentIntent(review)
             .setDeleteIntent(deny)
             .setAutoCancel(true)

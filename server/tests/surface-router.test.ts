@@ -217,8 +217,12 @@ describe("SurfaceRouter", () => {
     const stranger = client();
     const screen = { ...info, id: "android:screen", kind: "android" };
     for (const projection of ["idle", "requesting", "active", "idle"]) {
-      device.receive({ type: "surface_register", surface: { ...screen, projection } });
-      const surface = { ...screen, projection, controlMode: "idle" };
+      const approval =
+        projection === "requesting"
+          ? { approval: { kind: "projection", status: "notifications_blocked" } }
+          : {};
+      device.receive({ type: "surface_register", surface: { ...screen, projection, ...approval } });
+      const surface = { ...screen, projection, ...approval, controlMode: "idle" };
       expect(viewer.access.state).toHaveBeenLastCalledWith({ type: "surface_state", surface });
       expect(viewer.handle({ type: "surface_list" })).toMatchObject({
         surfaces: [expect.anything(), surface],
@@ -661,6 +665,7 @@ it("bundles the center Surface router for a Worker with no Node or native import
   ).toEqual([
     "server/core/surface/router.ts",
     "wire/src/protocol/input-receipt.ts",
+    "wire/src/protocol/surface-approval.ts",
     "wire/src/protocol/surface.ts",
     "wire/src/transport/peer-owner.ts",
   ]);

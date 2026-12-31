@@ -142,7 +142,13 @@ export class RtcLink {
   }
 
   async accept(sdp: string) {
-    await this.pc.setRemoteDescription({ type: "answer", sdp });
+    if (this.closed) throw new LinkLost();
+    try {
+      await this.pc.setRemoteDescription({ type: "answer", sdp });
+    } catch {
+      this.close();
+      throw new LinkLost();
+    }
   }
 
   close() {
@@ -190,12 +196,12 @@ export class BlockChannel {
     return !this.closed && this.dc.readyState !== "closed" && this.dc.readyState !== "closing";
   }
 
-  async ready() {
+  async ready(timeout = kernel.PEER_OPEN_MS) {
     if (!this.available) throw new LinkLost();
     if (this.reject) throw new Error("Peer busy");
     if (this.dc.readyState === "open") return;
     await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => this.close(), kernel.PEER_OPEN_MS);
+      const timer = setTimeout(() => this.close(), timeout);
       const finish = () => {
         clearTimeout(timer);
         this.reject = this.opened = undefined;
@@ -502,6 +508,7 @@ export class BlockChannel {
 
 export class Peer extends BlockChannel implements Path {
   private readonly link: RtcLink;
+  private opening?: Promise<void>;
 
   constructor(
     factory: RtcFactory,
@@ -520,5 +527,10 @@ export class Peer extends BlockChannel implements Path {
 
   accept(sdp: string) {
     return this.link.accept(sdp);
+  }
+
+  override ready(timeout = kernel.PEER_OPEN_MS) {
+    if (!this.available) return Promise.reject(new LinkLost());
+    return (this.opening ??= super.ready(timeout));
   }
 }

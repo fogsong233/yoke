@@ -8,7 +8,12 @@ import { encodePeerPacket, receivePeerPacket } from "yoke-wire/transport/peer-pa
 import { blockSize, transferWindow, type Block, type RtcFactory } from "yoke-wire/transport/peer";
 import { PeerPool, untilAborted } from "yoke-wire/transport/pool";
 import { channelClient, peerId } from "yoke-wire/transport/pooled-client";
-import { peerClientHeader, parsePeerReply } from "yoke-wire/transport/peer-reply";
+import {
+  dedicatedSurfacePeer,
+  peerClientHeader,
+  parsePeerReply,
+  surfacePeerHeader,
+} from "yoke-wire/transport/peer-reply";
 import type { PeerRequest } from "yoke-wire/transport/pool-signal";
 import {
   GatewayUnavailable,
@@ -114,7 +119,11 @@ async function post(ws: PeerTarget, request: PeerRequest, signal?: AbortSignal, 
     method: "POST",
     mode: "same-origin",
     redirect: "manual",
-    headers: { "Content-Type": "application/json", ...peerClientHeaders() },
+    headers: {
+      "Content-Type": "application/json",
+      ...peerClientHeaders(),
+      ...(request.op === "offer" && request.media && { [surfacePeerHeader]: dedicatedSurfacePeer }),
+    },
     body: JSON.stringify(request),
     signal: signal ? AbortSignal.any([signal, limit]) : limit,
     keepalive,

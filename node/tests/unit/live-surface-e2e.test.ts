@@ -117,6 +117,7 @@ it.each([
     let center: Server | undefined;
     let node: ExecutionNode | undefined;
     let client: JsonSocketClient | undefined;
+    let secondViewer: JsonSocketClient | undefined;
     let peer: MultiplexPeer | undefined;
     let peerChannel: ReturnType<MultiplexPeer["open"]> | undefined;
     const commands: string[] = [];
@@ -269,6 +270,40 @@ it.each([
           },
           { timeout: 6000 },
         );
+        const secondSocket = new WebSocketClient(`ws://127.0.0.1:${port}`, {
+          headers: { cookie: cookie! },
+        });
+        secondViewer = new JsonSocketClient(secondSocket);
+        await once(secondSocket, "open");
+        const secondId = randomUUID();
+        const received: Array<string | ArrayBuffer> = [];
+        const secondChannel = peer.open(
+          secondId,
+          () => {},
+          receivePeerPacket((packet) => received.push(packet)),
+        );
+        await secondChannel.ready();
+        secondViewer.send({
+          type: "surface_watch",
+          requestId: randomUUID(),
+          hostId,
+          surfaceId,
+          tier: "direct",
+          peer: { page, link, channel: secondId },
+        });
+        await vi.waitFor(
+          () =>
+            expect(
+              received.some(
+                (packet) =>
+                  packet instanceof ArrayBuffer && Buffer.from(packet).equals(SAMPLE_JPEG),
+              ),
+            ).toBe(true),
+          { timeout: 6000 },
+        );
+        secondChannel.close();
+        secondViewer.close();
+        secondViewer = undefined;
       } else {
         client.send({
           type: "surface_watch",
@@ -390,6 +425,7 @@ it.each([
       await vi.waitFor(() => expect(cdp.clients.size).toBe(0), { timeout: 6000 });
       expect(commands).toContain("Target.closeTarget");
     } finally {
+      secondViewer?.close();
       peerChannel?.close();
       peer?.close();
       client?.close();

@@ -1,6 +1,7 @@
 import { PeerFailure } from "./route";
 import { LinkLost, type ConnectionStatus, type Route, type StatusCallback } from "./route";
 import { unrefTimer } from "../timer";
+export { PEER_SETUP_MS as setupTime } from "../kernel/bindings";
 type Dial<P> = (route: Route, signal: AbortSignal, checking: () => void) => Promise<P>;
 export interface PooledPath {
   readonly route: Route;

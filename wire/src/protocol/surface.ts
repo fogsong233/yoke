@@ -1,10 +1,20 @@
 import { z } from "zod";
 import { browserOwner } from "../transport/peer-owner";
 import { inputStatuses, isSurfaceId, isInputSequence } from "./input-receipt";
+import { readSurfaceApproval, type SurfaceApproval } from "./surface-approval";
+
+export type { SurfaceApproval } from "./surface-approval";
 
 export type SurfaceKind = "browser" | "android" | "desktop";
 export type SurfaceRouteTier = "direct" | "relay" | "server";
 export type SurfaceControlMode = "idle" | "ai" | "human";
+
+const surfaceApproval = z.unknown().transform((value, context) => {
+  const approval = readSurfaceApproval(value);
+  if (approval) return approval;
+  context.addIssue({ code: "custom", message: "Invalid surface approval" });
+  return z.NEVER;
+});
 
 export interface SurfaceLease {
   runId?: string;
@@ -27,6 +37,7 @@ export interface SurfaceInfo {
   agentControl?: boolean;
   controller?: { workspaceId: string; agentId: string; runId: string };
   projection?: "idle" | "requesting" | "active";
+  approval?: SurfaceApproval;
   stream?: "av" | "video";
   controlMode: SurfaceControlMode;
   lease?: SurfaceLease;
@@ -171,6 +182,7 @@ export const surfaceRegistration = z.object({
   available: z.boolean(),
   agentControl: z.boolean().optional(),
   projection: z.enum(["idle", "requesting", "active"]).optional(),
+  approval: surfaceApproval.optional(),
   stream: z.enum(["av", "video"]).optional(),
 });
 
@@ -269,11 +281,15 @@ export const surfaceClientMessage = z.discriminatedUnion("type", [
   snapshot,
 ]);
 
+export const surfaceReleaseMessage = z.discriminatedUnion("type", [
+  unwatch,
+  revoke.extend({ leaseId: id }),
+]);
+
 export const surfaceNodeMessage = z.discriminatedUnion("type", [
   watch.extend({ peers: z.array(surfacePeerBinding).max(128).optional() }),
-  unwatch,
   grant.extend({ lease: surfaceLease }),
-  revoke.extend({ leaseId: id }),
+  ...surfaceReleaseMessage.options,
   input.extend({ staleGeometry: z.literal(true).optional() }),
   snapshot,
 ]);

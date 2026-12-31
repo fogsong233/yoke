@@ -141,6 +141,40 @@ class PeerDownloadTest {
     @Test fun largeDownloadStreamsAndVerifiesBeforePublishing() = transfer(false)
     @Test fun raw413RetriesViaRelayAndRejectsCorruption() = transfer(true)
 
+    @Test fun failedDirectOfferIsDroppedAndAnUnavailableTurnFallsBackToCenter() {
+        val context = RuntimeEnvironment.getApplication()
+        val file = File.createTempFile("fallback", ".txt", context.cacheDir)
+        MockWebServer().use { server ->
+            val bytes = "verified contents".toByteArray()
+            val hash = MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+            server.enqueue(MockResponse().setBody(json("op" to "open", "id" to "read-handle",
+                "size" to bytes.size, "rtc" to true, "transferWindow" to 4).toString()))
+            server.enqueue(MockResponse().setBody("""{"op":"offer"}"""))
+            server.enqueue(MockResponse().setBody("""{"op":"accept"}"""))
+            server.enqueue(MockResponse().setBody("""{"op":"drop"}"""))
+            server.enqueue(MockResponse().setResponseCode(503).setBody("""{"code":"relay_unavailable"}"""))
+            server.enqueue(MockResponse().setBody(json("op" to "read", "data" to java.util.Base64.getEncoder().encodeToString(bytes),
+                "sha256" to hash).toString()))
+            server.enqueue(MockResponse().setBody("""{"op":"cancel"}"""))
+            val url = server.url("/api/transfer?ws=w")
+            val download = PeerDownload(context, OkHttpClient(), server.url("/").toString().trimEnd('/'),
+                TransferTarget(url, "file"), { _, route, _, accept ->
+                    assertEquals(PeerRoute.DIRECT, route)
+                    accept("answer")
+                    throw java.io.IOException("ICE stalled")
+                }, {})
+            try {
+                assertEquals(bytes.size.toLong(), download.save(file) { _, _ -> })
+                assertArrayEquals(bytes, file.readBytes())
+                val requests = List(7) { JSONObject(server.takeRequest(2, TimeUnit.SECONDS)!!.body.readUtf8()) }
+                assertEquals(listOf("open", "offer", "accept", "drop", "offer", "read", "cancel"), requests.map { it.getString("op") })
+                assertEquals("direct", requests[3].getString("route"))
+                assertEquals("relay", requests[4].getString("route"))
+                assertTrue(requests[5].getBoolean("resume"))
+            } finally { file.delete() }
+        }
+    }
+
     @Test fun rejectsLossySizeAndWindowBeforeStartingADownload() {
         val ctx = RuntimeEnvironment.getApplication()
         val file = File(ctx.cacheDir, "invalid-peer-" + System.nanoTime())
@@ -184,7 +218,7 @@ class PeerDownloadTest {
         if (!corrupt) opened.put("transferWindow", 4)
         server.enqueue(MockResponse().setBody(opened.toString()))
         if (corrupt) server.enqueue(MockResponse().setResponseCode(502))
-        for (op in listOf("offer", "accept", "cancel")) server.enqueue(MockResponse().setBody("""{"op":"$op"}"""))
+        for (op in listOf("offer", "accept", "drop", "cancel")) server.enqueue(MockResponse().setBody("""{"op":"$op"}"""))
         server.start()
         val origin = server.url("/").toString().trimEnd('/')
         val store = DownloadStore(ctx, { OkHttpClient() }, { origin }, dir, false, dial = { _, route, _, accept ->
@@ -241,8 +275,8 @@ class PeerDownloadTest {
                 assertEquals(size, result.downloadedBytes)
                 assertEquals(expected, digest(file))
             }
-            val ops = if (corrupt) listOf("open", "offer", "offer", "accept", "cancel")
-                else listOf("open", "offer", "accept", "cancel")
+            val ops = if (corrupt) listOf("open", "offer", "offer", "accept", "drop", "cancel")
+                else listOf("open", "offer", "accept", "drop", "cancel")
             val pages = ops.map { op ->
                 val request = server.takeRequest(2, TimeUnit.SECONDS)!!
                 assertEquals("/api/transfer?ws=w", request.path)

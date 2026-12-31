@@ -9,7 +9,7 @@ import type {
 import { handleTransfer, transferBodyLimit, shareRequest } from "../core/transfer/http";
 import type { BrowserPeers } from "../core/transport/browser-peers";
 import { browserAccess, type BrowserSession } from "../core/transport/browser-access";
-import { peerClientHeader } from "yoke-wire/transport/pool-signal";
+import { peerClientHeader, surfacePeerHeader } from "yoke-wire/transport/pool-signal";
 import { DeviceUnavailable } from "yoke-wire/protocol/channel";
 import type { RemoteHost } from "../core/remote";
 import { requestFile } from "../core/transfer/files";
@@ -287,7 +287,7 @@ export async function resources(
       }
       const response =
         op === "/api/peer"
-          ? await peers.handle(url, raw, access)
+          ? await peers.handle(url, raw, access, request.headers.get(surfacePeerHeader))
           : await handleTransfer(url, raw, (id) => peers.filesAt(id, access));
       return json(response.body, response.status);
     }

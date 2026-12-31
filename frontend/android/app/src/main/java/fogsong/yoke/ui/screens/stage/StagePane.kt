@@ -343,7 +343,7 @@ internal fun StagePane(
                                 is StageTab.PluginView -> client.refreshPluginState(activeTab.workspaceId)
                                 is StageTab.File -> fileViewModels[activeTab.key]?.refresh()
                                 is StageTab.Diff -> diffCache.remove(activeTab.key)
-                                is StageTab.Screen -> client.requestSurfaceSnapshot(activeTab.hostId, activeTab.surfaceId)
+                                is StageTab.Screen -> client.refreshSurface(activeTab.hostId, activeTab.surfaceId)
                                 is StageTab.Board -> Unit
                             }
                         },
@@ -1113,6 +1113,7 @@ private fun StageScreenContent(
     val surface = remember(centerState.surfaces, tab.hostId, tab.surfaceId) {
         centerState.surfaces.firstOrNull { it.hostId == tab.hostId && it.id == tab.surfaceId }
     }
+    val watching = centerState.activeSurfaceHostId == tab.hostId && centerState.activeSurfaceId == tab.surfaceId
 
     LaunchedEffect(centerState.connected, tab.hostId, tab.surfaceId) {
         if (centerState.connected) {
@@ -1123,6 +1124,8 @@ private fun StageScreenContent(
 
     LaunchedEffect(
         centerState.connected,
+        watching,
+        centerState.surfaceWatchRevision,
         surface?.hostId,
         surface?.id,
         surface?.available,
@@ -1131,7 +1134,8 @@ private fun StageScreenContent(
         lifecycle,
     ) {
         val target = surface ?: return@LaunchedEffect
-        if (!centerState.connected || !target.available || (target.projection != null && target.projection != "active")) {
+        if (!centerState.connected || !watching || !target.available ||
+            (target.projection != null && target.projection != "active")) {
             return@LaunchedEffect
         }
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -1153,10 +1157,11 @@ private fun StageScreenContent(
             modifier = Modifier.fillMaxSize().navigationBarsPadding(),
         )
     } else {
+        val error = centerState.surfaceError.takeIf { watching }
         Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
             Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                CircularProgressIndicator(strokeWidth = 2.5.dp, color = bloom.accent)
-                Text(UiText.waiting_for_the_first_frame, color = bloom.dim, style = MaterialTheme.typography.bodySmall)
+                if (error == null) CircularProgressIndicator(strokeWidth = 2.5.dp, color = bloom.accent)
+                Text(error ?: UiText.waiting_for_the_first_frame, color = bloom.dim, style = MaterialTheme.typography.bodySmall)
             }
         }
     }

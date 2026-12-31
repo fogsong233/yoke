@@ -1,8 +1,10 @@
 import { z } from "zod";
 import { maxWindow } from "../kernel/bindings";
+import { dedicatedSurfacePeer } from "./peer-reply";
 import { iceServers, mediaSdp, route, sdp } from "./signal";
 
-export { peerClientHeader, type PeerReply } from "./peer-reply";
+export { peerClientHeader, surfacePeerHeader, type PeerReply } from "./peer-reply";
+export const surfacePeerLifetime = z.literal(dedicatedSurfacePeer);
 export const peerClientId = z.uuid();
 const link = z.uuid();
 const channel = z.uuid();

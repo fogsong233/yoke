@@ -76,6 +76,7 @@ export class LiveSurface {
           }
         : { baseDir, mode: config.mode, executablePath: config.executable_path };
     const get = (signal: AbortSignal) => {
+      this.lifetime.signal.throwIfAborted();
       signal.throwIfAborted();
       if (!this.driver) {
         const desktopLifetime = desktop ? new AbortController() : undefined;
@@ -95,6 +96,8 @@ export class LiveSurface {
         this.checkIdle();
         void opening.then(
           (driver) => {
+            if (this.driver === opening && driver instanceof DesktopDriver)
+              this.manager.updateGeometry({ sourceSize: driver.size });
             driver.onDisconnect(() => {
               if (this.driver === opening) {
                 if (desktop || (config.mode === "attach" && config.target_id)) this.disable();
@@ -209,12 +212,18 @@ export class LiveSurface {
     const message: SurfaceNodeMessage = surfaceNodeMessage.parse(raw);
     if (message.hostId !== this.registration.hostId || message.surfaceId !== this.registration.id)
       throw Error("Wrong device surface");
+    if (
+      this.lifetime.signal.aborted &&
+      (message.type === "surface_unwatch" || message.type === "surface_lease_revoke")
+    )
+      return;
     if (message.type === "surface_human_input") return this.input(message);
-    const reply = this.control.handle(message);
     if (message.type === "surface_watch") {
+      this.lifetime.signal.throwIfAborted();
       this.watching = true;
       this.reconcile(message.peers ?? []);
     }
+    const reply = this.control.handle(message);
     if (message.type === "surface_lease_grant") this.lease = message.lease;
     if (message.type === "surface_lease_revoke" && message.leaseId === this.lease?.leaseId)
       this.lease = undefined;

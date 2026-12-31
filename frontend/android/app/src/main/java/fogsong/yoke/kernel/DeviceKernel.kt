@@ -119,6 +119,8 @@ internal object DeviceKernel {
     const val CENTER = 3
     const val REOPEN = 4
     const val LOCAL = 5
+    const val PEER_SETUP_MS = 18000
+    const val LEGACY_RELAY_GRANTS = 5
     const val AGENT_ACTIONS = "send/steer/interrupt/abort/sessionId/usage/model/effort/fast/goal/tools/context/info/stopTask/cancelWake"
     const val AGENT_SEND = 0
     const val AGENT_STEER = 1
@@ -203,6 +205,7 @@ internal object DeviceKernel {
     const val VIDEO_INVALID = -1
 
     external fun centerHandshakeMs(): Int
+    external fun peerDialMs(route: Int): Int
     external fun startRoute(size: Int, peer: Int, local: Int, cooling: Int, peerOnly: Int, centerAllowed: Int): Int
     external fun retryEmptyHttp(status: Int): Int
     external fun recoverRoute(route: Int, retryable: Int, resumable: Int, reopen: Int, peerOnly: Int): Int

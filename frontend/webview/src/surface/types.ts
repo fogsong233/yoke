@@ -1,3 +1,5 @@
+import type { SurfaceApproval } from "yoke-wire/protocol/surface";
+
 export type SurfaceKind = "browser" | "android" | "desktop";
 export type SurfaceRouteTier = "direct" | "relay" | "server";
 export type SurfaceControlMode = "idle" | "ai" | "human";
@@ -13,6 +15,7 @@ export interface SurfaceInfo {
   height: number;
   available: boolean;
   projection?: "idle" | "requesting" | "active";
+  approval?: SurfaceApproval;
   stream?: "av" | "video";
   controlMode: SurfaceControlMode;
   lease?: SurfaceLease;

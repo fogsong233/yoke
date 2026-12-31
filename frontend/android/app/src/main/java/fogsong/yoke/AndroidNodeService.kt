@@ -56,6 +56,7 @@ import fogsong.yoke.surface.InputStatus
 import fogsong.yoke.surface.OrderedInput
 import fogsong.yoke.surface.PeerConnectionFactoryAdapter
 import fogsong.yoke.surface.PeerOwner
+import fogsong.yoke.surface.PhoneApproval
 import fogsong.yoke.surface.RemoteSurface
 import fogsong.yoke.surface.SCREEN_ID
 import fogsong.yoke.surface.ScreenBounds
@@ -222,6 +223,8 @@ internal class AndroidNodeService(
     private val consentDeadline = Runnable { cancelLocalConsent() }
     private var authorizedProjection: Long? = null
     private var authorizingProjection = false
+    private var projectionNotified = false
+    private var controlNotified = false
     private val projectionPromptTimeout = Runnable { clearProjectionPrompt() }
     private val projection: Boolean get() = authorizedProjection?.let(capture::isCurrent) == true
     private var foreground = false
@@ -404,22 +407,18 @@ internal class AndroidNodeService(
         )
         remote = RemoteSurface(
             main, center, { hostId },
-            { screenSurface(hostId, geometry, true, null, "", projectionStatus(), currentStreamMode()) },
+            { screenSurface(hostId, geometry, true, null, "", projectionStatus(), currentStreamMode())
+                .apply { phoneApproval()?.let { put("approval", it.json()) } } },
             { geometryEpoch }, { projection }, { foreground },
             { consent == null && !aiControl.waitingForConsent && ArteamAccessibilityService.instance != null },
             capture, driver, overlay, leases,
             { token, offer ->
-                val shown = (offer.holder != LeaseHolder.AI || Settings.canDrawOverlays(this)) &&
-                    controlNotice.show(token, offer, centerConfig.address?.origin.orEmpty())
-                if (shown && screenUnlocked()) {
-                    val visibleClient = clients.values.firstOrNull { it.connected && it.visible }
-                    if (visibleClient != null) {
-                        runCatching {
-                            startActivity(controlReview(this, token).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                        }
-                    }
+                if (offer.holder == LeaseHolder.AI && !Settings.canDrawOverlays(this)) false
+                else {
+                    controlNotified = controlNotice.show(token, offer, centerConfig.address?.origin.orEmpty())
+                    visibleReviewClient()?.let { showPhoneReviews(it.reply) }
+                    true
                 }
-                shown
             },
             { controlNotice.dismiss() }, ::frameDelivery,
             onWatchChanged = { watching ->
@@ -427,9 +426,11 @@ internal class AndroidNodeService(
                 updateDisplayTracking()
             },
             onProjectionNeeded = ::requestProjectionOnDemand,
+            onConsentChanged = ::publishState,
             trustCenterControl = { trustCenterControl },
             onPeersBound = { bindings -> peerPool.bindSurfacePeers(bindings) },
         )
+        ScreenPromptActivity.visibilityChanged = ::publishState
         val codex = RemoteCodex(paths, { sessions.newProxy() }, driver, documents, workspaces::documents, aiControl)
         execution = RemoteNodeSessions(workspaces, File(cacheDir, "center-uploads"), { main.post(it) },
             openRemote ?: codex::open, center::event, center::call, { center.isLinkAlive && !destroyed }, remote::permitForTurn,
@@ -605,6 +606,34 @@ internal class AndroidNodeService(
         else -> "idle"
     }
 
+    private fun visibleReviewClient() = clients.values.firstOrNull { it.connected && it.visible }
+
+    private fun phoneApproval(): PhoneApproval? {
+        fun status(notified: Boolean, token: String?) =
+            if (notified || ScreenPromptActivity.isReviewing(token)) PhoneApproval.Status.WAITING
+            else PhoneApproval.Status.NOTIFICATIONS_BLOCKED
+        projectionNotice.pendingToken?.let {
+            return PhoneApproval(PhoneApproval.Kind.PROJECTION, status(projectionNotified, it))
+        }
+        remote.pendingLeaseId?.let {
+            return PhoneApproval(PhoneApproval.Kind.CONTROL, status(controlNotified, controlNotice.remoteToken), it)
+        }
+        return null
+    }
+
+    private fun showPhoneReviews(reply: Messenger) {
+        if (ScreenPromptActivity.reviewVisible || !screenUnlocked()) return
+        projectionNotice.pendingToken?.let { token ->
+            if (projectionNotice.accepts(token)) {
+                send(reply, NodeIpc.REQUEST_PROJECTION) { putString("token", token) }
+                return
+            }
+        }
+        controlNotice.remoteToken?.let { token ->
+            send(reply, NodeIpc.REMOTE_CONTROL_REVIEW) { putString("token", token) }
+        }
+    }
+
     private fun controlPromptsBlocking() = consent != null || remote.waitingForConsent ||
         projectionNotice.pending || authorizingProjection || (authorizedProjection != null && !projection) ||
         ScreenPromptActivity.reviewVisible
@@ -650,33 +679,15 @@ internal class AndroidNodeService(
     }
 
     private fun requestProjectionOnDemand() {
-        if (destroyed || projectionStatus() != "idle" || !hasCaptureDemand() || !screenUnlocked()) return
+        if (destroyed || projectionStatus() != "idle" || !hasCaptureDemand()) return
         val token = projectionNotice.begin(centerConfig.address?.origin.orEmpty(),
             leases.current()?.permit?.holder == LeaseHolder.AI)
+        projectionNotified = projectionNotice.show(token)
         main.removeCallbacks(projectionPromptTimeout)
         main.postDelayed(projectionPromptTimeout, PROMPT_TIMEOUT_MS)
+        visibleReviewClient()?.let { showPhoneReviews(it.reply) }
         publishState()
         publishSettings()
-        if (!projectionNotice.accepts(token)) return
-
-        // Prefer asking a visible local MainActivity directly when the app is in the foreground.
-        val visibleClient = clients.values.firstOrNull { it.connected && it.visible }
-        if (visibleClient != null && send(visibleClient.reply, NodeIpc.REQUEST_PROJECTION) {
-            putString("page", visibleClient.id)
-            putString("token", token)
-        }) {
-            return
-        }
-
-        // Background starts can be silently ignored. Prefer a user-initiated notification.
-        if (projectionNotice.show(token)) return
-        val startedDirectly = if (Settings.canDrawOverlays(this)) {
-            runCatching {
-                startActivity(projectionReview(this, token).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-            }.isSuccess
-        } else false
-
-        if (!startedDirectly) clearProjectionPrompt()
     }
 
     private fun clearProjectionPrompt() {
@@ -701,6 +712,7 @@ internal class AndroidNodeService(
             when (msg.what) {
                 NodeIpc.DESCRIBE -> {
                     describe(reply)
+                    showPhoneReviews(reply)
                     if (!ScreenPromptActivity.reviewVisible && screenUnlocked()) {
                         aiControl.state.value.pending?.let { pending ->
                             send(reply, NodeIpc.AI_CONTROL_REVIEW) { putString("token", pending.requestId) }
@@ -1453,7 +1465,9 @@ internal class AndroidNodeService(
 
     private fun surface(client: Client, lease: ControlLease? = leases.current()) = screenSurface(
         hostId, geometry, true, lease, client.id, projectionStatus(), currentStreamMode(),
-    ).put("geometryEpoch", geometryEpoch)
+    ).put("geometryEpoch", geometryEpoch).apply {
+        phoneApproval()?.takeIf { it.kind == PhoneApproval.Kind.PROJECTION }?.let { put("approval", it.json()) }
+    }
 
     private fun state(client: Client, lease: ControlLease? = leases.current()) =
         json("type" to "surface_state", "surface" to surface(client, lease), "geometryEpoch" to geometryEpoch)
@@ -1493,6 +1507,7 @@ internal class AndroidNodeService(
 
     override fun onDestroy() {
         destroyed = true
+        ScreenPromptActivity.visibilityChanged = null
         ArteamAccessibilityService.changed = null
         main.removeCallbacks(leaseClock)
         clearConsent()

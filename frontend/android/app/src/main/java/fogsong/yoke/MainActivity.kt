@@ -778,8 +778,11 @@ internal class MainActivity : ComponentActivity() {
             }
             NodeIpc.REQUEST_PROJECTION -> {
                 val token = data.getString("token") ?: return true
-                val opened = resumed && runCatching { startActivity(projectionReview(this, token)) }.isSuccess
-                if (!opened) runCatching { startService(projectionDenied(this, token)) }
+                if (resumed) runCatching { startActivity(projectionReview(this, token)) }
+            }
+            NodeIpc.REMOTE_CONTROL_REVIEW -> {
+                val token = data.getString("token") ?: return true
+                if (resumed) runCatching { startActivity(controlReview(this, token)) }
             }
             NodeIpc.AI_CONTROL_REVIEW -> {
                 val token = data.getString("token") ?: return true

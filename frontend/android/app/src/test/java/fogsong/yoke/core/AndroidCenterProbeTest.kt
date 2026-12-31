@@ -63,6 +63,7 @@ class AndroidCenterProbeTest {
             val port = output.readLine().toInt()
             val config = CenterConfig(CenterAddress.parse("http://127.0.0.1:$port"), "phone", "Phone", "x".repeat(43))
             val context = RuntimeEnvironment.getApplication()
+            shadowOf(context).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
             NodeStore(context).use { store ->
                 store.setCenterConfig(config)
                 val storage = AndroidWorkspaces(context, store)

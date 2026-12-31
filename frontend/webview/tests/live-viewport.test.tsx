@@ -337,6 +337,36 @@ it("invalidates Android snapshots on stop and never restores a stale reply or in
   expect(screen.queryByRole("img")).toBeNull();
 });
 
+it("shows notification permission blockers from the phone for sharing and control", () => {
+  const live = setup();
+  const prompt =
+    "Notifications are disabled on the phone. Open Yoke on the phone to review the request.";
+  render(<LiveViewport surface={phone} transport={live.transport} canControl defaultOpen />);
+
+  live.state(undefined, {
+    ...phone,
+    projection: "requesting",
+    approval: { kind: "projection", status: "notifications_blocked" },
+  });
+  expect(screen.getByText(prompt)).toBeTruthy();
+
+  const active = { ...phone, projection: "active" } as const;
+  live.state(undefined, active);
+  expect(screen.queryByText(prompt)).toBeNull();
+  live.frame(1, "server", undefined, { snapshot: true });
+  fireEvent.click(button("Take control"));
+  expect(screen.getByText("Waiting for phone approval to take control")).toBeTruthy();
+  live.state(undefined, {
+    ...active,
+    approval: { kind: "control", status: "notifications_blocked", leaseId: "phone-request" },
+  });
+  expect(screen.getByText(prompt)).toBeTruthy();
+  live.error("surface_lease_grant");
+  live.state(undefined, active);
+  expect(screen.queryByText(prompt)).toBeNull();
+  expect(button("Take control").disabled).toBe(false);
+});
+
 it("uses one server watch and first snapshot across viewers, never after closing or refusal", () => {
   const live = setup();
   const standby = { ...phone, projection: "idle" } as const;

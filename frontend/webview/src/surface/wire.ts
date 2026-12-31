@@ -1,5 +1,6 @@
 import { kernel } from "yoke-wire/kernel/runtime";
 import type { SurfaceInputReceipt, SurfaceWatchFailureCode } from "yoke-wire/protocol/surface";
+import { readSurfaceApproval } from "yoke-wire/protocol/surface-approval";
 import { readInputReceipt } from "yoke-wire/protocol/input-receipt";
 import type {
   SurfaceEvent,
@@ -93,6 +94,7 @@ export function isSurfaceInfo(value: unknown): value is SurfaceInfo {
       value.projection === "idle" ||
       value.projection === "requesting" ||
       value.projection === "active") &&
+    (value.approval === undefined || readSurfaceApproval(value.approval) !== undefined) &&
     (value.stream === undefined || value.stream === "av" || value.stream === "video") &&
     (value.controlMode === "idle" || value.controlMode === "ai" || value.controlMode === "human") &&
     (value.leaseExpiresAt === undefined || sequence(value.leaseExpiresAt)) &&
