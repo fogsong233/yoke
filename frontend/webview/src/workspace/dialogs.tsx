@@ -236,7 +236,7 @@ export function CreateWorkspaceDialog({
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!canSubmit) return;
-    const finalName = (name.trim() || defaultName || "workspace").trim();
+    const finalName = (name.trim() || defaultName || uiText("temporaryConversation")).trim();
     const project = newProject ? projectName.trim() : "";
     onCreate(finalName, dirPath.trim(), hostId || undefined, project || undefined);
     onClose();
@@ -258,7 +258,7 @@ export function CreateWorkspaceDialog({
                 : uiText("newWorkerTask")
               : projectFolder
                 ? uiText("newWorkerTask")
-                : uiText("newWorkspace2")}
+                : uiText("newChat")}
         </div>
         <label className="dialog-field">
           <span>{uiText("name")}</span>

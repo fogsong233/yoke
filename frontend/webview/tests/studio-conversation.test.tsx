@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { MessageTurn } from "../src/chat/MessageTurn";
 import type { AgentInfo, Message } from "../src/state/useServer";
@@ -9,6 +9,7 @@ import type { SurfaceInfo } from "../src/surface/types";
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 it("keeps attribution, queue, quote and agent inspection actions in the compact transcript", () => {
@@ -65,7 +66,8 @@ it("keeps attribution, queue, quote and agent inspection actions in the compact 
   expect(actions.openAgent).toHaveBeenCalledWith(agent.id);
 });
 
-it("resizes a live frame without changing the stream, keyboard draft, or control lease", () => {
+it("resizes a live frame without changing the stream, keyboard draft, or control lease", async () => {
+  vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockReturnValue(320);
   vi.stubGlobal(
     "URL",
     class extends URL {
@@ -120,23 +122,25 @@ it("resizes a live frame without changing the stream, keyboard draft, or control
   const { container } = render(
     <LiveViewport surface={surface} transport={transport} defaultOpen canControl />,
   );
-  const heading = within(container.querySelector("header")!);
-  expect(heading.getByRole("button", { name: "Revoke control now" })).toBeTruthy();
   const footer = within(container.querySelector("footer")!);
+  expect(footer.getByRole("button", { name: "Revoke control now" })).toBeTruthy();
   expect(footer.getByText("Direct")).toBeTruthy();
+  fireEvent.click(footer.getByRole("button", { name: "Remote text" }));
   const draft = screen.getByRole<HTMLInputElement>("textbox", { name: "Remote text" });
   fireEvent.change(draft, { target: { value: "unfinished" } });
-  const frame = container.querySelector(".live-viewport-canvas");
-  const scale = footer.getByRole("button", { name: "View at 1:1 actual size" });
-  fireEvent.click(scale);
-  expect(scale.getAttribute("aria-pressed")).toBe("true");
-  expect(frame?.parentElement?.hasAttribute("data-actual")).toBe(true);
+  const frame = container.querySelector<HTMLElement>(".live-viewport-canvas");
+  const tools = footer.getByRole("button", { name: "Display tools" });
+  fireEvent.click(tools);
+  fireEvent.click(footer.getByRole("button", { name: "View at 1:1 actual size" }));
+  await waitFor(() => expect(frame?.style.transform).toMatch(/^scale\(4\)/));
+  expect(footer.getByText("100%")).toBeTruthy();
+  fireEvent.click(tools);
   fireEvent.click(footer.getByRole("button", { name: "Click to fit to pane" }));
-  expect(frame?.parentElement?.hasAttribute("data-actual")).toBe(false);
+  await waitFor(() => expect(frame?.style.transform).toMatch(/^scale\(1\)/));
   expect(frame).toBe(container.querySelector(".live-viewport-canvas"));
   expect(screen.getByRole("textbox", { name: "Remote text" })).toBe(draft);
   expect(draft.value).toBe("unfinished");
   for (const method of Object.values(controls)) expect(method).not.toHaveBeenCalled();
-  fireEvent.click(heading.getByRole("button", { name: "Revoke control now" }));
+  fireEvent.click(footer.getByRole("button", { name: "Revoke control now" }));
   expect(controls.stop).toHaveBeenCalledOnce();
 });

@@ -21,7 +21,6 @@ export type CanvasProps = {
   onClose?: (removed: Tab[]) => void;
   onOpen?: () => void;
   empty?: ReactNode;
-  footer?: ReactNode;
   panelMenu?: (tab: Tab) => { label: string; run: () => void; disabled?: boolean }[];
 };
 
@@ -47,7 +46,6 @@ function Surface(props: CanvasProps) {
   const frame = arrange(layout, size, narrow, preview);
   const { setCompact } = canvas;
   useLayoutEffect(() => setCompact(frame.compact), [frame.compact, setCompact]);
-  const lowerLeft = frame.panes.filter(({ box }) => box.left === 0).at(-1);
   // Test visibility against the last committed frame, before a tab or sidebar
   // action reveals its target. Resizing and restoring groups are not visits.
   useLayoutEffect(() => {
@@ -169,10 +167,6 @@ function Surface(props: CanvasProps) {
                 </div>
               )}
             </div>
-            {pane === lowerLeft?.pane &&
-              (!layout.maximized || tab?.kind === "panel") &&
-              (!frame.compact || tab?.kind === "panel") &&
-              props.footer}
           </section>
         );
       })}

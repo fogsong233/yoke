@@ -5,7 +5,12 @@ import { groups, refocus, type Layout, type Node } from "./model";
 
 const key = "agent-team.studio.layouts";
 const entry = z.object({
-  content: reference,
+  content: z.union([
+    reference,
+    z
+      .object({ kind: z.literal("devices") })
+      .transform(() => ({ kind: "panel", panel: "devices" }) as const),
+  ]),
   active: z.boolean(),
   pinned: z.boolean().optional(),
   hidden: z.boolean().optional(),

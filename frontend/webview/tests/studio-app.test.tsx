@@ -141,9 +141,13 @@ const layoutAction = (name: string) => {
   layoutMenu();
   fireEvent.click(screen.getByRole("menuitem", { name }));
 };
+const openPanel = (name: string) => {
+  fireEvent.click(screen.getByRole("button", { name: "Quick open" }));
+  fireEvent.click(screen.getByRole("option", { name }));
+};
 const sessions = () => stagePanel("Sessions");
 const choose = (name: string) => {
-  if (!screen.queryByRole("tabpanel", { name: "Projects" })) layoutAction("Open Projects");
+  if (!screen.queryByRole("tabpanel", { name: "Projects" })) openPanel("Browse projects");
   fireEvent.click(stagePanel("Projects").getByRole("button", { name }));
 };
 const contentTabs = () =>
@@ -403,9 +407,23 @@ it("shares panel positions across projects and switches a single chat without bo
   expect(input().value).toBe("local draft");
 });
 
+it("restores Devices and the active navigation tab after Ctrl+B and a page reload", () => {
+  const first = boot();
+  fireEvent.click(navTab("Devices"));
+  fireEvent.click(navTab("Git Changes"));
+  const toggle = () => fireEvent.keyDown(document.body, { ctrlKey: true, key: "b" });
+  toggle();
+  expect(screen.queryByRole("tab", { name: "Devices" })).toBeNull();
+  first.unmount();
+  boot();
+  toggle();
+  expect(stagePanel("Devices")).toBeTruthy();
+  expect(stagePanel("Git Changes")).toBeTruthy();
+  expect(navTab("Projects")).toBeTruthy();
+});
 it("keeps the selected Git panel and hidden Projects when toggling navigation twice", () => {
   boot();
-  layoutAction("Hide Projects");
+  fireEvent.click(screen.getByRole("button", { name: "Close tab Projects" }));
   fireEvent.click(navTab("Git Changes"));
   const toggle = () => fireEvent.keyDown(document.body, { ctrlKey: true, key: "b" });
   toggle();
@@ -490,9 +508,9 @@ it.each([
     });
     const { container } = boot([lead, second], "#/workspace/lead", false, [project, other]);
     if (compact) {
-      layoutMenu();
-      expect(screen.getByRole("menuitem", { name: "Open Projects" })).toBeTruthy();
-      fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+      fireEvent.click(screen.getByRole("button", { name: "Quick open" }));
+      expect(screen.getByRole("option", { name: "Browse projects" })).toBeTruthy();
+      fireEvent.keyDown(screen.getByRole("combobox"), { key: "Escape" });
     }
     const panel = kind === "file" ? "Files" : "Git Changes";
     fireEvent.click(navTab(panel));
@@ -519,7 +537,7 @@ it.each([
       } else {
         fireEvent.doubleClick(chat);
         expect(reader()).toBeNull();
-        layoutAction("Open " + panel);
+        openPanel(kind === "file" ? "Show Files" : "Show Changes");
         fireEvent.click(await stagePanel(panel).findByText(path));
       }
     } else if (compact) {
@@ -595,7 +613,7 @@ it("keeps a file's scroll, quote and loaded content through maximize, narrow and
   restored();
   layoutAction("Follow Architect · 实现会话");
   expect(scroller()).toBeNull();
-  fireEvent.click(screen.getByRole("button", { name: "Workspace" }));
+  fireEvent.click(screen.getByRole("button", { name: "Stop following" }));
   restored();
   fireEvent.click(screen.getByRole("button", { name: "Close tab test.ts" }));
   fireEvent.click(await dock().findByText("test.ts"));
@@ -714,8 +732,8 @@ it("disambiguates identical session names while showing unread activity and devi
   expect(sessions().getByRole("button", { name: /Review\s*Windows/ })).toBeTruthy();
   const remote = sessions().getByRole("button", { name: /Review\s*Build host/ });
   expect(within(remote).getByLabelText("6 unread")).toBeTruthy();
-  fireEvent.click(tools().getByRole("button", { name: "Devices" }));
-  expect(screen.getByRole("tab", { name: "Device files" })).toBeTruthy();
+  fireEvent.click(navTab("Devices"));
+  expect(screen.getByRole("tab", { name: "Devices", selected: true })).toBeTruthy();
   expect(sessions().getByRole("button", { name: /Review\s*Windows/ })).toBeTruthy();
 });
 it("can follow an actor and return from the toolbar without losing the project chat", () => {
@@ -723,7 +741,7 @@ it("can follow an actor and return from the toolbar without losing the project c
   layoutAction("Follow Architect · 实现会话");
   fireEvent.click(screen.getByRole("button", { name: "Pause following" }));
   expect(screen.getByRole("button", { name: "Resume following" })).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Workspace" }));
+  fireEvent.click(screen.getByRole("button", { name: "Stop following" }));
   expect(screen.queryByRole("button", { name: "Resume following" })).toBeNull();
   expect(stagePanel("实现会话")).toBeTruthy();
 });
@@ -783,8 +801,8 @@ it("follows a scoped controller ahead of a tool and never auto-watches when foll
   expect(screen.queryByRole("tab", { name: "dev · Live Screen" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Resume following" }));
   expect(screen.getByRole("tab", { name: "dev · Live Screen", selected: true })).toBeTruthy();
-  fireEvent.click(screen.getByRole("button", { name: "Keep in workspace" }));
-  expect(screen.queryByRole("button", { name: "Workspace" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Keep open" }));
+  expect(screen.queryByRole("button", { name: "Stop following" })).toBeNull();
   expect(screen.getByRole("tab", { name: "dev · Live Screen", selected: true })).toBeTruthy();
   expect(screen.queryByRole("tab", { name: "test.ts" })).toBeNull();
   expect(
@@ -1097,7 +1115,7 @@ it("keeps deep links for directory panels working without hijacking file deep li
 
 it("restores hidden panels across projects and reload and retains pinned project results", () => {
   const first = boot();
-  layoutAction("Hide Sessions");
+  fireEvent.click(screen.getByRole("button", { name: "Close tab Sessions" }));
   choose("Temporary chats");
   expect(screen.queryByRole("tab", { name: "Sessions" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Filter Projects" }));
@@ -1111,7 +1129,7 @@ it("restores hidden panels across projects and reload and retains pinned project
   boot();
   expect(screen.queryByRole("tab", { name: "Sessions" })).toBeNull();
   expect(stagePanel("Projects").getByRole("button", { name: "Unpin Yoke project" })).toBeTruthy();
-  layoutAction("Open Sessions");
+  openPanel("Sessions");
   expect(sessions()).toBeTruthy();
 });
 
@@ -1159,7 +1177,7 @@ it("adds conversations from Sessions and the project index without leaving the c
       name: "New conversation in Yoke project",
     }),
   );
-  const headerForm = screen.getByText("New workspace · Yoke project").closest("form")!;
+  const headerForm = screen.getByText("New chat · Yoke project").closest("form")!;
   fireEvent.change(within(headerForm).getByLabelText("Name"), {
     target: { value: "Review" },
   });
@@ -1176,11 +1194,11 @@ it("adds conversations from Sessions and the project index without leaving the c
     stagePanel("Projects").getByRole("button", { name: "New conversation in Yoke project" }),
   );
   expect(location.hash).not.toContain("tp-lead");
-  const projForm = screen.getByText("New workspace · Yoke project").closest("form")!;
+  const projForm = screen.getByText("New chat · Yoke project").closest("form")!;
   fireEvent.click(within(projForm).getByRole("button", { name: "Cancel" }));
 
   fireEvent.click(dock().getByRole("button", { name: "New conversation in Task project" }));
-  const taskDialog = within(screen.getByRole("dialog", { name: "New conversation" }));
+  const taskDialog = within(screen.getByRole("dialog", { name: "New worker" }));
   expect(taskDialog.getByText("New worker")).toBeTruthy();
   fireEvent.click(taskDialog.getByRole("button", { name: "Cancel" }));
 

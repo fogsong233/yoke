@@ -18,7 +18,7 @@
   min-width: 0;
 }
 .studio-header {
-  height: 31px;
+  height: 32px;
   flex: none;
   gap: 6px;
   padding-inline: 3px;
@@ -30,15 +30,15 @@
 }
 .studio-header .icon-button,
 .canvas-bar .icon-button {
-  width: 23px;
-  height: 23px;
+  width: 24px;
+  height: 24px;
   flex: none;
   color: var(--icon-muted);
 }
 .studio-header .icon-button svg,
 .canvas-bar .icon-button svg {
-  width: 15px;
-  height: 15px;
+  width: 16px;
+  height: 16px;
 }
 .brand [data-yoke-logo] {
   width: 16px;

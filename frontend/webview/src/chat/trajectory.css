@@ -31,6 +31,12 @@
   flex: none;
 }
 
+@media (hover: hover) and (pointer: fine) {
+  .trajectory-head:not(:hover, :focus-within) > .text-button {
+    opacity: 0;
+  }
+}
+
 .trajectory-list {
   display: flex;
   flex-direction: column;
@@ -127,9 +133,6 @@
   place-items: center;
   width: 22px;
   height: 22px;
-  border: 1px solid var(--border-hairline);
-  border-radius: 6px;
-  background: var(--bg-sidebar);
   color: var(--icon-muted);
 }
 
@@ -181,7 +184,8 @@
   min-width: 0;
   max-width: 100%;
   padding: 8px 11px;
-  font-size: var(--fs-ui);
+  font-size: var(--fs-chat);
+  line-height: 1.65;
   overflow-wrap: anywhere;
   word-break: break-word;
 }
@@ -253,7 +257,7 @@
   margin: 0;
   padding: 7px 10px;
   overflow-x: auto;
-  font: var(--fs-meta)/18px var(--font-mono);
+  font: var(--fs-code)/1.55 var(--font-mono);
   tab-size: 4;
 }
 
@@ -274,7 +278,7 @@
 .trajectory-hits {
   min-width: 0;
   max-width: 100%;
-  font: var(--fs-meta)/1.5 var(--font-mono);
+  font: var(--fs-code)/1.55 var(--font-mono);
 }
 
 .yoke-root .trajectory-hit {
@@ -304,10 +308,4 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-@container chat (width < 480px) {
-  .trajectory-breakdown {
-    display: none;
-  }
 }

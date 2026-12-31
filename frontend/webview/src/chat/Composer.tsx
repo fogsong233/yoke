@@ -1,11 +1,14 @@
 import { t as uiText, useLocale } from "../i18n";
-import { useCallback, useEffect, useId, useLayoutEffect, useRef } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { subscribeColorMode } from "../ui/colorMode";
 import type { StudioProps } from "../studio/types";
 import { originLabel } from "../chat/messages";
 import type { ComposerController } from "../core/controllers/useComposerController";
 import { shortModel } from "../format";
-import { toggleAgentPopover } from "./AgentPopover";
+import { createPortal } from "react-dom";
+import { AgentModel, toggleAgentPopover } from "./AgentPopover";
+import { Popover } from "../ui/overlays";
+import "./composer.css";
 import { Icon } from "../ui/icons";
 
 function sizeInput(input: HTMLTextAreaElement) {
@@ -13,7 +16,7 @@ function sizeInput(input: HTMLTextAreaElement) {
   input.style.height = `${input.scrollHeight}px`;
 }
 
-export function Composer({ controllers, nav }: StudioProps) {
+export function Composer({ controllers, nav, server }: StudioProps) {
   useLocale();
   const { composer, session } = controllers;
   const { attachTextarea, textareaRef, text, targetAgent, pendingImages, quotedMsg } = composer;
@@ -21,6 +24,11 @@ export function Composer({ controllers, nav }: StudioProps) {
   const fileInput = useRef<HTMLInputElement>(null);
   const popup = useRef<HTMLDivElement>(null);
   const listId = useId();
+  const [writing, setWriting] = useState(false);
+  const [targetMenu, setTargetMenu] = useState<{
+    anchor: HTMLButtonElement;
+    expanded: boolean;
+  } | null>(null);
   const attach = useCallback(
     (input: HTMLTextAreaElement | null) => {
       const release = attachTextarea(input);
@@ -74,6 +82,18 @@ export function Composer({ controllers, nav }: StudioProps) {
     context && context.window > 0
       ? Math.min(100, Math.round((context.tokens / context.window) * 100))
       : null;
+  const expanded = Boolean(
+    writing ||
+    targetMenu?.expanded ||
+    text ||
+    pendingImages.length ||
+    quotedMsg ||
+    composer.recipientId ||
+    composer.targetBusy ||
+    composer.othersRunning ||
+    composer.sendingLabel ||
+    composer.restoringImages,
+  );
   const submit = () => void composer.send();
   const sendLabel = composer.targetBusy ? uiText("steer") : uiText("send");
 
@@ -81,6 +101,13 @@ export function Composer({ controllers, nav }: StudioProps) {
     <div className="yoke-composer-dock" hidden={session.showingSent}>
       <form
         className="yoke-composer"
+        data-expanded={expanded}
+        onBlur={(event) => {
+          if (!event.currentTarget.contains(event.relatedTarget)) setWriting(false);
+        }}
+        onClick={(event) => {
+          if (event.target === event.currentTarget) textareaRef.current?.focus();
+        }}
         onSubmit={(event) => {
           event.preventDefault();
           if (composer.canSend) submit();
@@ -199,15 +226,18 @@ export function Composer({ controllers, nav }: StudioProps) {
           autoCorrect="off"
           autoCapitalize="off"
           spellCheck={false}
-          placeholder={
-            targetAgent
-              ? uiText("messageAgentPlaceholder", { name: targetAgent.name })
-              : uiText("addAnAgentToStartWriting")
-          }
+          placeholder={uiText(
+            composer.hasAgents ? "composerPlaceholder" : "addAnAgentToStartWriting",
+          )}
+          onFocus={() => setWriting(true)}
           onChange={(event) =>
             composer.changeText(event.currentTarget.value, event.currentTarget.selectionStart)
           }
-          onKeyDown={(event) => composer.handleKeyDown(event, submit)}
+          onKeyDown={(event) => {
+            composer.handleKeyDown(event, submit);
+            if (event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing)
+              event.currentTarget.blur();
+          }}
           onCompositionStart={composer.startComposition}
           onCompositionEnd={(event) =>
             composer.endComposition(
@@ -220,7 +250,17 @@ export function Composer({ controllers, nav }: StudioProps) {
             if (composer.pasteImages(event.clipboardData)) event.preventDefault();
           }}
         />
-        <div className="yoke-composer-foot">
+        <div
+          className="yoke-composer-foot"
+          onClick={(event) => {
+            if (
+              event.target === event.currentTarget ||
+              (event.target instanceof Element &&
+                event.target.classList.contains("yoke-composer-targets"))
+            )
+              textareaRef.current?.focus();
+          }}
+        >
           <div className="yoke-composer-targets">
             <input
               type="file"
@@ -237,33 +277,35 @@ export function Composer({ controllers, nav }: StudioProps) {
               type="button"
               className="yoke-mini-action"
               aria-label={uiText("attachImage")}
-              title={uiText("attachImage")}
+              title={uiText("attachHint")}
               disabled={!composer.canAttach}
               onClick={() => fileInput.current?.click()}
             >
-              <Icon name="plus" size={16} />
+              <Icon name="attach" size={17} />
             </button>
             {targetAgent && (
               <button
                 type="button"
                 className="yoke-composer-target"
-                data-yoke-agents-trigger=""
                 aria-label={uiText("switchAgentModelOrReasoningEffort")}
                 aria-haspopup="dialog"
-                aria-expanded={session.agentsOpen && session.selectedAgentId === targetAgent.id}
-                title={uiText("switchAgentModelOrReasoningEffort")}
-                onClick={() => toggleAgentPopover(nav, targetAgent.id)}
+                aria-expanded={!!targetMenu}
+                title={[targetAgent.name, modelLabel(targetAgent.model), targetAgent.effort]
+                  .filter(Boolean)
+                  .join(" · ")}
+                onClick={(event) =>
+                  setTargetMenu(targetMenu ? null : { anchor: event.currentTarget, expanded })
+                }
               >
                 <span className="yoke-stream-clip">{targetAgent.name}</span>
                 <span className="yoke-composer-model yoke-stream-clip">
                   {modelLabel(targetAgent.model)}
-                  {targetAgent.effort && uiText("parameter", { arg1: targetAgent.effort })}
                 </span>
                 <Icon name="chevronDown" size={13} />
               </button>
             )}
           </div>
-          <div className="yoke-composer-actions">
+          <div className="yoke-composer-actions" hidden={!expanded}>
             {composer.sendingLabel && (
               <span
                 className="yoke-send-status yoke-stream-clip"
@@ -285,12 +327,38 @@ export function Composer({ controllers, nav }: StudioProps) {
             {context && contextPct != null && (
               <span
                 className="yoke-composer-context"
+                role="meter"
+                aria-label={uiText("contextParameterParameterTokens", {
+                  arg1: context.tokens.toLocaleString(),
+                  arg2: context.window.toLocaleString(),
+                })}
+                aria-valuenow={contextPct}
+                aria-valuemin={0}
+                aria-valuemax={100}
                 title={uiText("contextParameterParameterTokens", {
                   arg1: context.tokens.toLocaleString(),
                   arg2: context.window.toLocaleString(),
                 })}
               >
-                {contextPct}%
+                <svg
+                  width="16"
+                  height="16"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  strokeWidth="1.6"
+                  aria-hidden="true"
+                >
+                  <circle cx="8" cy="8" r="5.5" stroke="var(--border-strong)" />
+                  <circle
+                    cx="8"
+                    cy="8"
+                    r="5.5"
+                    stroke="currentColor"
+                    transform="rotate(-90 8 8)"
+                    pathLength="100"
+                    strokeDasharray={`${contextPct} 100`}
+                  />
+                </svg>
               </span>
             )}
             <ComposerStops composer={composer} />
@@ -328,6 +396,57 @@ export function Composer({ controllers, nav }: StudioProps) {
           </div>
         </div>
       </form>
+      {targetMenu &&
+        targetAgent &&
+        !session.showingSent &&
+        createPortal(
+          <Popover
+            className="yoke-target-menu"
+            anchor={targetMenu.anchor}
+            above
+            label={uiText("switchAgentModelOrReasoningEffort")}
+            onClose={() => setTargetMenu(null)}
+          >
+            {ws.agents.map((agent) => (
+              <button
+                type="button"
+                key={agent.id}
+                aria-pressed={agent.id === targetAgent.id}
+                onClick={() => {
+                  composer.messageAgent(agent);
+                  setTargetMenu(null);
+                }}
+              >
+                <span className="clip">{agent.name}</span>{" "}
+                <small className="yoke-stream-clip">{modelLabel(agent.model)}</small>
+                {agent.id === targetAgent.id && <Icon name="check" size={14} />}
+              </button>
+            ))}
+            <AgentModel
+              agent={targetAgent}
+              models={models}
+              editable={
+                server.connected &&
+                !session.missingDevice &&
+                session.device?.connected !== false &&
+                ws.archivedAt == null
+              }
+              onModel={composer.setModel}
+              onEffort={composer.setEffort}
+            />
+            <button
+              type="button"
+              onClick={() => {
+                setTargetMenu(null);
+                toggleAgentPopover(nav, targetAgent.id);
+              }}
+            >
+              <Icon name="addAgent" size={15} />
+              {uiText("sessionAgents")}
+            </button>
+          </Popover>,
+          targetMenu.anchor.closest(".yoke-root") ?? document.body,
+        )}
     </div>
   );
 }

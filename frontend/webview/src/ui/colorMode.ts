@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from "react";
+import { appearanceKey, readDisplay, applyDisplay, type DisplaySettings } from "./appearance";
 import { readSetting, writeSetting } from "../core/settings";
 
 export type ColorMode = "dark" | "light";
@@ -27,22 +28,25 @@ function readMode(migrate = false): ColorMode {
 }
 
 let mode = readMode();
+let display = readDisplay();
 
 function apply(next: ColorMode) {
   const root = document.documentElement;
   root.dataset.theme = next;
+  applyDisplay(root, next, display);
   const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
   if (meta) meta.content = getComputedStyle(root).getPropertyValue("--bg-rail").trim();
-  if (mode === next) return;
   mode = next;
   listeners.forEach((listener) => listener());
 }
 
 export function startColorMode() {
   const refresh = () => apply(readMode());
+  display = readDisplay();
   const media = window.matchMedia?.("(prefers-color-scheme: light)");
   const sync = (event: StorageEvent) => {
-    if (event.key === key || event.key === null) refresh();
+    if (event.key === appearanceKey || event.key === null) display = readDisplay();
+    if (event.key === key || event.key === appearanceKey || event.key === null) refresh();
   };
   apply(readMode(true));
   window.addEventListener("storage", sync);
@@ -65,4 +69,13 @@ export function subscribeColorMode(listener: () => void) {
 
 export function useColorMode() {
   return useSyncExternalStore(subscribeColorMode, () => mode);
+}
+
+export function useDisplay() {
+  return useSyncExternalStore(subscribeColorMode, () => display);
+}
+export function setDisplay(next: DisplaySettings) {
+  display = next;
+  writeSetting(appearanceKey, JSON.stringify(next));
+  apply(mode);
 }

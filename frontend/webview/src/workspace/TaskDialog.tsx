@@ -43,6 +43,7 @@ export function TaskDialog({
   onRefreshModels,
   refreshingModels,
   onCreate,
+  folder,
   onClose,
 }: {
   hosts: TaskHost[];
@@ -53,10 +54,19 @@ export function TaskDialog({
   onRefreshModels?: (hostId: string) => void;
   refreshingModels?: Record<string, boolean>;
   onCreate?: (name: string, hostId: string, model: string, effort?: string) => void | boolean;
+  folder?: {
+    list: (prefix: string, hostId: string) => void;
+    suggestions: { hostId?: string; prefix: string; dirs: string[] };
+    create: (name: string, hostId: string, path: string) => boolean;
+  };
   onClose: () => void;
 }) {
   useLocale();
   const modelSelectId = useId();
+  const dirsId = useId();
+  const [directory, setDirectory] = useState("");
+  const path = directory.trim();
+  const allowFolder = !!folder && !worker;
   const nameRef = useRef<HTMLInputElement>(null);
   useDialogKeys(nameRef, onClose);
   const overlay = useOverlayDismiss(onClose);
@@ -71,34 +81,49 @@ export function TaskDialog({
   const chooseDevice = useCallback(
     (id: string) => {
       setHostId(id);
+      setDirectory("");
       setChoice(drafts.current.get(id) ?? (id && !worker ? recall(id) : empty));
     },
     [worker],
   );
 
-  const pickable = hosts.filter((h) => h.connected && h.taskChat);
+  const pickable = hosts.filter((h) => h.connected && (h.taskChat || allowFolder));
+  const list = folder?.list;
   useEffect(() => {
-    const ready = hosts.filter((h) => h.connected && h.taskChat);
+    if (!allowFolder || !list || !path || !hostId || !connected) return;
+    const timeout = setTimeout(() => list(path, hostId), 150);
+    return () => clearTimeout(timeout);
+  }, [allowFolder, list, path, hostId, connected]);
+  useEffect(() => {
+    const ready = hosts.filter((h) => h.connected && (h.taskChat || allowFolder));
     if (!hostId) {
       if (preferredHostId) chooseDevice(preferredHostId);
       else if (ready.length === 1) chooseDevice(ready[0].id);
     }
-  }, [hostId, hosts, chooseDevice, preferredHostId]);
+  }, [hostId, hosts, chooseDevice, preferredHostId, allowFolder]);
 
   const chosen = hosts.find((h) => h.id === hostId);
   const compatible = modelsForDevice(models, chosen, true);
-  const chosenReady = !!chosen && chosen.connected && !!chosen.taskChat;
+  const chosenReady = !!chosen?.connected && (allowFolder || !!chosen.taskChat);
   const refreshing = !!(hostId && refreshingModels?.[hostId]);
   const selected = compatible.find((m) => m.id === choice.model && m.backend === choice.backend);
   const levels = selected?.effortLevels ?? [];
   const effort = levels.includes(choice.effort) ? choice.effort : "";
-  const canSubmit = !!onCreate && connected && chosenReady && !!selected;
+  const folderRequired = allowFolder && !!chosen && (!chosen.taskChat || !onCreate);
+  const withFolder = allowFolder && !!path;
+  const canSubmit =
+    connected && chosenReady && (withFolder || (!!onCreate && !!chosen?.taskChat && !!selected));
 
   const fallbackName = worker ? uiText("worker2") : uiText("temporaryConversation");
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!canSubmit) return;
     const title = name.trim() || fallbackName;
+    if (withFolder && folder) {
+      if (folder.create(title, hostId, path)) onClose();
+      return;
+    }
+    if (!onCreate || !selected) return;
     const sent = effort
       ? onCreate(title, hostId, selected.id, effort)
       : onCreate(title, hostId, selected.id);
@@ -120,22 +145,20 @@ export function TaskDialog({
         className={worker ? "dialog" : "dialog start-form"}
         role="dialog"
         aria-modal="true"
-        aria-label={uiText("newConversation")}
+        aria-label={worker ? uiText("newWorker") : uiText("newChat")}
         onClick={(e) => e.stopPropagation()}
         onSubmit={handleSubmit}
       >
-        <div className="dialog-title">
-          {worker ? uiText("newWorker") : uiText("newConversation")}
-        </div>
+        <div className="dialog-title">{worker ? uiText("newWorker") : uiText("newChat")}</div>
         <p className="dialog-body">
-          {worker ? uiText("thisWorkerCanReadTheSharedBoard") : uiText("noFolderRequired")}{" "}
+          {worker && uiText("thisWorkerCanReadTheSharedBoard") + " "}
           {uiText("agentsMayRunCommandsAndAccessFiles")}
         </p>
         <label className="dialog-field">
           <span>{uiText("title")}</span>
           <input
             ref={nameRef}
-            readOnly={!onCreate}
+            readOnly={!onCreate && !allowFolder}
             value={name}
             onChange={(e) => setName(e.target.value)}
             placeholder={fallbackName}
@@ -145,7 +168,7 @@ export function TaskDialog({
           <span>{uiText("device")}</span>
           <select
             value={hostId}
-            disabled={!connected || !onCreate}
+            disabled={!connected || (!onCreate && !allowFolder)}
             onChange={(e) => chooseDevice(e.target.value)}
           >
             <option value="" disabled>
@@ -164,74 +187,95 @@ export function TaskDialog({
             ))}
           </select>
         </label>
-        <div className="dialog-field">
-          <div className="model-field-head">
-            <label htmlFor={modelSelectId}>
-              {uiText("model")}
-              {selected && (
-                <span aria-hidden="true">
-                  {" "}
-                  · {BACKEND_GROUPS.find((g) => g.backend === selected.backend)?.label}
-                </span>
-              )}
-            </label>
-            {onRefreshModels && (
-              <button
-                type="button"
-                className="model-refresh-btn"
-                aria-label={uiText("refreshModels")}
-                disabled={!connected || !onCreate || !chosenReady || refreshing}
-                onClick={() => hostId && onRefreshModels(hostId)}
-              >
-                {refreshing ? uiText("refreshing") : uiText("refreshModels")}
-              </button>
-            )}
-          </div>
-          <select
-            id={modelSelectId}
-            aria-label={uiText("model")}
-            value={selected?.id ?? ""}
-            disabled={!connected || !onCreate || !chosenReady}
-            onChange={(e) => {
-              const m = compatible.find((m) => m.id === e.target.value);
-              editChoice(m ? { backend: m.backend, model: m.id, effort: "" } : empty);
-            }}
-          >
-            <option value="" disabled>
-              {uiText("selectAModel")}
-            </option>
-            {BACKEND_GROUPS.map(({ backend, label }) => {
-              const options = compatible.filter((m) => m.backend === backend);
-              return options.length ? (
-                <optgroup label={label} key={backend}>
-                  {options.map((m) => (
-                    <option key={m.id} value={m.id}>
-                      {m.label}
-                    </option>
-                  ))}
-                </optgroup>
-              ) : null;
-            })}
-          </select>
-        </div>
-        {levels.length > 0 && (
+        {allowFolder && folder && (
           <label className="dialog-field">
-            <span>{uiText("reasoningEffort")}</span>
-            <select
-              value={effort}
-              disabled={!connected || !onCreate || !chosenReady}
-              onChange={(e) => editChoice({ ...choice, effort: e.target.value })}
-            >
-              <option value="">{uiText("modelDefault")}</option>
-              {levels.map((level) => (
-                <option key={level}>{level}</option>
-              ))}
-            </select>
+            <span>{folderRequired ? uiText("folder") : uiText("workspaceFolderOptional")}</span>
+            <input
+              required={folderRequired}
+              value={directory}
+              disabled={!connected || !chosenReady}
+              list={dirsId}
+              onChange={(e) => setDirectory(e.target.value)}
+            />
+            <datalist id={dirsId}>
+              {folder.suggestions?.prefix === path &&
+                folder.suggestions.hostId === hostId &&
+                folder.suggestions.dirs.map((dir) => <option key={dir} value={dir} />)}
+            </datalist>
           </label>
+        )}
+        {!withFolder && !folderRequired && chosen?.taskChat !== false && (
+          <>
+            <div className="dialog-field">
+              <div className="model-field-head">
+                <label htmlFor={modelSelectId}>
+                  {uiText("model")}
+                  {selected && (
+                    <span aria-hidden="true">
+                      {" "}
+                      · {BACKEND_GROUPS.find((g) => g.backend === selected.backend)?.label}
+                    </span>
+                  )}
+                </label>
+                {onRefreshModels && (
+                  <button
+                    type="button"
+                    className="model-refresh-btn"
+                    aria-label={uiText("refreshModels")}
+                    disabled={!connected || !onCreate || !chosenReady || refreshing}
+                    onClick={() => hostId && onRefreshModels(hostId)}
+                  >
+                    {refreshing ? uiText("refreshing") : uiText("refreshModels")}
+                  </button>
+                )}
+              </div>
+              <select
+                id={modelSelectId}
+                aria-label={uiText("model")}
+                value={selected?.id ?? ""}
+                disabled={!connected || !onCreate || !chosenReady}
+                onChange={(e) => {
+                  const m = compatible.find((m) => m.id === e.target.value);
+                  editChoice(m ? { backend: m.backend, model: m.id, effort: "" } : empty);
+                }}
+              >
+                <option value="" disabled>
+                  {uiText("selectAModel")}
+                </option>
+                {BACKEND_GROUPS.map(({ backend, label }) => {
+                  const options = compatible.filter((m) => m.backend === backend);
+                  return options.length ? (
+                    <optgroup label={label} key={backend}>
+                      {options.map((m) => (
+                        <option key={m.id} value={m.id}>
+                          {m.label}
+                        </option>
+                      ))}
+                    </optgroup>
+                  ) : null;
+                })}
+              </select>
+            </div>
+            {levels.length > 0 && (
+              <label className="dialog-field">
+                <span>{uiText("reasoningEffort")}</span>
+                <select
+                  value={effort}
+                  disabled={!connected || !onCreate || !chosenReady}
+                  onChange={(e) => editChoice({ ...choice, effort: e.target.value })}
+                >
+                  <option value="">{uiText("modelDefault")}</option>
+                  {levels.map((level) => (
+                    <option key={level}>{level}</option>
+                  ))}
+                </select>
+              </label>
+            )}
+          </>
         )}
         {!connected ? (
           <p role="status">{uiText("disconnected")}</p>
-        ) : !onCreate ? (
+        ) : withFolder || folderRequired ? null : !onCreate || chosen?.taskChat === false ? (
           <p role="status">{uiText("temporaryConversationsAreUnavailableOnThisServer")}</p>
         ) : !pickable.length ? (
           <p role="status">{uiText("noOnlineDeviceSupportsTemporaryConversations")}</p>

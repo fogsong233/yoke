@@ -173,6 +173,48 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+it("expands a single editor on focus and preserves a multiline draft and selection on blur", async () => {
+  await boot([workspace()]);
+  const input = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message" });
+  const form = input.form!;
+  expect(form.dataset.expanded).toBe("false");
+  act(() => input.focus());
+  expect(form.dataset.expanded).toBe("true");
+  expect(screen.getByRole("meter").getAttribute("aria-valuenow")).toBe("10");
+  fireEvent.change(input, { target: { value: "one\ntwo" } });
+  input.setSelectionRange(2, 5);
+  act(() => input.blur());
+  expect(form.dataset.expanded).toBe("true");
+  expect(screen.getByRole("textbox", { name: "Message" })).toBe(input);
+  expect(input.value).toBe("one\ntwo");
+  expect(input.selectionStart).toBe(2);
+  act(() => input.focus());
+  fireEvent.change(input, { target: { value: "" } });
+  fireEvent.keyDown(input, { key: "Escape" });
+  expect(form.dataset.expanded).toBe("false");
+});
+
+it("uses the quick model menu to target an agent without adding an @ string to the draft", async () => {
+  const { frames } = await boot([workspace({ agents: [architect, builder] })]);
+  const input = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "Message" });
+  fireEvent.change(input, { target: { value: "Please review" } });
+  const target = screen.getByRole("button", { name: "Switch agent, model or reasoning effort" });
+  fireEvent.click(target);
+  expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "Architect's model" }).value).toBe(
+    architect.model,
+  );
+  fireEvent.click(screen.getByRole("button", { name: /Builder Gemini 4 Neon/ }));
+  expect(target.getAttribute("aria-expanded")).toBe("false");
+  expect(document.activeElement).toBe(input);
+  expect(input.value).toBe("Please review");
+  fireEvent.keyDown(input, { key: "Enter" });
+  await waitFor(() =>
+    expect(frames("send_message")).toMatchObject([
+      { target: builder.id, content: "Please review" },
+    ]),
+  );
+});
+
 it("uses controller completion, preserves IME and drafts until ACK, and sends a quote alongside a line excerpt", async () => {
   const { frames, receive } = await boot(
     [workspace({ agents: [architect, builder], messages: [answer("reply", "A prior answer")] })],

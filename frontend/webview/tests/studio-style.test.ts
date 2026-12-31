@@ -44,11 +44,13 @@ it("keeps the compact chrome and GitHub Dark work surfaces in sync", () => {
   expect(design).toContain("--bg-sidebar: #010409");
   expect(design).toContain("--bg-canvas: #0d1117");
   expect(design).toContain("--panel-radius: 5px");
-  expect(studio).toMatch(/\.studio-header\s*\{[^}]*height:\s*31px/);
+  expect(studio).toMatch(/\.studio-header\s*\{[^}]*height:\s*32px/);
 });
 
-it("uses a more specific rule than the generic popover for Usage padding", () => {
-  expect(usage).toMatch(/\.ui-popover\.usage-details\s*\{[^}]*padding:\s*10px 12px 12px;/);
+it("lets model usage scroll and adapt to its dock width", () => {
+  expect(usage).toMatch(
+    /\.usage-panel\s*\{[^}]*container: usage \/ inline-size;[^}]*min-height: 0;[^}]*overflow: auto;/,
+  );
 });
 
 it("limits hover-only canvas controls to wide layouts", () => {

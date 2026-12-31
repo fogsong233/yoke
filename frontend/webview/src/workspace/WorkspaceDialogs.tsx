@@ -41,9 +41,7 @@ export function StartStage({ onDevices, ...props }: StudioProps & { onDevices: (
     <section className="yoke-start-stage" aria-label={uiText("startAWorkspace")}>
       <div className="yoke-start-content">
         {!server.initialized ? (
-          <p role="status">
-            {server.connected ? uiText("loadingWorkspaces") : uiText("connectingToCenter")}
-          </p>
+          <p role="status">{server.connected ? uiText("loading") : uiText("connectingToCenter")}</p>
         ) : (
           <>
             <h1>{uiText("startAWorkspace")}</h1>
@@ -464,7 +462,6 @@ export function WorkspaceDialogs({
   const { initialized, connected, projects, workspaces, lastError } = server;
   const { activeWsId, onSelectWorkspace } = session;
   const boardProjectId = props.nav.route.board;
-  const cancel = useRef<HTMLButtonElement>(null);
   const pendingCreation = useRef<{
     previous: ReadonlySet<string>;
     previousActiveId: string | null;
@@ -525,7 +522,7 @@ export function WorkspaceDialogs({
         key={tree.deletingProject.id}
         title={uiText("deleteProjectParameter", { arg1: tree.deletingProject.name })}
         description={tree.deleteProjectBody ?? ""}
-        confirmLabel="Delete project"
+        confirmLabel={uiText("deleteProject")}
         connected={connected}
         onClose={tree.closeDeleteProject}
         onConfirm={tree.confirmDeleteProject}
@@ -575,44 +572,41 @@ export function WorkspaceDialogs({
         key={targetWorkspace.id}
         title={uiText("deleteParameter", { arg1: targetWorkspace.name })}
         description={uiText("permanentlyDeleteThisWorkspaceItsMessageHistory")}
-        confirmLabel="Delete workspace"
+        confirmLabel={uiText("deleteWorkspace")}
         connected={connected}
         onClose={onCloseOperation}
         onConfirm={() => server.deleteWorkspace(targetWorkspace.id)}
       />
     );
 
-  if (start === "choose") {
-    return (
-      <OperationDialog title={uiText("newWorkspace")} focus={cancel} onClose={closeStart}>
-        <div className="dialog-body">
-          {initialized ? (
-            <StartActions {...props} />
-          ) : (
-            <span role="status">
-              {connected ? uiText("loadingWorkspaces") : uiText("connectingToCenter")}
-            </span>
-          )}
-        </div>
-        <div className="dialog-actions">
-          <button ref={cancel} type="button" className="btn-secondary" onClick={closeStart}>
-            {uiText("cancel")}
-          </button>
-        </div>
-      </OperationDialog>
-    );
-  }
   if (initialized && start === "conversation") {
     return (
       <TaskDialog
         key={JSON.stringify([workerProject, startHost])}
         worker={!!workerProject}
         hosts={workerProject ? workerTargets.devices : tree.hosts}
-        preferredHostId={startHost ?? workerTargets.preferred}
+        preferredHostId={startHost ?? (workerProject ? workerTargets.preferred : undefined)}
         connected={connected}
         models={server.models}
         onRefreshModels={server.refreshModels}
         refreshingModels={server.refreshingModels}
+        folder={
+          workerProject
+            ? undefined
+            : {
+                list: tree.listDirs,
+                suggestions: tree.dirSuggestions,
+                create: (name, host, path) =>
+                  openCreated(
+                    tree.createWorkspace(name, path, host),
+                    (w) =>
+                      !w.task &&
+                      w.name === name &&
+                      w.hostId === host &&
+                      w.projectLink?.role !== "lead",
+                  ),
+              }
+        }
         onCreate={
           tree.canCreateConversation
             ? (name, host, model, effort) =>
@@ -651,7 +645,7 @@ export function WorkspaceDialogs({
       <section
         role="dialog"
         aria-modal="true"
-        aria-label={projectOnly ? uiText("newProject") : uiText("newWorkspace")}
+        aria-label={projectOnly ? uiText("newProject") : uiText("newChat")}
       >
         <CreateWorkspaceDialog
           key={projectOnly ? "project" : `workspace:${targetProject?.id ?? ""}`}

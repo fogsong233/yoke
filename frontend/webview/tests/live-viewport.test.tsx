@@ -1,4 +1,5 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { useSurfaceZoom } from "../src/surface/useSurfaceZoom";
+import { act, fireEvent, render, renderHook, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { LiveViewport } from "../src/surface/LiveViewport";
 import {
@@ -564,6 +565,7 @@ it("waits for the requested human lease and maps click, swipe, text, wheel, and 
   fireEvent.keyDown(stage, { key: "Tab", code: "Tab" });
   fireEvent.click(button("Back"));
   fireEvent.click(button("Home"));
+  fireEvent.click(button("Remote text"));
   fireEvent.change(screen.getByRole("textbox", { name: "Remote text" }), {
     target: { value: "测试" },
   });
@@ -956,6 +958,7 @@ it("uses a modal dialog when enlarged and preserves the underlying watch and foc
     );
     fireEvent.click(button("Take control"));
     live.state(lease("human"));
+    fireEvent.click(button("Remote text"));
     const input = () => screen.getByRole<HTMLInputElement>("textbox");
     fireEvent.change(input(), { target: { value: "draft" } });
     fireEvent.click(button("Zoom"));
@@ -1516,3 +1519,67 @@ it("keeps the confirmed image when a previously discarded frame is replayed", ()
   tap(canvas(), 155, 280);
   expect(live.inputs().at(-1)?.input).toMatchObject({ type: "click", x: 960, y: 540 });
 });
+
+it("keeps local pan, pinch and pixel inspection out of the owned remote input stream", () => {
+  const live = setup();
+  render(
+    <LiveViewport
+      surface={phone}
+      transport={live.transport}
+      workspaceId={workspaceId}
+      canControl
+      defaultOpen
+    />,
+  );
+  live.frame(1);
+  fireEvent.click(button("Take control"));
+  live.state(lease("human", "granted"));
+  const stage = screen.getByRole("group", { name: "Android screen" });
+  vi.spyOn(stage, "getBoundingClientRect").mockReturnValue(new DOMRect(-120, -320, 540, 960));
+  const points = () => live.inputs().map(({ input }) => input);
+  fireEvent.click(button("Pan"));
+  tap(stage, 150, 160);
+  fireEvent.wheel(stage, { clientX: 150, clientY: 160, deltaY: 24 });
+  fireEvent.click(button("Pan"));
+  pointer("pointerdown", stage, 100, 100, 1);
+  const secondary = new MouseEvent("pointerdown", {
+    bubbles: true,
+    clientX: 140,
+    clientY: 160,
+    button: 0,
+  });
+  Object.defineProperties(secondary, {
+    pointerId: { value: 2 },
+    isPrimary: { value: false },
+    pointerType: { value: "touch" },
+  });
+  fireEvent(stage, secondary);
+  pointer("pointerup", stage, 100, 100, 1);
+  pointer("pointerup", stage, 140, 160, 2);
+  expect(points()).toEqual([]);
+  fireEvent.click(button("Display tools"));
+  fireEvent.click(button("Inspect pixels"));
+  pointer("pointermove", stage, 150, 160, 1);
+  tap(stage, 150, 160);
+  expect(screen.getByText(/540.*960/)).toBeTruthy();
+  expect(points()).toEqual([]);
+  fireEvent.click(button("Display tools"));
+  fireEvent.click(button("Inspect pixels"));
+  tap(stage, 150, 160);
+  expect(points()).toEqual([{ type: "click", button: "left", x: 540, y: 960 }]);
+});
+
+it.each(["pan", "inspect"] as const)(
+  "preserves local %s across frame geometry changes under one control lease",
+  (tool) => {
+    const { result, rerender } = renderHook(
+      ({ width, lease }) => useSurfaceZoom({ width, height: (width * 9) / 16 }, lease, false),
+      { initialProps: { width: 640, lease: "same" } },
+    );
+    act(() => result.current.toggle(tool));
+    rerender({ width: 1280, lease: "same" });
+    expect(result.current.tool).toBe(tool);
+    rerender({ width: 1280, lease: "other" });
+    expect(result.current.tool).toBe("input");
+  },
+);

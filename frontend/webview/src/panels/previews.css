@@ -269,7 +269,7 @@
   padding-block: 6px 14px;
   background: none;
   color: var(--text-primary);
-  font: var(--fs-ui)/18px var(--font-mono);
+  font: var(--fs-code)/var(--code-line-height) var(--font-mono);
   tab-size: 4;
 }
 
@@ -328,8 +328,8 @@
 }
 
 .yoke-root .yoke-source[data-picked="true"] :is(.code-view-inner, .diff-inner)::after {
-  top: calc(6px + var(--yoke-first-line) * 18px);
-  height: calc(var(--yoke-line-count) * 18px);
+  top: calc(6px + var(--yoke-first-line) * var(--code-line-height));
+  height: calc(var(--yoke-line-count) * var(--code-line-height));
   background: var(--info);
   opacity: 0.16;
   content: "";
@@ -522,9 +522,7 @@
   border-bottom: 1px solid var(--border);
 }
 
-.yoke-root
-  .canvas-content
-  :is(.yoke-task-session h3, .yoke-task-agent h4, .yoke-device-heading strong) {
+.yoke-root .canvas-content :is(.yoke-task-session h3, .yoke-task-agent h4) {
   margin: 0;
   color: var(--text-strong);
   font-size: var(--fs-ui);
@@ -554,15 +552,7 @@
   overflow-wrap: anywhere;
 }
 
-.yoke-root
-  .canvas-content
-  :is(
-    .tp-type,
-    .tp-when,
-    .yoke-device-status,
-    .yoke-device-heading > span,
-    .yoke-device-row > span
-  ) {
+.yoke-root .canvas-content :is(.tp-type, .tp-when, .yoke-device-row > span) {
   color: var(--text-secondary);
   font-size: var(--fs-ui);
 }
@@ -579,7 +569,7 @@
   color: var(--err);
 }
 
-.yoke-root .canvas-content :is(.yoke-device-heading, .yoke-device-actions) {
+.yoke-root .canvas-content .yoke-device-actions {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
@@ -587,14 +577,19 @@
   margin-bottom: 4px;
 }
 
-.yoke-root .canvas-content .yoke-device-status {
+.device-list {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 1px;
+}
+.yoke-root .canvas-content .yoke-device-row[aria-pressed="true"] {
+  background: var(--bg-active);
+  color: var(--text-primary);
+}
+.yoke-root .canvas-content .device-list .yoke-device-row > span {
+  font-size: var(--fs-meta);
   margin-left: auto;
 }
-
-.yoke-root .canvas-content .yoke-device-status[data-online="true"] {
-  color: var(--ok);
-}
-
 .yoke-root .canvas-content .yoke-device-section summary {
   padding-block: 4px;
   cursor: pointer;
@@ -803,7 +798,7 @@
 
 .split-diff-grid,
 .trace-scroll {
-  font: var(--fs-ui)/18px var(--font-mono);
+  font: var(--fs-code)/var(--code-line-height) var(--font-mono);
   background: var(--bg-code);
 }
 

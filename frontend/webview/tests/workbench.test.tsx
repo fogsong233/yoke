@@ -46,11 +46,14 @@ it("treats Projects, Files, Git Changes and Sessions as independently movable ta
   const merged = move(split, panel("sessions"), { group: projects.id });
   expect(groups(merged.root).find((g) => g.id === projects.id)?.tabs).toMatchObject([
     panel("projects"),
+    panel("devices"),
     panel("sessions"),
   ]);
-  expect(groups(merged.root).find((g) => g.id === sessions.id)).toBeUndefined();
+  expect(groups(merged.root).find((g) => g.id === sessions.id)?.tabs).toMatchObject([
+    panel("usage"),
+  ]);
   expect(arrange(merged, size, true).panes).toHaveLength(1);
-  expect(arrange(merged, size, false).panes).toHaveLength(4);
+  expect(arrange(merged, size, false).panes).toHaveLength(5);
 });
 
 it("keeps a closed panel's split and size when it is reopened after a project change and reload", () => {
@@ -64,7 +67,7 @@ it("keeps a closed panel's split and size when it is reopened after a project ch
   )!;
   act(() => result.current.commit(resize(result.current.layout, split, 301 / length, length)));
   const projects = result.current.panes[0];
-  act(() => result.current.close("tab", projects.active));
+  for (const tab of projects.tabs) act(() => result.current.close("tab", tab.id));
   rerender("two");
   expect(result.current.selection).toMatchObject({ owner: "two" });
   expect(visibleGroups(result.current.layout.root)).toHaveLength(3);
@@ -74,7 +77,10 @@ it("keeps a closed panel's split and size when it is reopened after a project ch
   act(() => restored.result.current.open(panel("projects")));
   const layout = restored.result.current.layout;
   expect(arrange(layout, size, false).panes[0].box.width).toBe(301);
-  expect(groups(layout.root)[0].tabs).toMatchObject([panel("projects")]);
+  expect(groups(layout.root)[0].tabs).toMatchObject([
+    panel("projects"),
+    { ...panel("devices"), hidden: true },
+  ]);
   expect(restored.result.current.tabs.filter((t) => t.kind === "chat")).toMatchObject([
     { owner: "one" },
   ]);
@@ -91,11 +97,29 @@ it("preserves a divider placement after visiting a project that lacks the docume
   )!.split;
   act(() => result.current.commit(insertBetween(result.current.layout, panel("changes"), divider)));
   const order = () => result.current.tabs.map((t) => (t.kind === "panel" ? t.panel : t.kind));
-  expect(order()).toEqual(["projects", "files", "file", "changes", "chat", "sessions"]);
+  expect(order()).toEqual([
+    "projects",
+    "devices",
+    "files",
+    "file",
+    "changes",
+    "chat",
+    "sessions",
+    "usage",
+  ]);
   rerender("b");
   expect(order()).not.toContain("file");
   rerender("a");
-  expect(order()).toEqual(["projects", "files", "file", "changes", "chat", "sessions"]);
+  expect(order()).toEqual([
+    "projects",
+    "devices",
+    "files",
+    "file",
+    "changes",
+    "chat",
+    "sessions",
+    "usage",
+  ]);
 });
 
 it("leaves an empty work area when the last document is closed with navigation hidden", () => {

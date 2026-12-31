@@ -45,6 +45,8 @@ const stream = [
   },
   {
     id: "reply",
+    model: "codex",
+    context: { tokens: 3210, total: 64000 },
     kind: "agent",
     agentId: "a",
     timestamp: time,
@@ -192,6 +194,7 @@ const project = {
 
 async function fixture(t) {
   const socketServer = new WebSocketServer({ noServer: true });
+  const projection = { jpeg: "", watches: 0, stops: 0 };
   const paths = [];
   const refreshed = new Set();
   let pending;
@@ -368,6 +371,32 @@ async function fixture(t) {
         if (item.type === "plugin_web_app") send({ ...item, bundle });
         if (item.type === "surface_list")
           send({ type: "surface_list", requestId: item.requestId, surfaces: [surface] });
+        if (item.type === "surface_watch" && item.surfaceId === surface.id) {
+          const { id, hostId, width, height, geometryEpoch } = surface;
+          send({
+            type: "surface_state",
+            hostId,
+            geometryEpoch,
+            surface: { ...surface, projection: "active" },
+          });
+          send({
+            type: "surface_frame",
+            hostId,
+            geometryEpoch,
+            meta: {
+              surfaceId: id,
+              seq: ++projection.watches,
+              timestamp: Date.now(),
+              tier: item.tier,
+              width,
+              height,
+              mime: "image/jpeg",
+              bytes: Buffer.byteLength(projection.jpeg, "base64"),
+            },
+            data: projection.jpeg,
+          });
+        }
+        if (item.type === "surface_unwatch" && item.surfaceId === surface.id) projection.stops++;
         if (item.type === "ping") send({ type: "pong", id: item.id });
       });
     }),
@@ -379,7 +408,7 @@ async function fixture(t) {
     socketServer.close();
     server.close();
   });
-  return { origin: `http://127.0.0.1:${server.address().port}`, paths, hold };
+  return { origin: `http://127.0.0.1:${server.address().port}`, paths, hold, projection };
 }
 
 function evaluate(browser, fn, ...args) {
@@ -580,36 +609,26 @@ async function refresh(browser, hold, changes) {
   );
 }
 
-async function usage(browser) {
-  await click(browser, '[aria-label="Usage"]');
-  await until(browser, shown, '.usage-details [role="meter"][aria-label="Codex · 5h"]', "82%");
-  assert.equal(
+async function usage(browser, label) {
+  await click(browser, panelTab("usage"));
+  await until(browser, shown, '.usage-panel [role="meter"][aria-label="Codex · 5h"]', "82%");
+  assert.ok(
     await evaluate(browser, () => {
-      const bar = document.querySelector(".usage-toggle").getBoundingClientRect();
-      const popover = document.querySelector(".usage-details");
-      const details = popover.getBoundingClientRect();
-      const padding = getComputedStyle(popover);
-      const tracks = [...document.querySelectorAll(".usage-summary .usage-track")];
+      const pane = document.querySelector(".usage-panel");
+      const bounds = pane.getBoundingClientRect();
+      const tracks = [...pane.querySelectorAll(".usage-track")];
       return (
-        bar.height >= 26 &&
-        bar.height <= 28 &&
+        pane.scrollWidth <= pane.clientWidth + 1 &&
         tracks.length === 2 &&
-        tracks.every((track) => track.offsetWidth > 5 && track.offsetHeight === 3) &&
-        padding.paddingTop === "10px" &&
-        padding.paddingRight === "12px" &&
-        padding.paddingBottom === "12px" &&
-        padding.paddingLeft === "12px" &&
-        details.left >= 0 &&
-        details.right <= innerWidth &&
-        details.bottom < bar.top &&
-        details.top >= 0
+        tracks.every((track) => track.clientWidth > 5) &&
+        bounds.top >= 0 &&
+        bounds.bottom <= innerHeight + 1
       );
     }),
-    true,
-    "Usage must open above the single-line bar and fit the viewport",
+    "Model usage must fit the current panel",
   );
-  await browser.press("Escape");
-  await until(browser, () => !document.querySelector(".usage-details"));
+  await shot(browser, label + "-usage");
+  await click(browser, panelTab("sessions"));
 }
 
 async function layoutAction(browser, action) {
@@ -632,7 +651,7 @@ async function follow(browser) {
   await until(browser, shown, ".follow-actions small", "Architect");
   await click(browser, '[aria-label="Pause following"]');
   await click(browser, '[aria-label="Resume following"]');
-  await click(browser, '.follow-actions [aria-label="Workspace"]');
+  await click(browser, '.follow-actions [aria-label="Stop following"]');
   await until(
     browser,
     () =>
@@ -646,7 +665,7 @@ async function follow(browser) {
 for (const name of ["Edge", "Firefox"]) {
   test(name + " built Web UI", { timeout: 110_000 }, async (t) => {
     await mkdir(screenshots, { recursive: true });
-    const { origin, paths, hold } = await fixture(t);
+    const { origin, paths, hold, projection } = await fixture(t);
     const browser = await headless(name, t);
     const label = name.toLowerCase();
     t.diagnostic("headless " + browser.version);
@@ -664,7 +683,20 @@ for (const name of ["Edge", "Firefox"]) {
     await until(browser, shown, panelTab("changes"));
     await until(browser, shown, tree);
     await shot(browser, label + "-workspace");
-    await usage(browser);
+    await click(browser, '[aria-label="Settings"]');
+    await click(browser, ".settings-tabs button", "Appearance");
+    await until(browser, shown, ".appearance-settings");
+    assert.equal(
+      await evaluate(
+        browser,
+        () => document.querySelectorAll('.font-row input[type="range"]').length,
+      ),
+      5,
+    );
+    await shot(browser, label + "-appearance");
+    await click(browser, ".settings-dialog .dialog-actions button", "Close");
+    await until(browser, () => !document.querySelector(".settings-dialog"));
+    await usage(browser, label);
     await until(browser, shown, ".trajectory-summary", "Worked for");
     await until(browser, shown, ".katex");
     await follow(browser);
@@ -674,7 +706,7 @@ for (const name of ["Edge", "Firefox"]) {
         browser,
         () => getComputedStyle(document.querySelector(".yoke-prose")).fontSize,
       ),
-      "12.5px",
+      "13px",
     );
     await click(browser, ".trajectory-summary");
     await click(browser, ".trajectory-toggle", "Thought");
@@ -723,13 +755,13 @@ for (const name of ["Edge", "Firefox"]) {
     await until(browser, () => {
       const files = document.querySelector('.canvas-group[data-panel="files"]');
       const git = document.querySelector('.canvas-group[data-panel="changes"]');
-      const quota = document.querySelector(".usage-toggle");
+      const usage = document.querySelector('.canvas-tab[data-panel="usage"]');
       return (
         files &&
         git &&
         files.getBoundingClientRect().right < git.getBoundingClientRect().left &&
-        files.contains(quota) &&
-        quota.clientWidth <= files.clientWidth
+        usage &&
+        !files.contains(usage)
       );
     });
     await groupAction(browser, "changes", "Merge with adjacent group");
@@ -746,9 +778,10 @@ for (const name of ["Edge", "Firefox"]) {
     });
     await groupAction(browser, "changes", "Merge with adjacent group");
     await click(browser, panelTab("files"));
-    await layoutAction(browser, "Hide Sessions");
+    await click(browser, '.canvas-group[data-panel="sessions"] .panel-close');
     await until(browser, () => !document.querySelector(".session-row"));
-    await layoutAction(browser, "Open Sessions");
+    await click(browser, '[aria-label="Quick open"]');
+    await click(browser, ".quick-open-item", "Sessions");
     await until(browser, shown, ".session-row", "Android device workspace");
     assert.ok(
       await evaluate(
@@ -999,18 +1032,61 @@ for (const name of ["Edge", "Firefox"]) {
     await until(browser, shown, '.plugin-workspace-view iframe[sandbox="allow-scripts"]');
     const headers = await fetch(origin + webAppFramePath);
     assert.equal(headers.headers.get("connection-allowlist"), "()");
-    await click(browser, '[aria-label="Devices"]');
-    await until(browser, shown, '.yoke-device-section[aria-label="Android"]', "Online");
+    await click(browser, panelTab("devices"));
+    await click(browser, ".device-list .yoke-device-row", "Android");
+    await until(browser, shown, '.device-list [aria-pressed="true"]', "Online");
+    await until(browser, shown, '.yoke-device-section[aria-label="Android"]');
+    await shot(browser, label + "-devices");
+    await click(browser, panelTab("projects"));
     await click(browser, panelTab("files"));
+    projection.jpeg = await evaluate(
+      browser,
+      ({ width, height }) => {
+        const canvas = document.createElement("canvas");
+        canvas.width = width;
+        canvas.height = height;
+        const context = canvas.getContext("2d");
+        context.fillStyle = "#0d1117";
+        context.fillRect(0, 0, width, height);
+        context.fillStyle = "#8b949e";
+        context.font = "48px monospace";
+        context.textAlign = "center";
+        context.fillText(width + " × " + height, width / 2, height / 2);
+        return canvas.toDataURL("image/jpeg").split(",")[1];
+      },
+      surface,
+    );
     await click(browser, ".resource-link", "Android screen");
     await click(browser, '.canvas-content .live-viewport-toggle[aria-expanded="false"]');
+    const moreTools = ".live-display-tools > button[aria-expanded]:not(.live-scale)";
+    await click(browser, moreTools);
+    await until(browser, shown, ".live-display-details strong", "Android screen");
+    await click(browser, moreTools);
     await until(
       browser,
-      shown,
-      ".canvas-content .live-viewport[data-open='true']",
-      "Android screen",
+      ({ width, height }) => {
+        const image = document.querySelector(".live-viewport-canvas img");
+        return (
+          image?.checkVisibility() && image.naturalWidth === width && image.naturalHeight === height
+        );
+      },
+      surface,
+    );
+    await click(browser, ".live-display-tools .live-scale");
+    await click(browser, ".live-scale-list button", "100%");
+    await until(
+      browser,
+      ({ width, height }) => {
+        const rect = document.querySelector(".live-viewport-canvas img")?.getBoundingClientRect();
+        return rect && Math.abs(rect.width - width) < 1 && Math.abs(rect.height - height) < 1;
+      },
+      surface,
     );
     await shot(browser, label + "-device");
+    await click(browser, '.canvas-content .live-viewport-toggle[aria-expanded="true"]');
+    await until(browser, () => !document.querySelector(".live-viewport-canvas img"));
+    for (let i = 0; i < 50 && !projection.stops; i++) await delay(50);
+    assert.ok(projection.watches > 0 && projection.stops > 0, "closing preview cancels the stream");
     await click(browser, ".index-link", "Temporary chats");
     await until(browser, shown, ".session-row[aria-current]", "临时讨论");
     assert.equal(
@@ -1034,7 +1110,7 @@ for (const name of ["Edge", "Firefox"]) {
         browser,
         () => getComputedStyle(document.querySelector(".yoke-composer")).maxWidth,
       ),
-      "642px",
+      "696px",
     );
 
     await browser.navigate("about:blank");
@@ -1084,7 +1160,7 @@ for (const name of ["Edge", "Firefox"]) {
         "Project pin controls should remain visible on touchscreens",
       );
 
-    await usage(browser);
+    await usage(browser, label + "-narrow");
     await shot(browser, label + "-light-narrow");
     await layoutAction(browser, "Dark theme");
     await click(browser, '.canvas-tab [role="tab"]', "界面重构");

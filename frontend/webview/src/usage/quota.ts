@@ -1,12 +1,22 @@
 import type { SessionController } from "../core/controllers/useSessionController";
-import type { DeviceMetrics, QuotaEntry, useServer } from "../state/useServer";
+import { findModelOption } from "yoke-wire/presets";
+import type { AgentInfo, QuotaEntry, useServer } from "../state/useServer";
 
 export type UsageProps = {
   server: Pick<
     ReturnType<typeof useServer>,
-    "accounts" | "defaultAccount" | "setDefaultAccount" | "systemStatus" | "connected"
+    | "accounts"
+    | "defaultAccount"
+    | "setDefaultAccount"
+    | "systemStatus"
+    | "connected"
+    | "workspaces"
   >;
-  session: Pick<SessionController, "device" | "deviceName" | "missingDevice">;
+  session: Pick<
+    SessionController,
+    "device" | "deviceName" | "missingDevice" | "activeWs" | "deviceModels" | "member"
+  >;
+  targetAgent?: AgentInfo;
 };
 
 export interface Limit {
@@ -52,27 +62,45 @@ export function orderedLimits(quota: readonly QuotaEntry[]) {
   return limits.sort((a, b) => b.utilization - a.utilization);
 }
 
-export function deviceUsage({ server, session }: UsageProps) {
-  const { device, missingDevice } = session;
-  const online = server.connected && !missingDevice && device?.connected !== false;
+const providers = { claude: "Claude", codex: "Codex", agy: "Antigravity", qoder: "Qoder CN" };
+
+export function accountName(entry: QuotaEntry) {
+  const provider = providers[entry.source ?? "claude"];
+  if (!entry.label || entry.label === provider) return provider;
+  return !entry.source || entry.source === "claude" || entry.source === "agy"
+    ? provider + " · " + entry.label
+    : entry.label;
+}
+
+export function quotaSelection({ server, session, targetAgent }: UsageProps) {
+  const { device, missingDevice, activeWs, member, deviceModels } = session;
   const local = !missingDevice && device?.type !== "remote";
-  const status = server.systemStatus;
-  const metrics: DeviceMetrics | undefined = online
-    ? local && status && "cpuUsage" in status
-      ? status
-      : device?.metrics
-    : undefined;
-  const limits = orderedLimits(device?.quota ?? (local ? status?.quota : undefined) ?? []);
-  const summary = new Map<Limit["period"], Limit>();
-  for (const limit of limits) {
-    if (!summary.has(limit.period)) summary.set(limit.period, limit);
-  }
+  const online = server.connected && !missingDevice && device?.connected !== false;
+  const defaultAccount = local ? server.defaultAccount : device?.defaultAccount;
+  const limits = orderedLimits(
+    device?.quota ?? (local ? server.systemStatus?.quota : undefined) ?? [],
+  );
+  const entries = Array.from(new Set(limits.map((limit) => limit.entry)));
+  const agent =
+    targetAgent ?? member ?? activeWs?.agents.find((a) => a.isDefault) ?? activeWs?.agents[0];
+  const model = agent && findModelOption(agent.model, deviceModels);
+  const backend = agent?.backend ?? model?.backend;
+  const account = agent?.account ?? defaultAccount ?? "local";
+  // A backend can expose multiple model pools without an explicit model-to-pool
+  // relation. Never infer this relation from a label or the most depleted pool.
+  const matches = entries.filter(
+    (entry) =>
+      (entry.source ?? "claude") === backend && (backend !== "claude" || entry.label === account),
+  );
+  const current = !agent ? entries[0] : matches.length === 1 ? matches[0] : undefined;
   return {
     online,
-    metrics,
     limits,
-    summary: Array.from(summary.values()),
+    entries,
+    current,
+    agent,
+    model,
     accounts: device?.accounts ?? (local ? server.accounts : []),
-    defaultAccount: local ? server.defaultAccount : device?.defaultAccount,
+    defaultAccount,
   };
 }

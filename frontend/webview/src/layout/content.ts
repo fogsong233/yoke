@@ -14,7 +14,7 @@ export type Trace = {
 // Only these references can be restored. In particular, never save search results,
 // trace output, plugin state, file contents or surface leases with the layout.
 const text = z.string().max(4096);
-export const panelName = z.enum(["projects", "files", "changes", "sessions"]);
+export const panelName = z.enum(["projects", "devices", "files", "changes", "sessions", "usage"]);
 export type PanelName = z.infer<typeof panelName>;
 export const reference = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("panel"), panel: panelName }),
@@ -22,7 +22,6 @@ export const reference = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("board"), projectId: text }),
   z.object({ kind: z.literal("screen"), hostId: text, surfaceId: text.optional(), title: text }),
   z.object({ kind: z.literal("plugin"), owner: text, viewId: text, title: text }),
-  z.object({ kind: z.literal("devices") }),
   z.object({ kind: z.literal("tasks") }),
   z.object({
     kind: z.literal("file"),
@@ -71,7 +70,6 @@ export function matches(a: Content, b: Content) {
       );
     case "trace":
       return b.kind === a.kind && a.trace.id === b.trace.id;
-    case "devices":
     case "tasks":
     case "search":
       return b.kind === a.kind;

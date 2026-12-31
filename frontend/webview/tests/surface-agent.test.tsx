@@ -58,6 +58,8 @@ it("shows read-only delegation by target and agent, and blocks an agent denied o
     </SurfaceContext.Provider>
   );
   const { rerender } = render(view(surface));
+  expect(screen.queryByLabelText("Control agent")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Choose agent" }));
   fireEvent.change(screen.getByLabelText("Control agent"), { target: { value: "one" } });
   fireEvent.click(screen.getByRole("button", { name: "Blocked" }));
   expect(send).not.toHaveBeenCalled();
@@ -114,6 +116,8 @@ it("requests observation explicitly even if the agent could receive full control
       <AgentControl surface={surface} ready release="mine" />
     </SurfaceContext.Provider>,
   );
+  expect(screen.queryByLabelText("Control agent")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Choose agent" }));
   fireEvent.change(screen.getByLabelText("Control agent"), { target: { value: "one" } });
   expect(screen.getByRole("button", { name: "Hand over to agent" })).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: "Allow read-only" }));
@@ -160,6 +164,8 @@ it("delegates a watched tab to a specific remote member, and handles a synchrono
     </SurfaceContext.Provider>
   );
   const view = render(renderAgent(surface));
+  expect(screen.queryByLabelText("Control agent")).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Choose agent" }));
   expect(screen.queryByRole("button", { name: "Allow read-only" })).toBeNull();
   const button = screen.getByRole("button", { name: "Hand over to agent" });
   fireEvent.click(button);

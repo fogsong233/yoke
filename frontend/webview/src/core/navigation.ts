@@ -32,7 +32,7 @@ export interface Route {
   drawer?: boolean;
   look?: boolean;
   create?: boolean;
-  start?: "choose" | "project" | "conversation";
+  start?: "project" | "conversation";
   workerProject?: string;
   startHost?: string;
   devices?: boolean;
@@ -64,7 +64,7 @@ export function routeHash(route: Route) {
       : "#/start/conversation";
     return route.startHost ? path + "?device=" + enc(route.startHost) : path;
   }
-  if (route.start) return route.start === "choose" ? "#/start" : "#/start/" + route.start;
+  if (route.start) return "#/start/project";
   if (route.create) return "#/new";
   if (route.devices) return "#/devices";
   if (board) return "#/project/" + enc(board) + "/board";
@@ -114,7 +114,7 @@ export function parseRoute(hash: string): Route {
         ...(startHost && { startHost }),
       };
     }
-    if (scope === "start") return { start: id === "project" ? id : "choose" };
+    if (scope === "start") return { start: id === "project" ? id : "conversation" };
     if (scope === "new") return { create: true };
     if (scope === "devices") return { devices: true };
     if (scope === "drawer") return { drawer: true };

@@ -1,0 +1,376 @@
+.yoke-root .yoke-composer-dock {
+  flex: none;
+  min-width: 0;
+  padding: 0 var(--chat-inset, 22px) max(18px, env(safe-area-inset-bottom));
+  background: var(--bg-sidebar);
+}
+
+.yoke-root .yoke-composer {
+  --button-size: 28px;
+  cursor: text;
+  --field-height: max(23px, calc(var(--fs-chat) * 1.65));
+  --compact-height: max(52px, calc(var(--field-height) + 18px));
+  --target-width: min(45%, 205px);
+  --motion: 165ms cubic-bezier(0.2, 0.72, 0.25, 1);
+  position: relative;
+  padding: 0 11px;
+  border: 1px solid color-mix(in srgb, var(--border-strong) 86%, var(--text-muted));
+  border-radius: 12px;
+  background: var(--bg-canvas);
+  transition: border-color var(--motion);
+}
+
+@supports (corner-shape: superellipse(1.65)) {
+  .yoke-root .yoke-composer {
+    border-radius: 16px;
+    corner-shape: superellipse(1.65);
+  }
+}
+
+.yoke-root .yoke-composer:focus-within {
+  border-color: color-mix(in srgb, var(--border-focus) 55%, var(--text-muted));
+}
+
+.yoke-root .yoke-composer > textarea {
+  position: relative;
+  display: block;
+  width: calc(100% - 8px);
+  min-height: var(--field-height);
+  max-height: min(180px, 32vh);
+  top: 12px;
+  margin-inline-start: 4px;
+  padding: 0;
+  border: 0;
+  outline: none;
+  resize: none;
+  background: transparent;
+  color: var(--text-primary);
+  font: var(--fs-chat)/var(--field-height) var(--font-ui);
+  scrollbar-gutter: auto;
+}
+
+.yoke-root .yoke-composer > textarea::placeholder {
+  color: var(--text-muted);
+}
+
+.yoke-root .yoke-composer-foot,
+.yoke-root .yoke-composer-targets,
+.yoke-root .yoke-composer-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.yoke-root .yoke-composer-foot {
+  flex-wrap: wrap;
+  margin-top: 15px;
+  min-height: 48px;
+  padding-block: 6px;
+  transition:
+    margin-top var(--motion),
+    min-height var(--motion);
+}
+
+.yoke-root .yoke-composer-targets {
+  flex: 1 1 102px;
+}
+
+.yoke-root .yoke-composer-targets > .yoke-mini-action {
+  width: var(--button-size);
+  height: var(--button-size);
+}
+
+.yoke-root .yoke-composer-target {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: var(--button-size);
+  padding-inline: 5px;
+  border-radius: var(--radius-md);
+  color: var(--text-secondary);
+  font-size: var(--fs-meta);
+}
+
+.yoke-root .yoke-composer-target:is(:hover, [aria-expanded="true"]) {
+  background: var(--bg-hover);
+  color: var(--text-strong);
+}
+
+.yoke-root .yoke-composer-target > svg {
+  flex: none;
+  color: var(--icon-muted);
+}
+
+.yoke-root .yoke-composer-model {
+  flex: 0 2 auto;
+  color: var(--text-muted);
+}
+
+.yoke-root .yoke-composer-model::before {
+  content: "";
+  display: inline-block;
+  vertical-align: middle;
+  width: 3px;
+  height: 3px;
+  margin-inline-end: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.yoke-root .yoke-composer-actions {
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  margin-inline-start: auto;
+}
+
+.yoke-root .yoke-composer-actions .yoke-head-action {
+  flex: none;
+  font-size: var(--fs-meta);
+}
+
+.yoke-root .yoke-composer-context {
+  display: grid;
+  place-items: center;
+  width: 24px;
+  height: 24px;
+  color: var(--text-muted);
+}
+
+.yoke-root .yoke-send-status {
+  max-width: 90px;
+  color: var(--text-muted);
+  font-size: var(--fs-meta);
+}
+
+.yoke-root .yoke-send-action {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: var(--button-size, 28px);
+  height: var(--button-size, 28px);
+  border-radius: 7px;
+  corner-shape: superellipse(1.65);
+  background: var(--accent-solid);
+  color: var(--text-on-accent);
+}
+
+.yoke-root .yoke-send-action:hover:not(:disabled) {
+  background: var(--accent-solid-hover);
+}
+
+.yoke-root .yoke-send-action:disabled,
+.yoke-root .yoke-stop-action {
+  background: var(--bg-active);
+  color: var(--text-secondary);
+  opacity: 1;
+}
+
+.yoke-root .yoke-stop-action:hover:not(:disabled) {
+  background: var(--err-soft);
+  color: var(--err);
+}
+
+.yoke-root .yoke-queue-action {
+  min-height: var(--button-size);
+  padding-inline: 5px;
+  color: var(--text-muted);
+}
+
+/* A single textarea keeps focus, selection and IME composition during the transition. */
+.yoke-root .yoke-composer[data-expanded="false"] > textarea {
+  top: calc((var(--compact-height) - var(--field-height)) / 2);
+  margin-inline-start: calc(var(--button-size) + 6px);
+  width: calc(100% - var(--button-size) - var(--target-width) - 12px);
+  max-height: var(--field-height);
+  overflow: hidden;
+}
+
+.yoke-root .yoke-composer[data-expanded="false"] .yoke-composer-foot {
+  min-height: var(--compact-height);
+  margin-top: calc(-1 * var(--field-height));
+}
+
+.yoke-root .yoke-composer[data-expanded="false"] .yoke-composer-target {
+  margin-inline-start: auto;
+  max-width: var(--target-width);
+}
+
+.yoke-root .yoke-composer[data-expanded="false"] .yoke-composer-actions {
+  display: none;
+}
+
+.yoke-root .yoke-target-menu {
+  width: min(310px, calc(100vw - 16px));
+  padding: 5px;
+}
+.yoke-target-menu > button {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  text-align: left;
+  padding: 6px 8px;
+  border-radius: var(--radius-xs);
+}
+.yoke-target-menu > button:is(:hover, :focus-visible) {
+  background: var(--bg-hover);
+}
+.yoke-target-menu > button small {
+  color: var(--text-muted);
+  max-width: 55%;
+  font-size: var(--fs-meta);
+}
+.yoke-root .yoke-target-menu .yoke-agent-meta {
+  margin-block: 4px;
+  border-block: 1px solid var(--border-hairline);
+  padding: 8px;
+}
+
+.yoke-root .yoke-composer > .yoke-recipient {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: calc(100% - 24px);
+  margin: 10px 3px 0;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: color-mix(in srgb, var(--accent) 13%, transparent);
+  color: var(--accent);
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.yoke-root .yoke-recipient > span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.yoke-root .yoke-recipient:hover {
+  background: color-mix(in srgb, var(--accent) 20%, transparent);
+}
+
+.yoke-root .yoke-composer-quote {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 4px;
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: var(--fs-ui);
+}
+
+.yoke-root .yoke-composer-quote button {
+  margin-inline-start: auto;
+}
+
+.yoke-root .yoke-composer-images {
+  max-height: 116px;
+  overflow: auto;
+  padding: 8px 3px 0;
+}
+
+.yoke-root .yoke-pending-image {
+  position: relative;
+}
+
+.yoke-root .yoke-pending-image img {
+  display: block;
+  width: 64px;
+  height: 48px;
+  border-radius: var(--radius-xs);
+  object-fit: cover;
+}
+
+.yoke-root .yoke-pending-image button {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  width: 18px;
+  height: 18px;
+  background: var(--bg-chrome);
+}
+
+.yoke-root .yoke-completions {
+  position: absolute;
+  z-index: 6;
+  inset-inline: 0;
+  bottom: calc(100% + 6px);
+  max-height: min(220px, 42vh);
+  overflow: auto;
+  padding: 4px;
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: var(--bg-popover);
+  box-shadow: var(--shadow-popover);
+}
+
+.yoke-root .yoke-completions button {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 6px 10px;
+  border-radius: var(--radius-xs);
+  color: var(--text-muted);
+  font-size: var(--fs-ui);
+  text-align: start;
+}
+
+.yoke-root .yoke-completions button:hover,
+.yoke-root .yoke-completions [aria-selected="true"] {
+  background: var(--bg-selection);
+}
+
+.yoke-root .yoke-completions code {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  color: var(--text-strong);
+  font: var(--fs-ui) var(--font-mono);
+}
+
+.yoke-root .yoke-completions .yoke-completion-hint {
+  color: var(--text-secondary);
+}
+
+@container chat (width < 540px) {
+  .yoke-root .yoke-composer-dock {
+    padding-bottom: max(12px, env(safe-area-inset-bottom));
+  }
+  .yoke-root .yoke-send-status {
+    max-width: 59px;
+  }
+  .yoke-root .yoke-queue-action > span,
+  .yoke-root .yoke-composer-model {
+    display: none;
+  }
+}
+@container chat (width < 338px) {
+  .yoke-root .yoke-composer {
+    padding-inline: 7px;
+  }
+  .yoke-root .yoke-composer-targets,
+  .yoke-root .yoke-composer-actions {
+    gap: 2px;
+  }
+}
+@media (pointer: coarse) {
+  .yoke-root .yoke-composer {
+    --button-size: 36px;
+  }
+  .yoke-root .yoke-composer-actions .yoke-head-action {
+    min-height: 36px;
+    min-width: 36px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .yoke-root .yoke-composer,
+  .yoke-root .yoke-composer-foot {
+    transition: none;
+  }
+}

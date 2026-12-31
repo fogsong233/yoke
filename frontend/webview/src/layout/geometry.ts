@@ -1,4 +1,6 @@
 import {
+  dockSize,
+  selected,
   focused,
   visible,
   isNavigation,
@@ -56,10 +58,30 @@ export function arrange(
     const min = minimum(node.a, node.axis);
     const max = length - minimum(node.b, node.axis);
     const ratio = preview?.id === node.id ? preview.ratio : node.ratio;
+    // Give a selected monitor room in the stock dock. Explicit resizing takes precedence.
+    const initialDock = node.ratio === 0.5 && preview?.id !== node.id;
+    const device =
+      initialDock &&
+      node.axis === "y" &&
+      node.fixed === dockSize.projects &&
+      node.a.kind === "group"
+        ? selected(node.a)
+        : undefined;
+    const usage =
+      initialDock &&
+      node.axis === "x" &&
+      node.fixed === -dockSize.sessions &&
+      node.b.kind === "group"
+        ? selected(node.b)
+        : undefined;
     const pixels =
-      node.fixed && preview?.id !== node.id
-        ? node.fixed + (node.fixed < 0 ? length : 0)
-        : length * ratio;
+      device?.kind === "panel" && device.panel === "devices"
+        ? Math.min(dockSize.devices, Math.round(length * 0.5))
+        : usage?.kind === "panel" && usage.panel === "usage"
+          ? length - dockSize.usage
+          : node.fixed && preview?.id !== node.id
+            ? node.fixed + (node.fixed < 0 ? length : 0)
+            : length * ratio;
     const value = Math.min(max, Math.max(min, Math.round(pixels)));
     const start = box[offset] + value;
     place(node.a, { ...box, [dimension]: value });

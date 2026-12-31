@@ -294,7 +294,7 @@ function AgentMenu({ controllers, server, models }: StudioProps & { models: Mode
   );
 }
 
-function AgentModel({
+export function AgentModel({
   agent,
   models,
   editable,

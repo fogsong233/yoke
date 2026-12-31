@@ -29,49 +29,42 @@ const stepLabels = {
       return uiText("thought");
     },
     icon: "spark",
-    count: ["thought", "thoughts"],
   },
   search: {
     get verb() {
       return uiText("searched");
     },
     icon: "search",
-    count: ["search", "searches"],
   },
   read: {
     get verb() {
       return uiText("read");
     },
     icon: "files",
-    count: ["read", "reads"],
   },
   edit: {
     get verb() {
       return uiText("edited");
     },
     icon: "edit",
-    count: ["edit", "edits"],
   },
   run: {
     get verb() {
       return uiText("ran");
     },
     icon: "terminal",
-    count: ["run", "runs"],
   },
   call: {
     get verb() {
       return uiText("called");
     },
     icon: "tool",
-    count: [uiText("toolCall"), uiText("toolCalls")],
   },
   subagent: {
     get verb() {
       return uiText("called");
     },
     icon: "layers",
-    count: ["subagent", "subagents"],
   },
 } as const;
 
@@ -220,11 +213,6 @@ function Trajectory({ steps, onLoadDetails, ...props }: Details & { steps: Step[
   const open = expanded ?? live;
   const isOpen = (step: Step) => openSteps[step.id] ?? !!step.live;
   const allOpen = open && steps.every(isOpen);
-  const counts = Object.keys(stepLabels).flatMap((key) => {
-    const kind = key as Kind;
-    const count = steps.filter((step) => step.kind === kind).length;
-    return count ? [`${count} ${stepLabels[kind].count[count === 1 ? 0 : 1]}`] : [];
-  });
   const ms = measuredWork(steps);
   const elapsed = ms === undefined ? undefined : `${(ms / 1000).toFixed(1)}s`;
   function reveal(step: Step) {
@@ -257,7 +245,6 @@ function Trajectory({ steps, onLoadDetails, ...props }: Details & { steps: Step[
           </span>
           <span className="trajectory-count">
             · {steps.length} {steps.length === 1 ? uiText("step") : uiText("steps")}
-            <span className="trajectory-breakdown"> · {counts.join(" · ")}</span>
           </span>
         </button>
         <button
@@ -547,7 +534,7 @@ function TrajectoryRow({
     <div className="trajectory-step">
       <div className="trajectory-node">
         <span>
-          <Icon name={info.icon} />
+          <Icon name={info.icon} size={15} />
         </span>
       </div>
       <div className="trajectory-step-body">

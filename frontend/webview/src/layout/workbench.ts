@@ -1,5 +1,6 @@
-import type { Content, PanelName, Tab } from "./content";
+import { panelName, type Content, type PanelName, type Tab } from "./content";
 import {
+  dockSize,
   groups,
   initialLayout,
   refocus,
@@ -10,7 +11,35 @@ import {
   type Split,
 } from "./model";
 
-export const navigationPanels: readonly PanelName[] = ["projects", "files", "changes", "sessions"];
+// Existing workspaces retain split sizes, ordering, pinning and even parked panels.
+function withNewPanels(layout: Layout): Layout {
+  const panels = tools(layout.root);
+  let next = layout.next;
+  let root = layout.root;
+  for (const [name, peer] of [
+    ["devices", "projects"],
+    ["usage", "sessions"],
+  ] as const) {
+    if (panels.some((t) => t.panel === name)) continue;
+    const anchor = panels.find((t) => t.panel === peer);
+    if (!anchor) continue;
+    const anchorId = anchor.id;
+    const tab: Tab = { kind: "panel", panel: name, id: String(next++), hidden: anchor.hidden };
+    function insert(node: Node): Node {
+      if (node.kind === "group")
+        return node.tabs.some((t) => t.id === anchorId)
+          ? { ...node, tabs: [...node.tabs, tab] }
+          : node;
+      return { ...node, a: insert(node.a), b: insert(node.b) };
+    }
+    root = insert(root);
+  }
+  return root === layout.root ? layout : { ...layout, next, root };
+}
+function complete(layout: Layout) {
+  const existing = new Set(tools(layout.root).map((t) => t.panel));
+  return panelName.options.every((name) => existing.has(name));
+}
 
 function tools(node: Node) {
   return groups(node).flatMap((g) => g.tabs.filter((t) => t.kind === "panel"));
@@ -53,12 +82,11 @@ export function workbench(local: Layout, source?: Layout): Layout {
   const defaults = () =>
     split(
       "x",
-      split("y", make(["projects"]), make(["files", "changes"]), 144),
-      split("x", center, make(["sessions"]), -240),
-      222,
+      split("y", make(["projects", "devices"]), make(["files", "changes"]), dockSize.projects),
+      split("x", center, make(["sessions", "usage"]), -dockSize.sessions),
+      dockSize.left,
     );
-  const usable =
-    source && navigationPanels.every((name) => tools(source.root).some((t) => t.panel === name));
+  const usable = source && complete(source);
   let root: Node;
   if (!usable) root = defaults();
   else {
@@ -132,10 +160,10 @@ function replaceGroup(node: Node, pane: Group): Node {
   return { ...node, a: replaceGroup(node.a, pane), b: replaceGroup(node.b, pane) };
 }
 export function prepare(layouts: Map<string, Layout>, scope: string, initial?: Content): Layout {
-  const local = layouts.get(scope) ?? initialLayout(initial);
+  const local = withNewPanels(layouts.get(scope) ?? initialLayout(initial));
   const recent = Array.from(layouts.values()).at(-1);
-  if (tools(local.root).length === navigationPanels.length) return local;
-  return workbench(local, recent);
+  if (complete(local)) return local;
+  return workbench(local, recent && withNewPanels(recent));
 }
 
 // Project changes must not turn missing documents into panel moves. Only

@@ -165,7 +165,12 @@ export const MessageTurn = memo(function MessageTurn({
     const recipient = agents.find((entry) => entry.id === message.recipientId);
     const body = message.content;
     return (
-      <article id={`msg-${id}`} className={className} onCopy={copySelectionAsMarkdown}>
+      <article
+        id={`msg-${id}`}
+        className={className}
+        data-local={!from && status === "done"}
+        onCopy={copySelectionAsMarkdown}
+      >
         <div className="yoke-user-meta">
           {from ? (
             <button

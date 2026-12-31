@@ -100,7 +100,7 @@ export function useDestinations(app: StudioProps, view: ReturnType<typeof useFol
     if (search != null && previous?.search !== search)
       canvas.open({ kind: "search", requestId: search });
     if ((route.message || route.sent) && chat) canvas.open(chat);
-    if (route.devices) canvas.open({ kind: "devices" });
+    if (route.devices) canvas.open({ kind: "panel", panel: "devices" });
     else if (route.board && inspector.boardProject)
       canvas.open({ kind: "board", projectId: route.board });
     else if (route.panel === "files" && route.file && route.file.path !== "." && ws) {
@@ -116,7 +116,8 @@ export function useDestinations(app: StudioProps, view: ReturnType<typeof useFol
       if (tab.kind === "search" && tab.requestId === search) inspector.cancelTaskSearch();
       if (tab.kind === "board" && tab.projectId === route.board)
         nav.patch({ board: undefined }, "replace");
-      if (tab.kind === "devices" && route.devices) nav.patch({ devices: undefined }, "replace");
+      if (tab.kind === "panel" && tab.panel === "devices" && route.devices)
+        nav.patch({ devices: undefined }, "replace");
       if (
         tab.kind === "file" &&
         tab.ref.path === route.file?.path &&

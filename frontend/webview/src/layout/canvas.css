@@ -27,7 +27,9 @@
   [data-panel="projects"],
   [data-panel="files"],
   [data-panel="changes"],
-  [data-panel="sessions"]
+  [data-panel="sessions"],
+  [data-panel="devices"],
+  [data-panel="usage"]
 ) {
   background: var(--bg-sidebar);
 }
@@ -133,7 +135,7 @@
   align-items: center;
   gap: 1px;
   flex: none;
-  height: 30px;
+  height: 31px;
   cursor: grab;
   touch-action: none;
   border-bottom: 1px solid var(--border-strong);
@@ -263,11 +265,8 @@
 .canvas-tab[data-kind="panel"] [role="tab"] > span:last-child {
   display: none;
 }
-.canvas-tab[data-kind="panel"] .canvas-tool:not([data-pinned="true"]) {
-  display: none;
-}
 .canvas-tab[data-kind="panel"] {
-  padding: 0 6px;
+  padding: 0 5px;
 }
 .canvas-tab[data-kind="panel"] [role="tab"] {
   width: 16px;
@@ -289,28 +288,35 @@
   height: 22px;
 }
 @media (hover: hover) and (pointer: fine) and (width >= 760px) {
-  .canvas-group:not(:hover, :focus-within)
+  .canvas-group:not(:hover, :focus-within, :has(.canvas-bar [aria-expanded="true"]))
     .canvas-bar
-    :is(
-      .canvas-tool:not([data-pinned="true"]),
-      .canvas-actions [data-panel-search]:not([aria-pressed="true"]),
-      .canvas-actions .icon-button:not(:last-child)
-    ) {
+    > :is(.icon-button, .canvas-tool, .canvas-actions),
+  .canvas-group:not(:hover, :focus-within) .canvas-tab .canvas-tool:not([data-pinned="true"]) {
     opacity: 0;
+    pointer-events: none;
   }
 }
 .canvas-tab[data-kind="panel"][data-active="true"]:not(:only-child) {
   background: transparent;
   border-color: transparent;
-  border-bottom: 2px solid var(--icon-muted);
+  border-bottom: 1px solid var(--text-primary);
   border-radius: 0;
 }
 .canvas-tab[data-kind="chat"]:only-child {
   padding-left: 7px;
 }
 .canvas-bar .canvas-tab[data-kind="panel"] [role="tab"] > svg {
-  width: 15px;
-  height: 15px;
+  width: 16px;
+  height: 16px;
+}
+.canvas-actions:empty {
+  display: none;
+}
+.canvas-bar > .panel-close {
+  order: 1;
+}
+.canvas-bar > :is(.canvas-tool, .icon-button, .canvas-actions) {
+  transition: opacity var(--dur) var(--ease);
 }
 
 .canvas-tab [role="tab"] > span:last-child {

@@ -28,7 +28,6 @@ const symbols = {
   chat: "chat",
   tasks: "tasks",
   trace: "terminal",
-  devices: "hosts",
   search: "search",
 };
 const closeActions = [
@@ -276,30 +275,34 @@ export function TabBar({
                             projects: "projectTree",
                             changes: "branch",
                             sessions: "sessions",
+                            devices: "hosts",
+                            usage: "usage",
                           }[tab.panel]
                         }
-                        size={15}
+                        size={16}
                       />
                     ) : tab.kind === "file" || tab.kind === "chat" ? null : (
                       <Icon name={symbols[tab.kind]} size={14} />
                     ))}
                   <span>{title}</span>
                 </button>
-                <button
-                  type="button"
-                  className="canvas-tool"
-                  aria-label={
-                    tab.pinned
-                      ? uiText("unpinParameter", { arg1: title })
-                      : uiText("closeTabParameter", { arg1: title })
-                  }
-                  title={tab.pinned ? uiText("unpin") : uiText("closeTab")}
-                  tabIndex={active ? 0 : -1}
-                  data-pinned={tab.pinned}
-                  onClick={() => (tab.pinned ? canvas.pin(tab.id) : dismiss(tab))}
-                >
-                  <Icon name={tab.pinned ? "pin" : "close"} size={13} />
-                </button>
+                {(tab.kind !== "panel" || tab.pinned) && (
+                  <button
+                    type="button"
+                    className="canvas-tool"
+                    aria-label={
+                      tab.pinned
+                        ? uiText("unpinParameter", { arg1: title })
+                        : uiText("closeTabParameter", { arg1: title })
+                    }
+                    title={tab.pinned ? uiText("unpin") : uiText("closeTab")}
+                    tabIndex={active ? 0 : -1}
+                    data-pinned={tab.pinned}
+                    onClick={() => (tab.pinned ? canvas.pin(tab.id) : dismiss(tab))}
+                  >
+                    <Icon name={tab.pinned ? "pin" : "close"} size={13} />
+                  </button>
+                )}
               </div>
             );
           })}
@@ -313,6 +316,17 @@ export function TabBar({
         />
       )}
       {current && actions && <div className="canvas-actions">{actions(current)}</div>}
+      {current?.kind === "panel" && !current.pinned && (
+        <button
+          type="button"
+          className="canvas-tool panel-close"
+          aria-label={uiText("closeTabParameter", { arg1: label(current) })}
+          title={uiText("closeTab")}
+          onClick={() => dismiss(current)}
+        >
+          <Icon name="close" size={16} />
+        </button>
+      )}
       {layout.maximized && !compact && (
         <button
           type="button"

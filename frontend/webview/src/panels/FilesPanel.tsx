@@ -1,3 +1,5 @@
+import { useDisplay } from "../ui/colorMode";
+import { lineHeight } from "../ui/appearance";
 import { t as uiText, useLocale } from "../i18n";
 import { useReadingScroll } from "./reading";
 import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -51,7 +53,7 @@ export type FileView = (
 ) & { ref?: string };
 
 // Fixed so the line gutter, the code and the target-line band stay aligned.
-const LINE_HEIGHT = 18;
+
 // Highlighting a huge file blocks the main thread; beyond this it is plain.
 const HIGHLIGHT_LIMIT = 300_000;
 
@@ -201,6 +203,7 @@ export function CodeView({
   exactSelection?: boolean;
   wrap?: boolean;
 }) {
+  const rowHeight = lineHeight(useDisplay().fonts.code);
   const lines = useMemo(() => {
     const n = content.split("\n").length;
     return content.endsWith("\n") ? n - 1 : n;
@@ -213,11 +216,18 @@ export function CodeView({
   }, [content, lang]);
   const scroller = useRef<HTMLDivElement>(null);
   useScrollEdges(scroller, body);
+  const position = useRef<{ line?: number; height: number }>(undefined);
   useLayoutEffect(() => {
-    if (target.line && scroller.current) {
-      scroller.current.scrollTop = Math.max(0, (target.line - 4) * LINE_HEIGHT);
+    const previous = position.current;
+    position.current = { line: target.line, height: rowHeight };
+    const node = scroller.current;
+    if (!node) return;
+    if (previous && target.line === previous.line) {
+      node.scrollTop = Math.round((node.scrollTop * rowHeight) / previous.height);
+    } else if (target.line) {
+      node.scrollTop = Math.max(0, (target.line - 4) * rowHeight);
     }
-  }, [target.line]);
+  }, [target.line, rowHeight]);
   useReadingScroll(scroller, "source");
   const gutter = useMemo(() => Array.from({ length: lines }, (_, i) => i + 1).join("\n"), [lines]);
   const text = useRef<HTMLPreElement>(null);
@@ -243,8 +253,8 @@ export function CodeView({
             <div
               className="code-mark"
               style={{
-                top: (target.line - 1) * LINE_HEIGHT,
-                height: ((target.endLine ?? target.line) - target.line + 1) * LINE_HEIGHT,
+                top: (target.line - 1) * rowHeight,
+                height: ((target.endLine ?? target.line) - target.line + 1) * rowHeight,
               }}
             />
           )}

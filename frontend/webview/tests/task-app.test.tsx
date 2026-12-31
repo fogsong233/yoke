@@ -272,7 +272,7 @@ describe("temporary conversations", () => {
     const { sock, recv } = boot([t], [], "chord");
     const dialog = openUpgrade();
     expect(dialog.queryByText(/fresh sessions/i)).toBeNull();
-    const folder = dialog.getByLabelText("Workspace folder (optional)");
+    const folder = dialog.getByLabelText("Folder (optional)");
     fireEvent.change(folder, {
       target: { value: "  D:\\projects\\chord  " },
     });
@@ -309,7 +309,7 @@ describe("temporary conversations", () => {
     const lead = task("Study");
     const { sock, recv } = boot([lead], [], lead.id);
     const dialog = openUpgrade();
-    fireEvent.change(dialog.getByLabelText("Workspace folder (optional)"), {
+    fireEvent.change(dialog.getByLabelText("Folder (optional)"), {
       target: { value: "/study" },
     });
     recv({
@@ -348,11 +348,11 @@ describe("temporary conversations", () => {
     const { sock } = boot([], [], "");
     const open = () => {
       fireEvent.click(
-        within(screen.getByRole("region", { name: "Start a workspace" })).getByRole("button", {
+        within(screen.getByRole("region", { name: "Get started" })).getByRole("button", {
           name: "New chat",
         }),
       );
-      const dlg = within(document.querySelector('[aria-label="New conversation"]') as HTMLElement);
+      const dlg = within(screen.getByRole("dialog", { name: "New chat" }));
       fireEvent.change(dlg.getByLabelText("Device"), { target: { value: "m1" } });
       return dlg;
     };
@@ -372,14 +372,53 @@ describe("temporary conversations", () => {
     expect(second.getByLabelText<HTMLSelectElement>("Reasoning effort").value).toBe("high");
   });
 
-  it("sends the selected Codex model and effort for a temporary conversation", () => {
-    const { sock } = boot([], [], "");
+  it("requires a folder when the device cannot start a temporary chat", () => {
+    const { sock } = boot([], [], "", [{ ...hosts[0], taskChat: false }]);
     fireEvent.click(
-      within(screen.getByRole("region", { name: "Start a workspace" })).getByRole("button", {
+      within(screen.getByRole("region", { name: "Get started" })).getByRole("button", {
         name: "New chat",
       }),
     );
-    const dlg = within(document.querySelector('[aria-label="New conversation"]') as HTMLElement);
+    const form = within(screen.getByRole("dialog", { name: "New chat" }));
+    const input = form.getByLabelText<HTMLInputElement>("Folder");
+    expect(input.required).toBe(true);
+    expect(form.queryByLabelText("Model")).toBeNull();
+    fireEvent.change(input, { target: { value: "/home/repo" } });
+    fireEvent.click(form.getByRole("button", { name: "Start" }));
+    expect(sock.frames()).toContainEqual(
+      expect.objectContaining({ type: "create_workspace", hostId: "local", path: "/home/repo" }),
+    );
+  });
+
+  it("opens a single chat form and routes a folder on the chosen device without starting a temporary chat", () => {
+    const { sock } = boot([], [], "");
+    fireEvent.click(
+      within(screen.getByRole("region", { name: "Get started" })).getByRole("button", {
+        name: "New chat",
+      }),
+    );
+    const form = within(screen.getByRole("dialog", { name: "New chat" }));
+    fireEvent.change(form.getByLabelText("Device"), { target: { value: "local" } });
+    fireEvent.change(form.getByLabelText("Title"), { target: { value: "Docs" } });
+    fireEvent.change(form.getByLabelText("Folder (optional)"), { target: { value: "/repo/docs" } });
+    expect(form.queryByLabelText("Model")).toBeNull();
+    fireEvent.click(form.getByRole("button", { name: "Start" }));
+    expect(sock.frames()).toContainEqual({
+      type: "create_workspace",
+      hostId: "local",
+      name: "Docs",
+      path: "/repo/docs",
+    });
+    expect(sock.frames()).not.toContainEqual(expect.objectContaining({ type: "create_task" }));
+  });
+  it("sends the selected Codex model and effort for a temporary conversation", () => {
+    const { sock } = boot([], [], "");
+    fireEvent.click(
+      within(screen.getByRole("region", { name: "Get started" })).getByRole("button", {
+        name: "New chat",
+      }),
+    );
+    const dlg = within(screen.getByRole("dialog", { name: "New chat" }));
     fireEvent.change(dlg.getByLabelText("Device"), { target: { value: "local" } });
     fireEvent.change(dlg.getByLabelText("Model"), { target: { value: "gpt-6.2-sol" } });
     fireEvent.change(dlg.getByLabelText("Reasoning effort"), { target: { value: "max" } });
@@ -462,7 +501,7 @@ describe("task projects", () => {
   it("shows active folders before upgrading, respecting case on a POSIX device", () => {
     boot([task("reader"), ws("Docs", { cwd: "/home/kit", agents: [editor] })], [], "reader");
     fireEvent.click(screen.getByLabelText("Move to project"));
-    const folder = screen.getByLabelText("Workspace folder (optional)");
+    const folder = screen.getByLabelText("Folder (optional)");
     const hint = () => document.querySelector(".dialog .folder-activity")?.textContent;
     fireEvent.change(folder, { target: { value: "/home/KIT" } });
     expect(hint()).toBeUndefined();
@@ -470,6 +509,25 @@ describe("task projects", () => {
     expect(hint()).toContain("Docs");
     fireEvent.change(folder, { target: { value: "" } });
     expect(hint()).toBeUndefined();
+  });
+
+  it("creates a project worker on a device chosen in the docked Devices tab", () => {
+    const lead = task("tlead", {
+      hostId: "local",
+      projectLink: { projectId: "tp1", role: "lead" },
+    });
+    const { sock } = boot([lead], [taskProject({ hostId: "local" })], lead.id);
+    fireEvent.click(screen.getByRole("tab", { name: "Devices" }));
+    const devices = within(screen.getByRole("tabpanel", { name: "Devices" }));
+    fireEvent.click(devices.getByRole("button", { name: /Mac.*Online/ }));
+    fireEvent.click(devices.getByRole("button", { name: "New worker on Mac" }));
+    const dialog = within(screen.getByRole("dialog", { name: "New worker" }));
+    expect(dialog.getByLabelText<HTMLSelectElement>("Device").value).toBe("m1");
+    fireEvent.change(dialog.getByLabelText("Model"), { target: { value: "claude-opus" } });
+    fireEvent.click(dialog.getByRole("button", { name: "Start" }));
+    expect(sock.frames()).toContainEqual(
+      expect.objectContaining({ type: "create_task", hostId: "m1", projectId: "tp1" }),
+    );
   });
 
   it("restores the project and its device when a worker form is opened from a link", () => {
@@ -481,7 +539,7 @@ describe("task projects", () => {
         projectLink: { projectId: "tp1", role: "lead" },
       });
       const { sock } = boot([lead], [taskProject({ hostId: "m1" })], lead.id);
-      const dlg = within(document.querySelector('[aria-label="New conversation"]') as HTMLElement);
+      const dlg = within(screen.getByRole("dialog", { name: "New worker" }));
       expect(dlg.getByText("New worker")).toBeTruthy();
       expect(dlg.getByLabelText<HTMLSelectElement>("Device").value).toBe("m1");
       fireEvent.change(dlg.getByLabelText("Device"), { target: { value: "local" } });

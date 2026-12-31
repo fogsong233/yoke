@@ -8,7 +8,7 @@ import type { CodeQuote } from "../panels/FilesPanel";
 import { PluginWorkspace } from "../plugin/PluginView";
 import { DeviceSurfaces } from "../surface/DeviceSurfaces";
 import { BoardStage } from "../project/BoardStage";
-import { ChangedPreview, DevicePane, FileExplorer, TasksPane } from "./PreviewPanes";
+import { ChangedPreview, FileExplorer, TasksPane } from "./PreviewPanes";
 import type { WorkspaceOperation } from "../workspace/WorkspaceDialogs";
 import { useScrollEdges } from "../ui/scrollEdges";
 import { TaskSearchPanel } from "../workspace/TaskSearchPanel";
@@ -25,6 +25,8 @@ export function tabTitle(tab: Tab, { server }: StudioProps) {
             files: "studioFiles",
             changes: "studioChanges",
             sessions: "sessions",
+            devices: "devices",
+            usage: "studioUsage",
           } as const
         )[tab.panel],
       );
@@ -46,8 +48,6 @@ export function tabTitle(tab: Tab, { server }: StudioProps) {
       return uiText("traceTitle", { title: tab.trace.title });
     case "tasks":
       return uiText("tasks");
-    case "devices":
-      return uiText("deviceFiles");
     case "search":
       return uiText("searchResults");
   }
@@ -72,7 +72,7 @@ export function ContentView({
   useLocale();
   const {
     server,
-    controllers: { inspector, session, composer, tree, notify },
+    controllers: { inspector, session, composer, notify },
   } = props;
   const ws = session.activeWs;
   const fileOwner =
@@ -164,27 +164,6 @@ export function ContentView({
       );
     case "tasks":
       return <TasksPane sessions={inspector.tasks.sessions} actions={inspector.tasks.actions} />;
-    case "devices":
-      return (
-        <DevicePane
-          hosts={server.hosts}
-          connected={server.connected}
-          workspace={ws}
-          chats={tree.deviceChats}
-          worker={
-            session.activeProject && ws?.archivedAt == null
-              ? { name: session.activeProject.name, devices: tree.workerTargets.devices }
-              : undefined
-          }
-          onConversation={session.openWorkspace}
-          onStart={inspector.openDeviceConversation}
-          onSearch={
-            inspector.searchable && !inspector.taskSearch ? inspector.searchFromDevices : undefined
-          }
-          onAsk={ws && ws.archivedAt == null ? ask : undefined}
-          onNotify={notify}
-        />
-      );
     case "search": {
       const search = inspector.taskSearch;
       return ws && search?.requestId === tab.requestId ? (

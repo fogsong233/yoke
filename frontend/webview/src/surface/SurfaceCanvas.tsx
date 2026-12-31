@@ -1,5 +1,12 @@
 import { t as uiText, useLocale } from "../i18n";
-import { useEffect, useId, useRef, type CSSProperties, type KeyboardEvent } from "react";
+import {
+  useEffect,
+  useId,
+  useRef,
+  type CSSProperties,
+  type KeyboardEvent,
+  type RefObject,
+} from "react";
 import type { SurfaceEvent, SurfaceHumanInput } from "./types";
 
 type Point = { x: number; y: number };
@@ -146,6 +153,8 @@ function dragDistance(gesture: Gesture, x: number, y: number) {
 
 export function SurfaceCanvas({
   size,
+  canvasRef,
+  inspect,
   frame,
   media,
   muted = true,
@@ -158,6 +167,8 @@ export function SurfaceCanvas({
   placeholder,
 }: {
   size: Size;
+  canvasRef?: RefObject<HTMLDivElement | null>;
+  inspect?: (point: Point | undefined) => void;
   frame?: {
     url: string;
     meta: Size;
@@ -184,7 +195,8 @@ export function SurfaceCanvas({
   placeholder: string;
 }) {
   useLocale();
-  const ref = useRef<HTMLDivElement>(null);
+  const fallbackRef = useRef<HTMLDivElement>(null);
+  const ref = canvasRef ?? fallbackRef;
   const videoRef = useRef<HTMLVideoElement>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
   const gesture = useRef<Gesture | undefined>(undefined);
@@ -259,7 +271,7 @@ export function SurfaceCanvas({
     };
     stage.addEventListener("wheel", wheel, { passive: false });
     return () => stage.removeEventListener("wheel", wheel);
-  }, [pointActive, frameUrl, leaseId, width, height]);
+  }, [pointActive, frameUrl, leaseId, width, height, ref]);
 
   const box =
     videoActive && media?.width && media?.height
@@ -284,10 +296,22 @@ export function SurfaceCanvas({
       style={
         {
           "--live-viewport-ratio": box.width / box.height,
-          "--live-viewport-width": `${box.width}px`,
         } as CSSProperties
       }
       onPointerDown={(event) => {
+        if (event.pointerType === "touch" && !event.isPrimary) {
+          gesture.current = undefined;
+          return;
+        }
+        if (inspect)
+          inspect(
+            surfacePoint(
+              event.currentTarget.getBoundingClientRect(),
+              size,
+              event.clientX,
+              event.clientY,
+            ),
+          );
         if (!pointTarget || !leaseId || event.isPrimary === false || gesture.current) return;
         const button = (["left", "middle", "right"] as const)[event.button];
         if (!button) return;
@@ -313,6 +337,15 @@ export function SurfaceCanvas({
         };
       }}
       onPointerMove={(event) => {
+        if (inspect)
+          inspect(
+            surfacePoint(
+              event.currentTarget.getBoundingClientRect(),
+              size,
+              event.clientX,
+              event.clientY,
+            ),
+          );
         const active = gesture.current;
         if (
           active?.pointerId === event.pointerId &&
@@ -320,6 +353,7 @@ export function SurfaceCanvas({
         )
           active.moved = true;
       }}
+      onPointerLeave={() => inspect?.(undefined)}
       onPointerUp={(event) => {
         const active = gesture.current;
         if (!active || active.pointerId !== event.pointerId) return;

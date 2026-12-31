@@ -42,6 +42,10 @@
   border-bottom: 1px solid var(--border-subtle);
 }
 
+.yoke-root .conversation {
+  --chat-inset: clamp(14px, 5%, 54px);
+}
+
 .yoke-root .yoke-stream-frame {
   position: relative;
   display: flex;
@@ -58,13 +62,13 @@
   overflow: auto;
   overflow-anchor: none;
   overscroll-behavior: contain;
-  padding: 29px 22px 14px;
+  padding: 30px var(--chat-inset, 22px) 16px;
 }
 
 .yoke-root .yoke-stream-column,
 .yoke-root .yoke-composer {
   width: 100%;
-  max-width: 642px;
+  max-width: 696px;
   margin-inline: auto;
 }
 
@@ -157,8 +161,13 @@
 }
 
 .yoke-root .yoke-user-turn {
-  border-inline-start: 1px solid var(--border-strong);
-  padding-inline-start: 13px;
+  position: relative;
+  align-self: flex-end;
+  max-width: 89%;
+  padding: 10px 15px;
+  border-radius: 12px;
+  corner-shape: superellipse(1.55);
+  background: color-mix(in srgb, var(--text-primary) 7.5%, var(--bg-sidebar));
 }
 
 .yoke-root .yoke-user-meta {
@@ -170,6 +179,24 @@
   margin-bottom: 5px;
   font-size: var(--fs-ui);
   color: var(--text-muted);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .yoke-root .yoke-user-turn[data-local="true"] .yoke-user-meta {
+    position: absolute;
+    bottom: 100%;
+    right: 0;
+    width: max-content;
+    max-width: 80cqi;
+    margin: 0;
+    padding-bottom: 2px;
+    font-size: var(--fs-meta);
+    transition: opacity var(--dur) var(--ease);
+  }
+  .yoke-root .yoke-user-turn[data-local="true"]:not(:hover, :focus-within) .yoke-user-meta {
+    opacity: 0;
+    pointer-events: none;
+  }
 }
 
 .yoke-root .yoke-turn time {
@@ -242,7 +269,7 @@
 }
 
 .yoke-root .yoke-agent-turn-name {
-  font-size: var(--fs-ui);
+  font-size: var(--fs-chat);
   font-weight: 600;
   color: var(--text-strong);
 }
@@ -325,6 +352,9 @@
   gap: 6px;
 }
 
+.yoke-root .yoke-turn-images > a {
+  min-width: 0;
+}
 .yoke-root .yoke-turn-images {
   margin-bottom: 8px;
 }
@@ -411,7 +441,7 @@
 .yoke-root .yoke-prose {
   min-width: 0;
   color: var(--text-primary);
-  font-size: var(--fs-reading);
+  font-size: var(--fs-chat);
   line-height: 1.8;
 }
 
@@ -426,13 +456,13 @@
 .yoke-root .yoke-turn :is(h1, h2, h3, h4, h5, h6) {
   margin: 22px 0 8px;
   color: var(--text-strong);
-  font-size: var(--fs-reading);
+  font-size: var(--fs-chat);
   line-height: 1.5;
   font-weight: 600;
 }
 
 .yoke-root .yoke-turn :is(h1, h2) {
-  font-size: var(--fs-heading);
+  font-size: calc(var(--fs-chat) * 1.2);
 }
 
 .yoke-root .yoke-turn :is(ul, ol) {
@@ -459,7 +489,7 @@
   border-radius: 4px;
   background: var(--bg-hover);
   color: var(--text-strong);
-  font: var(--fs-body) var(--font-mono);
+  font: var(--fs-code) var(--font-mono);
 }
 
 .yoke-root .yoke-turn a,
@@ -498,7 +528,7 @@
   margin: 0;
   padding: 12px 14px;
   overflow: auto;
-  font: var(--fs-ui)/1.65 var(--font-mono);
+  font: var(--fs-code)/1.65 var(--font-mono);
   tab-size: 4;
 }
 
@@ -530,7 +560,7 @@
   width: 100%;
   margin: 10px 0;
   border-collapse: collapse;
-  font-size: var(--fs-body);
+  font-size: var(--fs-chat);
 }
 
 .yoke-root .yoke-turn :is(th, td) {
@@ -541,287 +571,8 @@
 
 .yoke-root .yoke-turn th {
   color: var(--text-strong);
-  font-size: var(--fs-body);
+  font-size: var(--fs-chat);
   font-weight: 600;
-}
-
-.yoke-root .yoke-composer-dock {
-  flex: none;
-  min-width: 0;
-  padding: 0 22px max(18px, env(safe-area-inset-bottom));
-  background: var(--bg-sidebar);
-}
-
-.yoke-root .yoke-composer {
-  position: relative;
-  border: 1px solid color-mix(in srgb, var(--border-strong) 75%, var(--text-muted));
-  border-radius: var(--radius-lg);
-  background: var(--bg-canvas);
-  box-shadow: var(--shadow-composer);
-}
-
-.yoke-root .yoke-composer:focus-within {
-  border-color: var(--border-focus);
-}
-
-.yoke-root .yoke-composer > .yoke-recipient {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  max-width: calc(100% - 24px);
-  margin: 10px 12px 0;
-  padding: 3px 6px;
-  border: 0;
-  border-radius: var(--radius-sm);
-  background: color-mix(in srgb, var(--accent) 13%, transparent);
-  color: var(--accent);
-  cursor: pointer;
-  font-weight: 600;
-}
-
-.yoke-root .yoke-recipient > span {
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-.yoke-root .yoke-recipient:hover {
-  background: color-mix(in srgb, var(--accent) 20%, transparent);
-}
-
-.yoke-root .yoke-composer > textarea {
-  display: block;
-  width: 100%;
-  min-height: 49px;
-  max-height: min(220px, 32vh);
-  padding: 9px 12px 2px;
-  border: 0;
-  outline: none;
-  resize: none;
-  background: transparent;
-  color: var(--text-strong);
-  font: inherit;
-  font-size: var(--fs-body);
-  line-height: 1.6;
-}
-
-.yoke-root .yoke-composer > textarea::placeholder {
-  color: var(--text-muted);
-}
-
-.yoke-root .yoke-composer-foot,
-.yoke-root .yoke-composer-targets,
-.yoke-root .yoke-composer-actions {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-}
-
-.yoke-root .yoke-composer-actions {
-  flex: 0 0 auto;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  margin-inline-start: auto;
-  max-width: 100%;
-}
-
-.yoke-root .yoke-composer-actions .yoke-head-action {
-  flex: none;
-}
-
-.yoke-root .yoke-composer-foot {
-  flex-wrap: wrap;
-  gap: 5px;
-  padding: 0 8px 7px;
-}
-
-.yoke-root .yoke-composer-targets {
-  flex: 1 1 108px;
-}
-
-.yoke-root .yoke-composer-targets > .yoke-mini-action {
-  width: 23px;
-  height: 23px;
-}
-
-.yoke-root .yoke-composer-target {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  min-width: 0;
-  min-height: 23px;
-  padding: 0 5px;
-  border-radius: var(--radius-sm);
-  color: var(--text-secondary);
-  font-size: var(--fs-micro);
-}
-
-.yoke-root .yoke-composer-target:is(:hover, [aria-expanded="true"]) {
-  background: var(--bg-hover);
-  color: var(--text-strong);
-}
-
-.yoke-root .yoke-composer-target > svg {
-  flex: none;
-  color: var(--icon-muted);
-}
-
-.yoke-root .yoke-composer-model {
-  flex: 0 2 auto;
-  padding-inline-start: 8px;
-  margin-inline-start: 3px;
-  border-inline-start: 1px solid var(--border-strong);
-  color: var(--text-muted);
-}
-
-.yoke-root .yoke-composer-context {
-  margin-inline-end: 6px;
-  color: var(--text-muted);
-  font-size: var(--fs-micro);
-  font-variant-numeric: tabular-nums;
-}
-
-.yoke-root .yoke-send-status {
-  max-width: 90px;
-  color: var(--text-muted);
-  font-size: var(--fs-meta);
-}
-
-.yoke-root .yoke-send-action {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  justify-content: center;
-  width: 23px;
-  height: 23px;
-  border-radius: var(--radius-md);
-  background: var(--accent-solid);
-  color: var(--text-on-accent);
-}
-
-.yoke-root .yoke-send-action:hover:not(:disabled) {
-  background: var(--accent-solid-hover);
-}
-
-.yoke-root .yoke-send-action:disabled {
-  background: var(--bg-active);
-  color: var(--text-muted);
-  opacity: 1;
-}
-
-.yoke-root .yoke-stop-action {
-  border: 1px solid var(--border-strong);
-  background: var(--bg-surface-2);
-  color: var(--text-strong);
-}
-
-.yoke-root .yoke-stop-action:hover:not(:disabled) {
-  border-color: var(--err);
-  background: var(--err-soft);
-  color: var(--err);
-}
-
-.yoke-root .yoke-queue-action {
-  min-height: 23px;
-  padding: 0 5px;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-sm);
-  background: var(--bg-surface-2);
-  font-size: var(--fs-meta);
-}
-
-.yoke-root .yoke-queue-action:hover:not(:disabled) {
-  border-color: var(--border-strong);
-  background: var(--bg-hover);
-  color: var(--text-strong);
-}
-
-.yoke-root .yoke-queue-action:disabled {
-  opacity: 0.4;
-}
-
-.yoke-root .yoke-composer-quote {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 7px 14px;
-  border-bottom: 1px solid var(--border-subtle);
-  color: var(--text-secondary);
-  font-size: var(--fs-ui);
-}
-
-.yoke-root .yoke-composer-quote button {
-  margin-inline-start: auto;
-}
-
-.yoke-root .yoke-composer-images {
-  max-height: 116px;
-  overflow: auto;
-  padding: 8px 14px 0;
-}
-
-.yoke-root .yoke-pending-image {
-  position: relative;
-}
-
-.yoke-root .yoke-pending-image img {
-  display: block;
-  width: 64px;
-  height: 48px;
-  border-radius: var(--radius-xs);
-  object-fit: cover;
-}
-
-.yoke-root .yoke-pending-image button {
-  position: absolute;
-  top: 1px;
-  right: 1px;
-  width: 18px;
-  height: 18px;
-  background: var(--bg-chrome);
-}
-
-.yoke-root .yoke-completions {
-  position: absolute;
-  z-index: 6;
-  inset-inline: 0;
-  bottom: calc(100% + 6px);
-  max-height: min(220px, 42vh);
-  overflow: auto;
-  padding: 4px;
-  border: 1px solid var(--border-subtle);
-  border-radius: var(--radius-md);
-  background: var(--bg-popover);
-  box-shadow: var(--shadow-popover);
-}
-
-.yoke-root .yoke-completions button {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  padding: 6px 10px;
-  border-radius: var(--radius-xs);
-  color: var(--text-muted);
-  font-size: var(--fs-ui);
-  text-align: start;
-}
-
-.yoke-root .yoke-completions button:hover,
-.yoke-root .yoke-completions [aria-selected="true"] {
-  background: var(--bg-selection);
-}
-
-.yoke-root .yoke-completions code {
-  max-width: 100%;
-  overflow-wrap: anywhere;
-  color: var(--text-strong);
-  font: var(--fs-ui) var(--font-mono);
-}
-
-.yoke-root .yoke-completions .yoke-completion-hint {
-  color: var(--text-secondary);
 }
 
 .yoke-root .yoke-agent-popover {
@@ -964,7 +715,7 @@
 
 .yoke-root .yoke-stream-dialogs .dialog-title {
   color: var(--text-strong);
-  font-size: 14px;
+  font-size: var(--fs-heading);
   font-weight: 600;
 }
 
@@ -1104,7 +855,7 @@
   margin: 0 auto;
   padding: 10px 0;
   border-bottom: 1px solid var(--border);
-  font-size: var(--fs-body);
+  font-size: var(--fs-chat);
   text-align: start;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
@@ -1139,33 +890,17 @@
 
 @container chat (width < 540px) {
   .yoke-root .yoke-stream-scroll {
-    padding: 20px 14px 14px;
-  }
-  .yoke-root .yoke-composer-dock {
-    padding: 0 14px max(12px, env(safe-area-inset-bottom));
+    padding-block: 20px 14px;
   }
   .yoke-root .yoke-turn-rail {
     right: 0;
   }
-  .yoke-root .yoke-send-status {
-    max-width: 59px;
-  }
-  .yoke-root .yoke-queue-action > span {
-    display: none;
+  .yoke-root .yoke-user-turn {
+    max-width: 94%;
+    padding-inline: 12px;
   }
 }
-
 @container chat (width < 338px) {
-  .yoke-root .yoke-composer-dock {
-    padding-bottom: max(8px, env(safe-area-inset-bottom));
-  }
-  .yoke-root .yoke-composer-targets,
-  .yoke-root .yoke-composer-actions {
-    gap: 1px;
-  }
-  .yoke-root .yoke-composer-model {
-    display: none;
-  }
   .yoke-root .yoke-agent-turn-head {
     flex-wrap: wrap;
     gap: 3px;
@@ -1185,10 +920,7 @@
 
 @media (pointer: coarse) {
   .yoke-root .yoke-send-action,
-  .yoke-root .yoke-mini-action,
-  .yoke-root .yoke-composer-targets > .yoke-mini-action,
-  .yoke-root .yoke-composer-target,
-  .yoke-root .yoke-composer-actions .yoke-head-action {
+  .yoke-root .yoke-mini-action {
     min-height: 34px;
     min-width: 34px;
   }

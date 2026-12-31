@@ -4,9 +4,8 @@ import { useFlag } from "../core/navigation";
 import type { FileRef } from "../chat/fileRef";
 import { AgentPopover } from "../chat/AgentPopover";
 import { Canvas, type Content, type Tab } from "../layout";
-import { navigationPanels } from "../layout/workbench";
-import type { PanelName } from "../layout/content";
-import { UsageBar } from "../usage/UsageBar";
+import { panelName, type PanelName } from "../layout/content";
+import { readSetting, writeSetting } from "../core/settings";
 import { invalidateReading, ReadingContext, useReadings } from "../panels/reading";
 import { TreeProvider } from "../panels/TreeProvider";
 import { useTreeHandles } from "../panels/Resources";
@@ -36,6 +35,20 @@ import type { StudioProps } from "./types";
 import "./quick-open.css";
 import "./studio.css";
 
+const navigationKey = "yoke.studio.collapsed";
+function readNavigation(): PanelName[] {
+  try {
+    const stored = panelName
+      .exclude(["usage", "sessions"])
+      .array()
+      .nonempty()
+      .parse(JSON.parse(readSetting(navigationKey) ?? "null"));
+    return stored;
+  } catch {
+    return ["devices", "projects", "changes", "files"];
+  }
+}
+
 export function Studio(app: StudioProps) {
   useLocale();
   const {
@@ -61,26 +74,26 @@ export function Studio(app: StudioProps) {
     view.hold();
     canvas.open({ kind: "panel", panel });
   }
-  function showProjects() {
-    showPanel("projects");
-  }
   function showPermissions() {
     setPermissions(true);
   }
-  const collapsed = useRef<PanelName[]>([]);
+  const collapsed = useRef<PanelName[] | undefined>(undefined);
   function toggleNavigation() {
-    const left = canvas.tabs.filter((t) => t.kind === "panel" && t.panel !== "sessions");
+    const left = canvas.tabs.filter(
+      (t) => t.kind === "panel" && t.panel !== "sessions" && t.panel !== "usage",
+    );
     if (left.length) {
       const active = new Set(canvas.panes.map((p) => p.active));
       collapsed.current = left
         .sort((a, b) => Number(active.has(a.id)) - Number(active.has(b.id)))
         .flatMap((t) => (t.kind === "panel" ? [t.panel] : []));
+      writeSetting(navigationKey, JSON.stringify(collapsed.current));
       for (const tab of left) canvas.close("tab", tab.id);
-    } else if (collapsed.current.length) collapsed.current.forEach(showPanel);
-    else {
-      showProjects();
-      showPanel("changes");
-      showPanel("files");
+    } else {
+      const previous = collapsed.current ?? readNavigation();
+      for (const name of previous) showPanel(name);
+      collapsed.current = undefined;
+      writeSetting(navigationKey, null);
     }
   }
   function settings(tab?: string) {
@@ -124,8 +137,7 @@ export function Studio(app: StudioProps) {
   }
   const commands = useCommands(app, {
     open,
-    showProjects,
-    showFiles: showPanel,
+    showPanel,
     settings,
     showPermissions,
     startWorker,
@@ -234,27 +246,10 @@ export function Studio(app: StudioProps) {
           <FollowControls view={view} selection={canvas.selection} />
           <span className="spacer" />
           <nav className="studio-tools" aria-label={uiText("primaryNavigation")}>
-            <Tool
-              icon="device"
-              label={uiText("devices")}
-              onClick={() => open({ kind: "devices" })}
-            />
             <Menu
               icon="layout"
               label={uiText("studioLayout")}
               items={[
-                ...navigationPanels.map((panel) => {
-                  const tab = canvas.tabs.find((t) => t.kind === "panel" && t.panel === panel);
-                  const name = tabTitle({ kind: "panel", panel, id: "" }, app);
-                  const active =
-                    tab &&
-                    canvas.panes.some((p) => p.active === tab.id) &&
-                    (!(canvas.maximized || canvas.compact) || tab.id === canvas.active);
-                  return {
-                    label: uiText(active ? "hidePanel" : "reopenPanel", { panel: name }),
-                    run: () => (active && tab ? canvas.close("tab", tab.id) : showPanel(panel)),
-                  };
-                }),
                 ...(chat && !standalone ? [{ label: uiText("chat"), run: revealChat }] : []),
                 { label: uiText("studioReset"), run: canvas.reset },
                 { label: uiText("quickOpen"), separator: true, run: () => setPalette("quick") },
@@ -297,7 +292,7 @@ export function Studio(app: StudioProps) {
               onActivate={activate}
               onReveal={(tab) => invalidateReading(readings.get(tab.id))}
               onClose={close}
-              footer={<UsageBar server={server} session={session} />}
+              icon={(tab) => (tab.kind === "panel" ? navigation.panelIcon(tab.panel) : undefined)}
               panelMenu={navigation.menu}
               label={(tab) => tabTitle(tab, app)}
               actions={(tab) =>
@@ -308,9 +303,7 @@ export function Studio(app: StudioProps) {
                 ) : null
               }
               empty={
-                !ws ? (
-                  <StartStage {...app} onDevices={() => open({ kind: "devices" })} />
-                ) : undefined
+                !ws ? <StartStage {...app} onDevices={() => showPanel("devices")} /> : undefined
               }
             />
           </main>
@@ -345,6 +338,7 @@ export function Studio(app: StudioProps) {
             {...app}
             key={palette}
             commands={commands}
+            panelIcon={navigation.panelIcon}
             openIds={canvas.tabs.flatMap((t) => (t.kind === "chat" ? [t.owner] : []))}
             siblingFiles={canvas.tabs.flatMap((t) =>
               t.kind === "file" && t.owner === ws?.id ? [t.ref.path] : [],

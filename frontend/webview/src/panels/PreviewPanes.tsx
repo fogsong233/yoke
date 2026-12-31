@@ -1,3 +1,5 @@
+import { useDisplay } from "../ui/colorMode";
+import { lineHeight } from "../ui/appearance";
 import { t as uiText, useLocale } from "../i18n";
 import {
   useCallback,
@@ -16,9 +18,7 @@ import { RAW_LIMIT } from "yoke-wire/protocol/files";
 import { copyText } from "../chat/clipboard";
 import { FileOpenContext, fileTarget, linkFileRef, type FileRef } from "../chat/fileRef";
 import { MdBlock, ProsePathContext } from "../chat/markdown";
-import { deviceLabel } from "../core/device-label";
 import { DRIVE, folderPath } from "../core/file-path";
-import { useTransient } from "../core/navigation";
 import { formatSize, utf8Length } from "../format";
 import {
   DiffView,
@@ -57,11 +57,9 @@ import {
 import { ReadingContext, useReadingScroll } from "./reading";
 import type { PickedLines } from "../panels/selection";
 import { AgentTasks, hasWork, type TaskActions } from "../panels/SessionTasks";
-import type { HostInfo, Workspace } from "../state/useServer";
-import { DeviceSurfaces, useAndroidDevices } from "../surface/DeviceSurfaces";
+import type { Workspace } from "../state/useServer";
 import { Icon } from "../ui/icons";
 
-const SOURCE_LINE_HEIGHT = 18;
 const NO_ROOTS: FileRoot[] = [];
 type Quote = (quote: CodeQuote) => void;
 type Folder = Extract<FileView, { kind: "dir" }>;
@@ -697,6 +695,7 @@ function TextPreview({
   onAsk?: Quote;
 }) {
   useLocale();
+  const linePixels = lineHeight(useDisplay().fonts.code);
   const lang = languageFor(path);
   const markdown = lang === "markdown";
   const html = isHtmlPath(path);
@@ -735,9 +734,7 @@ function TextPreview({
     const gutter = event.currentTarget.querySelector(".code-gutter");
     const native = document.getSelection();
     if (!gutter || (!event.shiftKey && native && !native.isCollapsed)) return;
-    const index = Math.floor(
-      (event.clientY - gutter.getBoundingClientRect().top) / SOURCE_LINE_HEIGHT,
-    );
+    const index = Math.floor((event.clientY - gutter.getBoundingClientRect().top) / linePixels);
     if (index >= 0 && index < lines.length) chooseLine(index, event.shiftKey);
   };
   function canOpen(ref: string) {
@@ -1119,177 +1116,6 @@ export function TasksPane({ sessions, actions }: { sessions: Workspace[]; action
           ))}
         </section>
       ))}
-    </div>
-  );
-}
-
-export function DevicePane({
-  hosts,
-  connected,
-  workspace,
-  chats,
-  worker,
-  onConversation,
-  onStart,
-  onSearch,
-  onAsk,
-  onNotify,
-}: {
-  hosts: HostInfo[];
-  connected: boolean;
-  workspace?: Workspace;
-  chats: Workspace[];
-  worker?: { name: string; devices: readonly { id: string }[] };
-  onConversation: (id: string) => void;
-  onStart: (id: string, worker: boolean) => void;
-  onSearch?: () => void;
-  onAsk?: Quote;
-  onNotify: (message: string) => void;
-}) {
-  useLocale();
-  const [choice, setChoice] = useState<ShareTarget>();
-  const phones = useAndroidDevices();
-  const [file, setFile] = useState<FileRef>({ path: "." });
-  const back = () => setChoice(undefined);
-  useTransient(back, !!choice);
-  if (choice) {
-    const host = hosts.find((h) => h.id === choice.device);
-    const share =
-      connected && host?.connected
-        ? host.shares?.find((s) => s.id === choice.share && s.version === choice.version)
-        : undefined;
-    const name =
-      host && share
-        ? `${deviceLabel(host, hosts)} · ${deviceLabel(share, host.shares ?? [])}`
-        : undefined;
-    return (
-      <>
-        <div className="yoke-device-path">
-          <button className="yoke-dock-button" data-yoke-device-back="" onClick={back}>
-            {uiText("devices")}
-          </button>
-          <bdi title={name}>{name}</bdi>
-        </div>
-        {name ? (
-          <FileExplorer
-            owner={choice}
-            hostId={choice.device}
-            target={file}
-            onOpen={setFile}
-            onAsk={onAsk && ((quote) => onAsk({ ...quote, source: name }))}
-            onNotify={onNotify}
-          />
-        ) : (
-          <p className="file-note file-error" role="alert">
-            {uiText("sharedFolderUnavailableSelectAnOnlineDevice")}
-          </p>
-        )}
-      </>
-    );
-  }
-  return (
-    <div className="yoke-dock-list">
-      {onSearch && (
-        <button className="yoke-device-row yoke-device-search" onClick={onSearch}>
-          <Icon name="search" size={14} />
-          {uiText("searchAcrossDevices")}
-        </button>
-      )}
-      <DeviceSurfaces
-        outsideHosts={hosts}
-        empty={!hosts.length && <p className="file-note">{uiText("noDevicesFound")}</p>}
-      />
-      {hosts.map((host) => {
-        const name = deviceLabel(host, hosts);
-        const online = connected && host.connected;
-        const conversations = chats.filter((chat) => chat.hostId === host.id);
-        return (
-          <section key={host.id} className="yoke-device-section" aria-label={name}>
-            <div className="yoke-device-heading">
-              <Icon name="hosts" size={14} />
-              <strong>{name}</strong>
-              {workspace?.hostId === host.id && <span>{uiText("currentChat")}</span>}
-              <span className="yoke-device-status" data-online={online}>
-                {online ? uiText("online2") : uiText("offline4")}
-              </span>
-            </div>
-            <DeviceSurfaces
-              hostId={host.id}
-              workspaceId={
-                workspace?.hostId === host.id && !workspace.archivedAt ? workspace.id : undefined
-              }
-            />
-            {online && host.taskChat && (
-              <div className="yoke-device-actions">
-                <button
-                  className="yoke-dock-button"
-                  aria-label={uiText("newChatOnParameter", { arg1: name })}
-                  onClick={() => onStart(host.id, false)}
-                >
-                  {uiText("newChat")}
-                </button>
-                {worker?.devices.some((device) => device.id === host.id) && (
-                  <button
-                    className="yoke-dock-button"
-                    aria-label={uiText("newWorkerOnParameter", { arg1: name })}
-                    onClick={() => onStart(host.id, true)}
-                  >
-                    {uiText("newWorker2") + " "}
-                    {worker.name}
-                  </button>
-                )}
-              </div>
-            )}
-            {conversations.length > 0 && (
-              <details>
-                <summary>
-                  {uiText("otherChats")}
-                  {conversations.length})
-                </summary>
-                {conversations.map((chat) => (
-                  <button
-                    key={chat.id}
-                    className="yoke-device-row"
-                    onClick={() => onConversation(chat.id)}
-                  >
-                    <bdi>{chat.name}</bdi>
-                    {chat.project && <span>{chat.project}</span>}
-                  </button>
-                ))}
-              </details>
-            )}
-            {online &&
-              host.shares?.map((share) => (
-                <button
-                  key={share.id}
-                  className="yoke-device-row"
-                  aria-label={uiText("parameterReadOnly", {
-                    arg1: deviceLabel(share, host.shares ?? []),
-                  })}
-                  onClick={() => {
-                    setFile({ path: "." });
-                    setChoice({ device: host.id, share: share.id, version: share.version });
-                  }}
-                >
-                  <FileIcon name={share.label} dir />
-                  <bdi>{deviceLabel(share, host.shares ?? [])}</bdi>
-                  <span>{uiText("readOnly")}</span>
-                </button>
-              ))}
-            {online && !phones.has(host.id) && !host.shares && (
-              <p className="file-note">{uiText("updateThisDeviceToShareFolders")}</p>
-            )}
-            {online && !phones.has(host.id) && host.shares?.length === 0 && (
-              <p className="file-note">
-                {uiText("noFoldersSharedAddAReadOnly") + " "}
-                <code>node.shares</code>
-                {" " + uiText("inThisDeviceS") + " "}
-                <code>config.toml</code>.
-              </p>
-            )}
-          </section>
-        );
-      })}
     </div>
   );
 }

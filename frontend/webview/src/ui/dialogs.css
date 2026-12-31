@@ -183,6 +183,12 @@
   font-size: 12px;
 }
 
+:is(.yoke-root, .settings-layer) :where(.btn-flat, .btn-secondary) {
+  background: transparent;
+  color: var(--text-primary);
+  cursor: pointer;
+}
+
 :is(.yoke-root, .settings-layer) :where(.btn-flat, .btn-secondary):hover:enabled {
   background: var(--bg-hover);
 }

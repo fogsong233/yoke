@@ -8,12 +8,15 @@ import type { Changes } from "../panels/ChangesView";
 import { Icon } from "../ui/icons";
 import { Dialog } from "../ui/overlays";
 import { isTemporary } from "../core/catalog";
+import type { ReactNode } from "react";
+import type { PanelName } from "../layout/content";
 import type { StudioProps } from "./types";
 
 export type QuickCommand = {
   id: string;
   title: string;
   icon: string;
+  panel?: PanelName;
   disabled?: boolean;
   hint?: string;
   keywords?: string;
@@ -59,6 +62,7 @@ export function QuickOpen({
   controllers: { session, tree },
   server,
   commands,
+  panelIcon,
   openIds,
   siblingFiles,
   onOpenWorkspace,
@@ -67,6 +71,7 @@ export function QuickOpen({
   initialHistory = false,
 }: StudioProps & {
   commands: QuickCommand[];
+  panelIcon?: (panel: PanelName) => ReactNode;
   openIds: readonly string[];
   siblingFiles: readonly string[];
   onOpenWorkspace: (id: string) => void;
@@ -287,7 +292,9 @@ export function QuickOpen({
               onMouseDown={(event) => event.preventDefault()}
               onClick={() => activate(entry)}
             >
-              <Icon name={entry.icon} size={14} />
+              {(entry.panel ? panelIcon?.(entry.panel) : null) ?? (
+                <Icon name={entry.icon} size={16} />
+              )}
               <span className="clip">{entry.title}</span>
               {entry.open && <span className="live-dot" title={uiText("open")} />}
               {entry.hint && (

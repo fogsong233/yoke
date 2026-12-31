@@ -96,20 +96,12 @@ export function useWorkspaceTree(
   const start = nav.route.start;
   const workerProject = nav.route.workerProject;
   const startHost = nav.route.startHost;
-  const onCreateWorkspace = useCallback(
-    () => nav.patch({ start: "choose", workerProject: undefined }),
-    [nav],
-  );
   const startConversation = useCallback(
-    () =>
-      nav.patch(
-        { start: "conversation", workerProject: undefined },
-        nav.route.start === "choose" ? "replace" : "push",
-      ),
+    () => nav.patch({ start: "conversation", workerProject: undefined, startHost: undefined }),
     [nav],
   );
   const startProject = useCallback(
-    () => nav.patch({ start: "project" }, nav.route.start === "choose" ? "replace" : "push"),
+    () => nav.patch({ start: "project", workerProject: undefined, startHost: undefined }),
     [nav],
   );
   const closeStart = useCallback(
@@ -140,11 +132,7 @@ export function useWorkspaceTree(
     [projects, workspaces],
   );
   const workerTargets = workerDevices(
-    workerProject
-      ? projects.find((p) => p.id === workerProject)
-      : nav.route.devices
-        ? activeProject
-        : undefined,
+    workerProject ? projects.find((p) => p.id === workerProject) : activeProject,
     workspaces,
     hosts,
   );
@@ -208,7 +196,6 @@ export function useWorkspaceTree(
     startConversation,
     startProject,
     closeStart,
-    onCreateWorkspace,
     onCreateWorkspaceIn,
     showCreate: nav.route.create,
     setShowCreate,

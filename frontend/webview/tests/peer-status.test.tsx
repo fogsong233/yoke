@@ -33,7 +33,7 @@ it("keeps the P2P grid shrinkable even when a different workspace has a long nam
       />
     </>,
   );
-  const select = ui.getByLabelText("Workspace") as HTMLSelectElement;
+  const select = ui.getByLabelText("Chat") as HTMLSelectElement;
   expect(select.value).toBe("live");
   expect(getComputedStyle(select.closest(".peer-panel")!).gridTemplateColumns).toBe(
     "minmax(0, 1fr)",
@@ -69,7 +69,7 @@ it("distinguishes live device status from verified transfers, isolated to the ch
   expect(ui.getByText("P2P direct")).toBeTruthy();
   expect(ui.getByText("21 ms")).toBeTruthy();
   expect(ui.getByText("16.0 KB/s")).toBeTruthy();
-  fireEvent.change(ui.getByLabelText("Workspace"), { target: { value: "cold" } });
+  fireEvent.change(ui.getByLabelText("Chat"), { target: { value: "cold" } });
   expect(ui.getByText("Node offline")).toBeTruthy();
   expect(ui.queryByText("P2P direct")).toBeNull();
   act(() => recordTransfer("cold", { ...sample, route: "relay" }));
@@ -87,7 +87,7 @@ it("shows an empty device list without accessing private configuration", () => {
   const ui = render(
     <SettingsDialog models={[]} centerSettings={false} selectedTab="P2P" onClose={vi.fn()} />,
   );
-  expect(ui.getByText(/Open a workspace/)).toBeTruthy();
+  expect(ui.getByText(/Open a chat/)).toBeTruthy();
   expect(ui.queryByRole("combobox")).toBeNull();
 });
 

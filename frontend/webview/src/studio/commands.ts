@@ -1,6 +1,7 @@
 import { t as uiText } from "../i18n/runtime";
 import type { StudioProps } from "./types";
 import type { QuickCommand } from "./QuickOpen";
+import type { PanelName } from "../layout/content";
 import type { Content } from "../layout";
 import type { Project } from "../state/useServer";
 import type { WorkspaceOperation } from "../workspace/WorkspaceDialogs";
@@ -10,8 +11,7 @@ export function useCommands(
   { server, controllers: { session, tree, takeSnapshot } }: StudioProps,
   {
     open,
-    showProjects,
-    showFiles,
+    showPanel,
     settings,
     showPermissions,
     startWorker,
@@ -21,8 +21,7 @@ export function useCommands(
     revealChat,
   }: {
     open: (content: Content) => void;
-    showProjects: () => void;
-    showFiles: (mode: "files" | "changes") => void;
+    showPanel: (panel: PanelName) => void;
     settings: (tab?: string) => void;
     showPermissions: () => void;
     startWorker: (project: Project) => void;
@@ -38,19 +37,29 @@ export function useCommands(
   const standalone = binding?.mode === "standalone";
   const lead = ws?.projectLink?.role === "lead";
   const operable = server.connected && server.initialized;
+  const panels = [
+    ["projects", "browseProjects", "projectTree", "projects"],
+    ["devices", "showDevices", "device", "devices cpu memory"],
+    ["files", "showFiles", "files", "files"],
+    ["changes", "showChanges", "branch", "git changes"],
+    ["sessions", "sessions", "sessions", "sessions"],
+    ["usage", "studioUsage", "usage", "usage token quota"],
+  ] as const;
   return [
+    ...panels.map(([panel, title, icon, keywords]) => ({
+      id: panel,
+      panel,
+      title: uiText(title),
+      icon,
+      keywords,
+      run: () => showPanel(panel),
+    })),
     {
       id: "new-chat",
       title: uiText("newChat"),
       icon: "plus",
-      disabled: !operable || !tree.canCreateConversation,
+      disabled: !operable,
       run: tree.startConversation,
-    },
-    {
-      id: "projects",
-      title: uiText("browseProjects"),
-      icon: "projectTree",
-      run: () => showProjects(),
     },
     {
       id: "theme",
@@ -60,32 +69,12 @@ export function useCommands(
     },
     { id: "settings", title: uiText("settings"), icon: "settings", run: () => settings() },
     { id: "permissions", title: uiText("permissions"), icon: "shield", run: showPermissions },
-    { id: "files", title: uiText("showFiles"), icon: "folder", run: () => showFiles("files") },
-    {
-      id: "changes",
-      title: uiText("showChanges"),
-      icon: "changes",
-      run: () => showFiles("changes"),
-    },
-    {
-      id: "devices",
-      title: uiText("showDevices"),
-      icon: "device",
-      run: () => open({ kind: "devices" }),
-    },
     {
       id: "new-project",
       title: uiText("newProject"),
       icon: "plus",
       disabled: !operable,
       run: tree.startProject,
-    },
-    {
-      id: "new-workspace",
-      title: uiText("newWorkspace"),
-      icon: "plus",
-      disabled: !operable,
-      run: tree.onCreateWorkspace,
     },
     {
       id: "new-worker",

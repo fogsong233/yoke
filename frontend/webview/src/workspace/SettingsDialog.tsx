@@ -582,399 +582,411 @@ export const SettingsDialog = memo(function SettingsDialog({
         aria-labelledby="settings-title"
         className="dialog settings-dialog"
       >
-        <div ref={title} tabIndex={-1} id="settings-title" className="dialog-title">
-          {uiText("settings")}
-        </div>
-        {split && !appearanceOnly && !network && !devices && (
-          <label className="dialog-field">
-            <span>{uiText("configuration")}</span>
-            <select
-              value={host}
-              disabled={saving}
-              onChange={(e) => {
-                if (!discard()) return;
-                setChanges([]);
-                setUncertain(false);
-                setSaved(false);
-                setError("");
-                setNames({});
-                setProxyUrlModes({});
-                setSnapshot(undefined);
-                setTab("General");
-                setHost(e.target.value);
-              }}
-            >
-              {centerSettings && <option value="">{uiText("center")}</option>}
-              {host && !hosts?.some((h) => h.id === host) && (
-                <option value={host} disabled>
-                  {host}
-                  {" " + uiText("offline3")}
-                </option>
-              )}
-              {hosts?.map((h) => (
-                <option key={h.id} disabled={!h.connected} value={h.id}>
-                  {h.label}
-                  {!h.connected ? uiText("offline") : ""}
-                </option>
-              ))}
-            </select>
-          </label>
-        )}
-        <div className="settings-tabs">
-          {visibleTabs.map((t) => (
-            <button key={t} aria-pressed={t === tab} onClick={() => setTab(t)}>
-              {uiText(tabMessages[t])}
-            </button>
-          ))}
-        </div>
-        <fieldset key={tab} disabled={!local && saving} className="settings-content">
-          {(tab === "General" || (appearanceOnly && tab === "Appearance")) && (
-            <LocalAndroidSettings />
+        <aside className="settings-nav">
+          <div ref={title} tabIndex={-1} id="settings-title" className="dialog-title">
+            {uiText("settings")}
+          </div>
+          {split && !appearanceOnly && !network && !devices && (
+            <label className="dialog-field">
+              <span>{uiText("configuration")}</span>
+              <select
+                value={host}
+                disabled={saving}
+                onChange={(e) => {
+                  if (!discard()) return;
+                  setChanges([]);
+                  setUncertain(false);
+                  setSaved(false);
+                  setError("");
+                  setNames({});
+                  setProxyUrlModes({});
+                  setSnapshot(undefined);
+                  setTab("General");
+                  setHost(e.target.value);
+                }}
+              >
+                {centerSettings && <option value="">{uiText("center")}</option>}
+                {host && !hosts?.some((h) => h.id === host) && (
+                  <option value={host} disabled>
+                    {host}
+                    {" " + uiText("offline3")}
+                  </option>
+                )}
+                {hosts?.map((h) => (
+                  <option key={h.id} disabled={!h.connected} value={h.id}>
+                    {h.label}
+                    {!h.connected ? uiText("offline") : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
           )}
-          {tab === "Appearance" && <Appearance />}
-          {devices && <DeviceRegistry hosts={hosts} />}
-          {network && (
-            <PeerStatus
-              workspaces={peerWorkspaces ?? []}
-              activeId={activeId}
-              hosts={hosts ?? []}
-              connected={!!connected}
-            />
-          )}
-          {!local && !snapshot && !error && (
-            <p className="dialog-body">{uiText("loadingSettings")}</p>
-          )}
-          {snapshot && tab === "General" && (
-            <>
-              {!center && (
-                <>
-                  <p className="dialog-body">{uiText("defaultsForNewProjectLeadsAndWorkers")}</p>
-                  <div className="dialog-field">
-                    <div className="model-field-head">
-                      <span>{uiText("model")}</span>
-                      {onRefreshModels && connected && (
-                        <button
-                          type="button"
-                          className="model-refresh-btn"
-                          aria-label={uiText("refreshModels")}
-                          disabled={offline || refreshing}
-                          onClick={() => onRefreshModels(targetHostId)}
-                        >
-                          {refreshing ? uiText("refreshing") : uiText("refreshModels")}
-                        </button>
-                      )}
-                    </div>
-                    <select
-                      aria-label={uiText("model")}
-                      value={model}
-                      onChange={(e) =>
-                        projects.update({ model: e.target.value || null, effort: null })
-                      }
-                    >
-                      <option value="">{uiText("systemDefault")}</option>
-                      {model && !deviceModels.some((m) => m.id === model) && (
-                        <option>{model}</option>
-                      )}
-                      {deviceModels.map((m) => (
-                        <option value={m.id} key={m.id}>
-                          {m.label}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  {(levels.length > 0 || effort) && (
-                    <label className="dialog-field">
-                      <span>{uiText("reasoningEffort")}</span>
+          <div className="settings-tabs">
+            {visibleTabs.map((t) => (
+              <button key={t} aria-pressed={t === tab} onClick={() => setTab(t)}>
+                {uiText(tabMessages[t])}
+              </button>
+            ))}
+          </div>
+        </aside>
+        <div className="settings-main">
+          <fieldset key={tab} disabled={!local && saving} className="settings-content">
+            {(tab === "General" || (appearanceOnly && tab === "Appearance")) && (
+              <LocalAndroidSettings />
+            )}
+            {tab === "Appearance" && <Appearance />}
+            {devices && <DeviceRegistry hosts={hosts} />}
+            {network && (
+              <PeerStatus
+                workspaces={peerWorkspaces ?? []}
+                activeId={activeId}
+                hosts={hosts ?? []}
+                connected={!!connected}
+              />
+            )}
+            {!local && !snapshot && !error && (
+              <p className="dialog-body">{uiText("loadingSettings")}</p>
+            )}
+            {snapshot && tab === "General" && (
+              <>
+                {!center && (
+                  <>
+                    <p className="dialog-body">{uiText("defaultsForNewProjectLeadsAndWorkers")}</p>
+                    <div className="dialog-field">
+                      <div className="model-field-head">
+                        <span>{uiText("model")}</span>
+                        {onRefreshModels && connected && (
+                          <button
+                            type="button"
+                            className="model-refresh-btn"
+                            aria-label={uiText("refreshModels")}
+                            disabled={offline || refreshing}
+                            onClick={() => onRefreshModels(targetHostId)}
+                          >
+                            {refreshing ? uiText("refreshing") : uiText("refreshModels")}
+                          </button>
+                        )}
+                      </div>
                       <select
-                        value={effort}
-                        onChange={(e) => projects.update({ effort: e.target.value || null })}
+                        aria-label={uiText("model")}
+                        value={model}
+                        onChange={(e) =>
+                          projects.update({ model: e.target.value || null, effort: null })
+                        }
                       >
-                        <option value="">{uiText("modelDefault")}</option>
-                        {Array.from(new Set([...levels, effort].filter(Boolean))).map((l) => (
-                          <option key={l}>{l}</option>
+                        <option value="">{uiText("systemDefault")}</option>
+                        {model && !deviceModels.some((m) => m.id === model) && (
+                          <option>{model}</option>
+                        )}
+                        {deviceModels.map((m) => (
+                          <option value={m.id} key={m.id}>
+                            {m.label}
+                          </option>
                         ))}
                       </select>
-                    </label>
-                  )}
-                </>
-              )}
-              {!host && (
-                <>
-                  <Surface className="settings-group">
-                    {editor("workspace").field(
-                      "archive_after_days",
-                      uiText("archiveIdleWorkspacesAfterDays0Disables"),
-                      "number",
-                      "",
-                      { min: 0 },
-                    )}
-                    {server.field(
-                      "remote_uploads_url",
-                      uiText("remoteUploadsUrl"),
-                      "url",
-                      uiText("optional"),
-                    )}
-                    {server.field("host", uiText("bindHost"), "text", "0.0.0.0")}
-                    {server.field("port", uiText("port"), "number", "9800", { min: 1, max: 65535 })}
-                    {server.field("web_dir", uiText("webDirectory"), "text", uiText("optional"))}
-                    {server.check("debug", uiText("enableDebugEndpoints"), false)}
-                    <p className="dialog-body settings-note">
-                      {uiText("hostPortAndWebDirectoryChangesApply")}
-                    </p>
-                  </Surface>
-                  <Surface className="settings-group">
-                    <div className="settings-group-head">
-                      <strong>WebRTC / TURN</strong>
-                      {rtc.exists && (
-                        <button
-                          type="button"
-                          className="btn-secondary"
-                          onClick={() => rtc.replace(rtc.active ? null : undefined)}
-                        >
-                          {rtc.active ? uiText("remove") : uiText("undoRemoval")}
-                        </button>
-                      )}
                     </div>
-                    {(rtc.active || !rtc.exists) && (
-                      <>
-                        <p className="dialog-body settings-note">
-                          {uiText("leaveBlankToFallBackToEnvironment")}
-                        </p>
-                        {rtc.field(
-                          "stun",
-                          uiText("stunServer"),
-                          "text",
-                          "stun:stun.example.com:3478",
-                        )}
-                        {rtc.field(
-                          "turn_urls",
-                          uiText("turnUrls"),
-                          "text",
-                          "turns:turn.example.com:5349",
-                        )}
-                        {rtc.field("turn_key_id", uiText("turnKeyId"), "text", uiText("optional"))}
-                        {rtc.field("turn_key_api_token", uiText("turnKeyApiToken"), "password")}
-                        {rtc.field("turn_secret", uiText("turnSecret"), "password")}
-                      </>
-                    )}
-                  </Surface>
-                </>
-              )}
-            </>
-          )}
-          {snapshot && tab === "Node" && (
-            <>
-              {snapshot.harnesses && (
-                <HarnessSettings
-                  key={host}
-                  settings={snapshot.harnesses}
-                  version={snapshot.version}
-                  disabled={dirty || offline || saving || uncertain}
-                  refresh={async () =>
-                    setSnapshot(await request(host, undefined, AbortSignal.timeout(20000)))
-                  }
-                  apply={async (body) => {
-                    setSaving(true);
-                    try {
-                      setSnapshot(await request(host, body, AbortSignal.timeout(20000)));
-                    } finally {
-                      setSaving(false);
-                    }
-                  }}
-                />
-              )}
-              <Surface className="settings-group">
-                <div className="settings-group-head">
-                  <strong>{uiText("nodeRuntime")}</strong>
-                </div>
-                {node.check("portable", uiText("portableWorkspacesTakesEffectOnRestart"), false)}
-                {node.field(
-                  "idle_reap_sec",
-                  uiText("idleProcessReclaimSeconds0Disables"),
-                  "number",
-                  "0",
-                  { min: 0, max: 2147483 },
-                )}
-                {node.field("proxy", uiText("httpSProxy"), "text", "http://127.0.0.1:7897")}
-                {node.field(
-                  "codex_home",
-                  uiText("codexHomeDirectory"),
-                  "text",
-                  "~/.codex (env CODEX_HOME fallback)",
-                )}
-                {node.field(
-                  "pdfimages",
-                  uiText("pdfimagesExecutablePath"),
-                  "text",
-                  "Auto / env AGENT_TEAM_PDFIMAGES fallback",
-                )}
-                {node.field(
-                  "plugin_env_allowlist",
-                  uiText("pluginEnvAllowlistCommaSeparated"),
-                  "text",
-                  "e.g. MY_API_KEY, OTHER_VAR",
-                )}
-                {node.check("debug", uiText("enableDebugEndpoints"), false)}
-              </Surface>
-              <Surface className="settings-group">
-                <div className="settings-group-head">
-                  <strong>{uiText("harnessProxy")}</strong>
-                  {harnessProxy.exists && (
-                    <button
-                      type="button"
-                      className="btn-secondary"
-                      onClick={() => {
-                        if (harnessProxy.active) setProxyUrlModes({});
-                        harnessProxy.replace(harnessProxy.active ? null : undefined);
-                      }}
-                    >
-                      {harnessProxy.active ? uiText("remove") : uiText("undoRemoval")}
-                    </button>
-                  )}
-                </div>
-                {(harnessProxy.active || !harnessProxy.exists) && (
-                  <>
-                    <p className="dialog-body settings-note">
-                      {uiText("perHarnessProxyOverridesLeaveOnInherit")}
-                    </p>
-                    {HARNESS_PROXY_FIELDS.map(({ key, label }) => harnessProxyRow(key, label))}
-                    {harnessProxy.field(
-                      "no_proxy",
-                      uiText("bypassHostsCommaSeparated"),
-                      "text",
-                      "localhost, internal.example.com",
+                    {(levels.length > 0 || effort) && (
+                      <label className="dialog-field">
+                        <span>{uiText("reasoningEffort")}</span>
+                        <select
+                          value={effort}
+                          onChange={(e) => projects.update({ effort: e.target.value || null })}
+                        >
+                          <option value="">{uiText("modelDefault")}</option>
+                          {Array.from(new Set([...levels, effort].filter(Boolean))).map((l) => (
+                            <option key={l}>{l}</option>
+                          ))}
+                        </select>
+                      </label>
                     )}
                   </>
                 )}
-              </Surface>
-              <Surface className="settings-group">
-                <div className="settings-group-head">
-                  <strong>{uiText("liveBrowser")}</strong>
-                </div>
-                {liveBrowser.check("enabled", uiText("enableLiveBrowserStreaming"))}
-                {liveBrowser.field(
-                  "idle_seconds",
-                  uiText("closeIdleBrowserAfterSeconds"),
-                  "number",
-                  "300",
-                  { min: 15, max: 86400 },
+                {!host && (
+                  <>
+                    <Surface className="settings-group">
+                      {editor("workspace").field(
+                        "archive_after_days",
+                        uiText("archiveIdleWorkspacesAfterDays0Disables"),
+                        "number",
+                        "",
+                        { min: 0 },
+                      )}
+                      {server.field(
+                        "remote_uploads_url",
+                        uiText("remoteUploadsUrl"),
+                        "url",
+                        uiText("optional"),
+                      )}
+                      {server.field("host", uiText("bindHost"), "text", "0.0.0.0")}
+                      {server.field("port", uiText("port"), "number", "9800", {
+                        min: 1,
+                        max: 65535,
+                      })}
+                      {server.field("web_dir", uiText("webDirectory"), "text", uiText("optional"))}
+                      {server.check("debug", uiText("enableDebugEndpoints"), false)}
+                      <p className="dialog-body settings-note">
+                        {uiText("hostPortAndWebDirectoryChangesApply")}
+                      </p>
+                    </Surface>
+                    <Surface className="settings-group">
+                      <div className="settings-group-head">
+                        <strong>WebRTC / TURN</strong>
+                        {rtc.exists && (
+                          <button
+                            type="button"
+                            className="btn-secondary"
+                            onClick={() => rtc.replace(rtc.active ? null : undefined)}
+                          >
+                            {rtc.active ? uiText("remove") : uiText("undoRemoval")}
+                          </button>
+                        )}
+                      </div>
+                      {(rtc.active || !rtc.exists) && (
+                        <>
+                          <p className="dialog-body settings-note">
+                            {uiText("leaveBlankToFallBackToEnvironment")}
+                          </p>
+                          {rtc.field(
+                            "stun",
+                            uiText("stunServer"),
+                            "text",
+                            "stun:stun.example.com:3478",
+                          )}
+                          {rtc.field(
+                            "turn_urls",
+                            uiText("turnUrls"),
+                            "text",
+                            "turns:turn.example.com:5349",
+                          )}
+                          {rtc.field(
+                            "turn_key_id",
+                            uiText("turnKeyId"),
+                            "text",
+                            uiText("optional"),
+                          )}
+                          {rtc.field("turn_key_api_token", uiText("turnKeyApiToken"), "password")}
+                          {rtc.field("turn_secret", uiText("turnSecret"), "password")}
+                        </>
+                      )}
+                    </Surface>
+                  </>
                 )}
-                <p>{uiText("devicesCanDiscoverChromeOrEdgeAutomatically")}</p>
-              </Surface>
-              {sharesSection()}
-            </>
-          )}
-          {snapshot && tab === "Accounts" && (
-            <>
-              <p className="dialog-body">{uiText("localLoginStaysAvailableAddOtherClaude")}</p>
-              {credentials("accounts")}
-            </>
-          )}
-          {snapshot && tab === "Providers" && (
-            <>
-              {editor("cursor").field("api_key", uiText("cursorApiKey"), "password")}
-              <p className="dialog-body">{uiText("enterTheApiKeyAgainWhenChanging")}</p>
-              {credentials("providers")}
-            </>
-          )}
-          {snapshot && tab === "Browser" && (
-            <>
-              <label className="dialog-check">
-                <input
-                  type="checkbox"
-                  checked={browser.active}
-                  onChange={(e) =>
-                    browser.replace(
-                      e.target.checked
-                        ? browser.exists
-                          ? undefined
-                          : {}
-                        : browser.exists
-                          ? null
-                          : undefined,
-                    )
-                  }
-                />
-                {uiText("manageBrowserConnection")}
-              </label>
-              {browser.active && (
-                <>
-                  <p className="dialog-body">{uiText("useOneConnectionFieldOrLeaveAll")}</p>
-                  {browser.field("user_data_dir", uiText("userDataDirectory"))}
-                  {browser.field("socket", uiText("forwardedSocket"))}
-                  {browser.field(
-                    "ws_endpoint",
-                    uiText("websocketEndpoint"),
-                    "password",
-                    "ws:// or wss://",
+              </>
+            )}
+            {snapshot && tab === "Node" && (
+              <>
+                {snapshot.harnesses && (
+                  <HarnessSettings
+                    key={host}
+                    settings={snapshot.harnesses}
+                    version={snapshot.version}
+                    disabled={dirty || offline || saving || uncertain}
+                    refresh={async () =>
+                      setSnapshot(await request(host, undefined, AbortSignal.timeout(20000)))
+                    }
+                    apply={async (body) => {
+                      setSaving(true);
+                      try {
+                        setSnapshot(await request(host, body, AbortSignal.timeout(20000)));
+                      } finally {
+                        setSaving(false);
+                      }
+                    }}
+                  />
+                )}
+                <Surface className="settings-group">
+                  <div className="settings-group-head">
+                    <strong>{uiText("nodeRuntime")}</strong>
+                  </div>
+                  {node.check("portable", uiText("portableWorkspacesTakesEffectOnRestart"), false)}
+                  {node.field(
+                    "idle_reap_sec",
+                    uiText("idleProcessReclaimSeconds0Disables"),
+                    "number",
+                    "0",
+                    { min: 0, max: 2147483 },
                   )}
-                  {browser.field("token", uiText("endpointToken"), "password")}
-                  {browser.field("idle_timeout", uiText("idleTimeout"), "text", "30m")}
-                  {browser.check("background_new_pages", uiText("openNewPagesInBackground"))}
-                  {browser.check("redact_network_headers", uiText("redactNetworkHeaders"))}
-                </>
-              )}
-            </>
-          )}
-          {snapshot && tab === "Login" && (
-            <>
-              <p className="dialog-body">
-                {auth.exists
-                  ? uiText("loginEnabledManageTheSessionSecretOr")
-                  : uiText("loginIsDisabledSetAUsernameAnd")}
-              </p>
-              {auth.field("username", uiText("username"))}
-              {auth.field("password", uiText("password"), "password")}
-              {auth.field("max_age_days", uiText("sessionLifetimeDays"), "number", "30")}
-            </>
-          )}
-        </fieldset>
-        {!local && error && <div role="alert">{error}</div>}
-        <div className="dialog-actions">
-          {!centerSettings && (
-            <form
-              action="/logout"
-              method="post"
-              onSubmit={(event) => {
-                if (saving || !discard()) event.preventDefault();
-              }}
-            >
-              <button type="submit" className="btn-secondary" disabled={saving}>
-                {uiText("signOut")}
+                  {node.field("proxy", uiText("httpSProxy"), "text", "http://127.0.0.1:7897")}
+                  {node.field(
+                    "codex_home",
+                    uiText("codexHomeDirectory"),
+                    "text",
+                    "~/.codex (env CODEX_HOME fallback)",
+                  )}
+                  {node.field(
+                    "pdfimages",
+                    uiText("pdfimagesExecutablePath"),
+                    "text",
+                    "Auto / env AGENT_TEAM_PDFIMAGES fallback",
+                  )}
+                  {node.field(
+                    "plugin_env_allowlist",
+                    uiText("pluginEnvAllowlistCommaSeparated"),
+                    "text",
+                    "e.g. MY_API_KEY, OTHER_VAR",
+                  )}
+                  {node.check("debug", uiText("enableDebugEndpoints"), false)}
+                </Surface>
+                <Surface className="settings-group">
+                  <div className="settings-group-head">
+                    <strong>{uiText("harnessProxy")}</strong>
+                    {harnessProxy.exists && (
+                      <button
+                        type="button"
+                        className="btn-secondary"
+                        onClick={() => {
+                          if (harnessProxy.active) setProxyUrlModes({});
+                          harnessProxy.replace(harnessProxy.active ? null : undefined);
+                        }}
+                      >
+                        {harnessProxy.active ? uiText("remove") : uiText("undoRemoval")}
+                      </button>
+                    )}
+                  </div>
+                  {(harnessProxy.active || !harnessProxy.exists) && (
+                    <>
+                      <p className="dialog-body settings-note">
+                        {uiText("perHarnessProxyOverridesLeaveOnInherit")}
+                      </p>
+                      {HARNESS_PROXY_FIELDS.map(({ key, label }) => harnessProxyRow(key, label))}
+                      {harnessProxy.field(
+                        "no_proxy",
+                        uiText("bypassHostsCommaSeparated"),
+                        "text",
+                        "localhost, internal.example.com",
+                      )}
+                    </>
+                  )}
+                </Surface>
+                <Surface className="settings-group">
+                  <div className="settings-group-head">
+                    <strong>{uiText("liveBrowser")}</strong>
+                  </div>
+                  {liveBrowser.check("enabled", uiText("enableLiveBrowserStreaming"))}
+                  {liveBrowser.field(
+                    "idle_seconds",
+                    uiText("closeIdleBrowserAfterSeconds"),
+                    "number",
+                    "300",
+                    { min: 15, max: 86400 },
+                  )}
+                  <p>{uiText("devicesCanDiscoverChromeOrEdgeAutomatically")}</p>
+                </Surface>
+                {sharesSection()}
+              </>
+            )}
+            {snapshot && tab === "Accounts" && (
+              <>
+                <p className="dialog-body">{uiText("localLoginStaysAvailableAddOtherClaude")}</p>
+                {credentials("accounts")}
+              </>
+            )}
+            {snapshot && tab === "Providers" && (
+              <>
+                {editor("cursor").field("api_key", uiText("cursorApiKey"), "password")}
+                <p className="dialog-body">{uiText("enterTheApiKeyAgainWhenChanging")}</p>
+                {credentials("providers")}
+              </>
+            )}
+            {snapshot && tab === "Browser" && (
+              <>
+                <label className="dialog-check">
+                  <input
+                    type="checkbox"
+                    checked={browser.active}
+                    onChange={(e) =>
+                      browser.replace(
+                        e.target.checked
+                          ? browser.exists
+                            ? undefined
+                            : {}
+                          : browser.exists
+                            ? null
+                            : undefined,
+                      )
+                    }
+                  />
+                  {uiText("manageBrowserConnection")}
+                </label>
+                {browser.active && (
+                  <>
+                    <p className="dialog-body">{uiText("useOneConnectionFieldOrLeaveAll")}</p>
+                    {browser.field("user_data_dir", uiText("userDataDirectory"))}
+                    {browser.field("socket", uiText("forwardedSocket"))}
+                    {browser.field(
+                      "ws_endpoint",
+                      uiText("websocketEndpoint"),
+                      "password",
+                      "ws:// or wss://",
+                    )}
+                    {browser.field("token", uiText("endpointToken"), "password")}
+                    {browser.field("idle_timeout", uiText("idleTimeout"), "text", "30m")}
+                    {browser.check("background_new_pages", uiText("openNewPagesInBackground"))}
+                    {browser.check("redact_network_headers", uiText("redactNetworkHeaders"))}
+                  </>
+                )}
+              </>
+            )}
+            {snapshot && tab === "Login" && (
+              <>
+                <p className="dialog-body">
+                  {auth.exists
+                    ? uiText("loginEnabledManageTheSessionSecretOr")
+                    : uiText("loginIsDisabledSetAUsernameAnd")}
+                </p>
+                {auth.field("username", uiText("username"))}
+                {auth.field("password", uiText("password"), "password")}
+                {auth.field("max_age_days", uiText("sessionLifetimeDays"), "number", "30")}
+              </>
+            )}
+          </fieldset>
+          {!local && error && <div role="alert">{error}</div>}
+          <div className="dialog-actions">
+            {!centerSettings && (
+              <form
+                action="/logout"
+                method="post"
+                onSubmit={(event) => {
+                  if (saving || !discard()) event.preventDefault();
+                }}
+              >
+                <button type="submit" className="btn-secondary" disabled={saving}>
+                  {uiText("signOut")}
+                </button>
+              </form>
+            )}
+            {!local && error && (
+              <button
+                className="btn-secondary"
+                onClick={() => {
+                  if (discard()) {
+                    setSnapshot(undefined);
+                    setChanges([]);
+                    setProxyUrlModes({});
+                    setUncertain(false);
+                    setError("");
+                    setSaved(false);
+                    setRevision(revision + 1);
+                  }
+                }}
+              >
+                {uiText("reload")}
               </button>
-            </form>
-          )}
-          {!local && error && (
-            <button
-              className="btn-secondary"
-              onClick={() => {
-                if (discard()) {
-                  setSnapshot(undefined);
-                  setChanges([]);
-                  setProxyUrlModes({});
-                  setUncertain(false);
-                  setError("");
-                  setSaved(false);
-                  setRevision(revision + 1);
-                }
-              }}
-            >
-              {uiText("reload")}
+            )}
+            {!local && saved && <span role="status">{uiText("saved")}</span>}
+            <button className="btn-secondary" disabled={saving} onClick={close}>
+              {dirty && !local ? uiText("cancel") : uiText("close")}
             </button>
-          )}
-          {!local && saved && <span role="status">{uiText("saved")}</span>}
-          <button className="btn-secondary" disabled={saving} onClick={close}>
-            {dirty && !local ? uiText("cancel") : uiText("close")}
-          </button>
-          {!local && (
-            <button
-              className="btn-primary"
-              disabled={!dirty || saving || offline || uncertain}
-              onClick={() => void save()}
-            >
-              {saving ? uiText("saving") : uiText("saveChanges")}
-            </button>
-          )}
+            {!local && (
+              <button
+                className="btn-primary"
+                disabled={!dirty || saving || offline || uncertain}
+                onClick={() => void save()}
+              >
+                {saving ? uiText("saving") : uiText("saveChanges")}
+              </button>
+            )}
+          </div>
         </div>
       </div>
     </div>

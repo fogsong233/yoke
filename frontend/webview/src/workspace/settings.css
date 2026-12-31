@@ -1,43 +1,70 @@
-.settings-dialog {
-  width: 510px;
+.dialog.settings-dialog {
+  width: min(800px, calc(100vw - 24px));
+  height: min(680px, calc(100dvh - 24px));
+  padding: 0;
+  display: grid;
+  grid-template-columns: 166px minmax(0, 1fr);
+  grid-template-rows: minmax(0, 1fr);
+  overflow: hidden;
+  background: var(--bg-surface);
+}
+.settings-nav {
   display: flex;
   flex-direction: column;
+  padding: 16px 10px;
+  background: var(--bg-sidebar);
+  border-right: 1px solid var(--border-hairline);
+  overflow: auto;
 }
-.settings-dialog .dialog-title:focus {
+.settings-nav .dialog-title {
+  padding: 0 9px 16px;
+  font-size: var(--fs-body);
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.settings-nav .dialog-title:focus {
   outline: none;
 }
 .settings-tabs {
   display: flex;
-  flex-wrap: wrap;
-  overflow-x: auto;
-  gap: 4px;
-  border-bottom: 1px solid var(--border-strong);
-  padding-bottom: 10px;
+  flex-direction: column;
+  gap: 2px;
 }
 .settings-tabs button {
   font: inherit;
-  font-size: var(--fs-meta);
+  font-size: var(--fs-list);
+  text-align: start;
   color: var(--text-secondary);
   background: transparent;
   border: 0;
   cursor: pointer;
   border-radius: var(--radius-sm);
-  padding: 6px 9px;
+  padding: 7px 9px;
 }
 .settings-tabs button:hover {
   background: var(--bg-hover);
 }
 .settings-tabs button[aria-pressed="true"] {
-  background: var(--accent-soft);
-  color: var(--accent-hover);
+  background: var(--bg-active);
+  color: var(--text-primary);
+}
+.settings-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
 }
 .settings-content {
   min-width: 0;
-  height: min(366px, 52dvh);
+  min-height: 0;
+  flex: 1;
   overflow: auto;
   margin: 0;
-  padding: 16px 3px 0;
+  padding: 20px 24px;
   border: 0;
+}
+.settings-main > [role="alert"] {
+  padding: 0 16px;
 }
 .settings-content .dialog-body {
   margin: 0 0 14px;
@@ -193,18 +220,35 @@
   align-self: center;
 }
 .settings-dialog .dialog-actions {
+  margin: 0;
+  padding: 10px 16px;
+  border-top: 1px solid var(--border-hairline);
   flex-wrap: wrap;
 }
 .settings-dialog button:disabled {
   opacity: 0.5;
   cursor: default;
 }
-@media (max-width: 500px) {
-  .settings-dialog {
-    padding: 14px;
+@media (max-width: 650px) {
+  .dialog.settings-dialog {
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto minmax(0, 1fr);
   }
-  .settings-tabs button {
-    padding: 6px;
+  .settings-nav {
+    padding: 10px;
+    border-right: 0;
+    border-bottom: 1px solid var(--border-hairline);
+  }
+  .settings-nav .dialog-title {
+    padding: 0 6px 8px;
+  }
+  .settings-tabs {
+    flex-direction: row;
+    overflow: auto;
+    white-space: nowrap;
+  }
+  .settings-content {
+    padding: 14px;
   }
 }
 .peer-panel {

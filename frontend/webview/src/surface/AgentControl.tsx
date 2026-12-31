@@ -1,6 +1,8 @@
 import { t as uiText, useLocale } from "../i18n";
 import { useContext, useEffect, useState, useRef } from "react";
 import { matchesPermissionScope } from "yoke-wire/protocol/permissions";
+import { Icon } from "../ui/icons";
+import { Popover } from "../ui/overlays";
 import { SurfaceContext } from "./surface-context";
 import type { SurfaceInfo } from "./types";
 
@@ -16,6 +18,8 @@ export function AgentControl({
   useLocale();
   const { center, workspace, permissions } = useContext(SurfaceContext);
   const [selected, select] = useState("");
+  const [anchor, setAnchor] = useState<HTMLButtonElement>();
+  useEffect(() => setAnchor(undefined), [surface.controller, workspace?.id, surface.id, release]);
   const [pending, setPending] = useState(false);
   const awaiting = useRef<{ workspaceId: string; agentId: string } | undefined>(undefined);
   const [error, setError] = useState<string>();
@@ -136,60 +140,84 @@ export function AgentControl({
     }
   };
   return (
-    <div className="live-viewport-inputs">
-      <div className="live-viewport-tools">
-        <select
-          aria-label={uiText("controlAgent")}
-          value={member?.id ?? ""}
-          onChange={(event) => {
-            setError(undefined);
-            select(event.target.value);
-          }}
-          disabled={!!pending}
+    <>
+      <button
+        type="button"
+        title={uiText("chooseAgent")}
+        aria-expanded={!!anchor}
+        aria-haspopup="dialog"
+        onClick={(e) => setAnchor(anchor ? undefined : e.currentTarget)}
+      >
+        <Icon name="agent" />
+      </button>
+      {anchor && (
+        <Popover
+          label={uiText("chooseAgent")}
+          className="live-agent-menu"
+          anchor={anchor}
+          above
+          onClose={() => setAnchor(undefined)}
         >
-          <option value="">{uiText("chooseAgent")}</option>
-          {agents.map((agent) => (
-            <option key={agent.id} value={agent.id} disabled={agent.busy}>
-              {agent.name} · {workspace.name}
-              {agent.busy ? uiText("busy") : ""}
-            </option>
-          ))}
-        </select>
-        {pending || blocked ? (
-          <button type="button" disabled>
-            {pending ? uiText("waitingForApproval") : uiText("blocked")}
-          </button>
-        ) : (
-          <>
-            {permissions && (
-              <button
-                type="button"
-                disabled={disabled}
-                title={uiText("theAgentCanObserveThisTargetWithout")}
-                onClick={() => delegate(true)}
-              >
-                {uiText("allowReadOnly")}
+          <div className="live-viewport-tools">
+            <select
+              aria-label={uiText("controlAgent")}
+              value={member?.id ?? ""}
+              onChange={(event) => {
+                setError(undefined);
+                select(event.target.value);
+              }}
+              disabled={!!pending}
+            >
+              <option value="">{uiText("chooseAgent")}</option>
+              {agents.map((agent) => (
+                <option key={agent.id} value={agent.id} disabled={agent.busy}>
+                  {agent.name} · {workspace.name}
+                  {agent.busy ? uiText("busy") : ""}
+                </option>
+              ))}
+            </select>
+            {pending || blocked ? (
+              <button type="button" disabled>
+                {pending ? uiText("waitingForApproval") : uiText("blocked")}
               </button>
+            ) : (
+              <>
+                {permissions && (
+                  <button
+                    type="button"
+                    disabled={disabled}
+                    title={uiText("theAgentCanObserveThisTargetWithout")}
+                    onClick={() => delegate(true)}
+                  >
+                    {uiText("allowReadOnly")}
+                  </button>
+                )}
+                {!readOnly && (
+                  <button type="button" disabled={disabled} onClick={() => delegate(false)}>
+                    {release ? uiText("handOverToAgent") : uiText("allowAgent")}
+                  </button>
+                )}
+              </>
             )}
-            {!readOnly && (
-              <button type="button" disabled={disabled} onClick={() => delegate(false)}>
-                {release ? uiText("handOverToAgent") : uiText("allowAgent")}
-              </button>
-            )}
-          </>
-        )}
-      </div>
-      <span className="live-viewport-hint">
-        {error ??
-          (blocked
-            ? uiText("viewingThisTargetIsBlockedByA")
-            : member?.busy
-              ? uiText("waitForTheAgentToFinishOr")
-              : readOnly
-                ? uiText("readOnlyTheAgentCanObserveThis")
-                : uiText("nextTurnUpTo5MinSend"))}
-      </span>
-    </div>
+          </div>
+          <span className="live-viewport-hint">
+            {error ??
+              (blocked
+                ? uiText("viewingThisTargetIsBlockedByA")
+                : member?.busy
+                  ? uiText("waitForTheAgentToFinishOr")
+                  : readOnly
+                    ? uiText("readOnlyTheAgentCanObserveThis")
+                    : uiText("nextTurnUpTo5MinSend"))}
+          </span>
+        </Popover>
+      )}
+      {!anchor && (pending || error) && (
+        <span role="status" className="live-viewport-hint">
+          {error ?? uiText("waitingForApproval")}
+        </span>
+      )}
+    </>
   );
 }
 

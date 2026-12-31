@@ -4,6 +4,9 @@ import type { StudioProps } from "./types";
 import type { useProjects } from "./useProjects";
 import { useChangesView } from "../panels/ChangesTree";
 import { Resources, type useTreeHandles } from "../panels/Resources";
+import { Devices } from "../panels/Devices";
+import { UsagePanel, UsageIcon } from "../usage/UsagePanel";
+import { DeviceIcon } from "../usage/DeviceLoad";
 import { Projects } from "../panels/Projects";
 import { Sessions } from "../panels/Sessions";
 import { tabTitle } from "../panels/ContentView";
@@ -97,7 +100,16 @@ export function useNavigation(options: Options) {
   const group = projects.active;
   const project = group?.project;
   const canBind = !!project && project.archivedAt == null;
-  const showDevices = () => open({ kind: "devices" });
+  const showDevices = () => open({ kind: "panel", panel: "devices" });
+  const [selection, selectDevice] = useState<string>();
+  const deviceId =
+    server.hosts.find((h) => h.id === selection)?.id ?? session.device?.id ?? server.hosts[0]?.id;
+  const usage = { server, session, targetAgent: app.controllers.composer.targetAgent };
+  function panelIcon(panel: PanelName) {
+    if (panel === "devices") return <DeviceIcon server={server} deviceId={deviceId} />;
+    if (panel === "usage") return <UsageIcon {...usage} />;
+    return null;
+  }
   const key = (panel: PanelName) => JSON.stringify([panel === "projects" ? "" : group?.key, panel]);
   function filter(panel: PanelName, value?: string) {
     set((current) => {
@@ -109,6 +121,7 @@ export function useNavigation(options: Options) {
   }
   function actions(tab: Extract<Tab, { kind: "panel" }>) {
     const { panel } = tab;
+    if (panel === "usage" || panel === "devices") return null;
     const handles = panel === "changes" ? changes : files;
     const label = tabTitle(tab, app);
     function refresh() {
@@ -155,15 +168,14 @@ export function useNavigation(options: Options) {
   }
   function menu(tab: Tab) {
     if (tab.kind !== "panel") return [];
-    if (tab.panel === "projects") return [];
+    if (tab.panel === "projects" || tab.panel === "usage" || tab.panel === "devices") return [];
     if (tab.panel === "sessions")
       return [
         {
           label: uiText("newChat"),
           run: tree.startConversation,
-          disabled: !server.connected || !tree.canCreateConversation,
+          disabled: !server.connected,
         },
-        { label: uiText("newWorkspace"), run: tree.onCreateWorkspace, disabled: !server.connected },
         { label: uiText("newProject"), run: tree.startProject, disabled: !server.connected },
         {
           label: uiText("myMessages"),
@@ -199,6 +211,11 @@ export function useNavigation(options: Options) {
   }
   function render(tab: Extract<Tab, { kind: "panel" }>) {
     const { panel } = tab;
+    if (panel === "usage") return <UsagePanel {...usage} />;
+    if (panel === "devices")
+      return (
+        <Devices app={app} deviceId={deviceId} selectDevice={selectDevice} openChat={openSession} />
+      );
     const id = key(panel);
     const query = filters.get(id);
     const handles = panel === "changes" ? changes : files;
@@ -254,5 +271,5 @@ export function useNavigation(options: Options) {
       </PanelBody>
     );
   }
-  return { render, actions, menu };
+  return { render, actions, menu, panelIcon };
 }

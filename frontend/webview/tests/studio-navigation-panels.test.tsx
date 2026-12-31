@@ -153,7 +153,7 @@ it("groups by local activity date, identifies the busy agent and keeps archived 
   expect(within(current).getByLabelText("2 unread")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: /Review\s*Tablet/ }));
   expect(open).toHaveBeenCalledWith("idle");
-  fireEvent.click(screen.getByRole("button", { name: "Archive workspace" }));
+  fireEvent.click(screen.getByRole("button", { name: "Archive chat" }));
   expect(archive).toHaveBeenCalledWith("idle");
   const toggle = screen.getByRole("button", { name: /Archived/ });
   expect(screen.queryByText("History")).toBeNull();
@@ -164,7 +164,7 @@ it("groups by local activity date, identifies the busy agent and keeps archived 
   expect(screen.queryByText("History")).toBeNull();
   const restored = screen.getByRole("button", { current: true });
   fireEvent.click(toggle);
-  fireEvent.click(screen.getByRole("button", { name: "Restore workspace" }));
+  fireEvent.click(screen.getByRole("button", { name: "Restore chat" }));
   expect(restore).toHaveBeenCalledWith("History");
   expect(screen.getByRole("button", { current: true })).toBe(restored);
   act(() => setLanguage("zh-CN"));

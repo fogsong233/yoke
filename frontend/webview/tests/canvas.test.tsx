@@ -26,7 +26,7 @@ function Harness({
   return (
     <>
       <button onClick={() => canvas.open({ kind: "tasks" })}>Tasks source</button>
-      <button onClick={() => canvas.open({ kind: "devices" })}>Devices source</button>
+      <button onClick={() => canvas.open(desktop)}>Screen source</button>
       <button onClick={() => canvas.open({ kind: "board", projectId: "project" })}>
         Board source
       </button>
@@ -71,7 +71,7 @@ function drag(from: HTMLElement, x: number, y: number, to: HTMLElement = documen
 it("handles wheel overflow, keyboard context menus, middle close and pin protection", () => {
   const closed = vi.fn();
   render(<Harness closed={closed} />);
-  for (const title of ["Tasks", "Devices", "Board"]) source(title);
+  for (const title of ["Tasks", "Screen", "Board"]) source(title);
   const strip = screen.getByRole("tablist");
   Object.defineProperties(strip, { scrollWidth: { value: 320 }, clientWidth: { value: 200 } });
   fireEvent.wheel(strip, { deltaY: 35 });
@@ -85,8 +85,8 @@ it("handles wheel overflow, keyboard context menus, middle close and pin protect
   expect(task.isConnected).toBe(true);
   fireEvent.contextMenu(tab("board"));
   menu("Close to the Left");
-  expect(closed).toHaveBeenLastCalledWith([expect.objectContaining({ kind: "devices" })]);
-  expect(screen.queryByRole("tab", { name: "devices" })).toBeNull();
+  expect(closed).toHaveBeenLastCalledWith([expect.objectContaining({ kind: "screen" })]);
+  expect(screen.queryByRole("tab", { name: "screen" })).toBeNull();
   fireEvent.contextMenu(tab("board"));
   menu("Close All");
   expect(screen.getAllByRole("tab")).toEqual([task]);
@@ -105,10 +105,10 @@ it("isolates tabs and pins by project and perspective and reuses destinations", 
   menu("Pin");
   rerender(<Harness scope="b" />);
   expect(screen.queryByRole("tab")).toBeNull();
-  source("Devices");
+  source("Screen");
   rerender(<Harness />);
   expect(screen.getByRole("tab", { name: "tasks", selected: true })).toBeTruthy();
-  expect(screen.queryByRole("tab", { name: "devices" })).toBeNull();
+  expect(screen.queryByRole("tab", { name: "screen" })).toBeNull();
   rerender(<Harness scope="agent" initial={chat} />);
   expect(screen.getAllByRole("tab")).toEqual([tab("Alice")]);
 });
@@ -197,7 +197,7 @@ it("skips unsupported saved tabs and broken branches without dropping valid peer
   );
   const restored = renderHook(() => useCanvas("a"));
   expect(restored.result.current.tabs).toMatchObject([
-    { kind: "devices", pinned: true },
+    { kind: "panel", panel: "devices", pinned: true },
     { kind: "tasks" },
   ]);
   expect(restored.result.current.maximized).toBe(false);
@@ -208,19 +208,19 @@ it("keeps chat mounted during adjacent opens and nested split, zooms and locally
   render(<Harness initial={chat} activate={activate} />);
   const chatPanel = screen.getByRole("tabpanel", { name: "Alice" });
   source("File");
-  source("Devices");
+  source("Screen");
   expect(screen.getAllByRole("tabpanel")).toHaveLength(2);
   expect(screen.getByRole("tabpanel", { name: "Alice" })).toBe(chatPanel);
-  fireEvent.contextMenu(tab("devices"));
+  fireEvent.contextMenu(tab("screen"));
   menu("Split down");
   expect(screen.getAllByRole("tablist")).toHaveLength(3);
   expect(screen.getByRole("tabpanel", { name: "Alice" })).toBe(chatPanel);
-  fireEvent.doubleClick(tab("devices"));
+  fireEvent.doubleClick(tab("screen"));
   expect(screen.getAllByRole("tablist")).toHaveLength(1);
   expect(screen.getByRole("button", { name: "Restore groups" })).toBeTruthy();
-  fireEvent.doubleClick(tab("devices"));
+  fireEvent.doubleClick(tab("screen"));
   expect(screen.getAllByRole("tablist")).toHaveLength(3);
-  fireEvent.contextMenu(tab("devices"));
+  fireEvent.contextMenu(tab("screen"));
   menu("Merge with adjacent group");
   expect(screen.getAllByRole("tablist")).toHaveLength(2);
   expect(within(screen.getByRole("region", { name: "Group 1" })).getAllByRole("tab")).toHaveLength(

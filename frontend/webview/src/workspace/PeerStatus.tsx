@@ -54,7 +54,7 @@ export function PeerStatus({
   return (
     <div className="peer-panel">
       <label className="dialog-field">
-        <span>{uiText("workspace")}</span>
+        <span>{uiText("chat")}</span>
         <select value={workspace?.id ?? ""} onChange={(e) => setChoice(e.target.value)}>
           {!workspace && (
             <option value="" disabled>

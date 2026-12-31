@@ -178,7 +178,7 @@ export function FollowControls({
         disabled={!selection || selection.kind === "panel"}
         onClick={() => choose(undefined, selection)}
       />
-      <Tool label={uiText("workspace")} icon="close" onClick={() => choose()} />
+      <Tool label={uiText("stopFollowing")} icon="close" onClick={() => choose()} />
     </div>
   );
 }

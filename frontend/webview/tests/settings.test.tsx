@@ -270,7 +270,7 @@ it("edits node runtime, shares, harness proxy 3-state values, and live browser i
   fireEvent.click(screen.getByRole("button", { name: "Node" }));
 
   // Boolean defaults are false (not true).
-  const portable = screen.getByLabelText<HTMLInputElement>(/Portable workspaces/);
+  const portable = screen.getByLabelText<HTMLInputElement>(/Portable chats/);
   const debug = screen.getByLabelText<HTMLInputElement>("Enable debug endpoints");
   const liveBrowser = screen.getByLabelText<HTMLInputElement>("Enable live browser streaming");
   expect(portable.checked).toBe(false);

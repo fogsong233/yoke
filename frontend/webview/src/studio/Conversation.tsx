@@ -146,7 +146,7 @@ export function Conversation({
         <StreamView {...app} workspace={ws} />
       </TraceOpenContext.Provider>
       {active ? (
-        <Composer {...app} />
+        <Composer key={ws.id} {...app} />
       ) : (
         <button type="button" className="reply-here" onClick={() => session.openWorkspace(owner)}>
           {uiText("replyIn") + " "}

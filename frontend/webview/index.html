@@ -18,6 +18,9 @@
       :root[data-theme="light"]:has(#root:empty) {
         background: #eff1f4;
       }
+      :root[style]:has(#root:empty) {
+        background: var(--bg-rail);
+      }
     </style>
     <script>
       // Paint the same rail as ui/colorMode before the bundle loads.
@@ -31,7 +34,17 @@
             ? prefs.theme === "light" || (prefs.theme === "bloom" && prefs.night !== true)
             : window.matchMedia?.("(prefers-color-scheme: light)").matches;
         document.documentElement.dataset.theme = light ? "light" : "dark";
-        document.querySelector('meta[name="theme-color"]').content = light ? "#eff1f4" : "#0d1117";
+        let rail = light ? "#eff1f4" : "#0d1117";
+        try {
+          const surface = JSON.parse(localStorage.getItem("yoke.studio.appearance"))?.[
+            light ? "light" : "dark"
+          ]?.surface;
+          if (typeof surface === "string" && /^#[0-9a-f]{6}$/i.test(surface)) {
+            rail = surface;
+            document.documentElement.style.setProperty("--bg-rail", rail);
+          }
+        } catch {}
+        document.querySelector('meta[name="theme-color"]').content = rail;
       }
     </script>
     <meta name="mobile-web-app-capable" content="yes" />

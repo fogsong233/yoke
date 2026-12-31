@@ -510,7 +510,7 @@ describe("cross-device and task-workspace file links in App", () => {
     fireEvent.click(index.getByRole("button", { name: "Temporary chats" }));
     expect(screen.getByRole("tab", { name: "soloTask", selected: true })).toBeTruthy();
     fireEvent.click(screen.getByText("notes/plan.md"));
-    expect(await screen.findByText("The file browser needs a directory workspace.")).toBeTruthy();
+    expect(await screen.findByText("Choose a chat with a folder to browse files.")).toBeTruthy();
   });
 
   it("keeps deep-linked cross-device files open in a task workspace and notifies when OS has no workspace", async () => {
@@ -534,7 +534,7 @@ describe("cross-device and task-workspace file links in App", () => {
     );
     fireEvent.click(screen.getByText("other"));
     expect(
-      (await screen.findAllByText("No online directory workspace can open this path.")).length,
+      (await screen.findAllByText("No online chat has access to this folder.")).length,
     ).toBeGreaterThan(0);
     expect(requested.some((r) => r.path === "/home/only/linux.ts")).toBe(false);
   });

@@ -1,5 +1,13 @@
 import { matches, type Content, type Tab } from "./content";
 
+export const dockSize = {
+  left: 222,
+  projects: 144,
+  sessions: 240,
+  usage: 316,
+  devices: 408,
+} as const;
+
 export type Group = { kind: "group"; id: number; tabs: Tab[]; active?: string };
 export type Split = {
   kind: "split";
