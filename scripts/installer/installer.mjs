@@ -16,6 +16,7 @@ import {
   renameSync,
   rmSync,
   rmdirSync,
+  statSync,
   symlinkSync,
   unlinkSync,
   writeFileSync,
@@ -38,7 +39,11 @@ const ps = windows
   ? join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
   : "";
 const winArgs = ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"];
-const semver = /^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$/;
+const integer = "(?:0|[1-9][0-9]*)";
+const prerelease = `(?:${integer}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)`;
+const semver = new RegExp(
+  `^(${integer})\\.(${integer})\\.(${integer})(?:-(${prerelease}(?:\\.${prerelease})*))?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$`,
+);
 const launcher = windows ? "yoke.cmd" : "yoke";
 
 function execute(file, args, capture = false) {
@@ -59,8 +64,79 @@ function bootstrap(action, ...args) {
 }
 function version() {
   const value = readJson(join(runtime, "package.json")).version;
-  if (typeof value !== "string" || !semver.test(value)) throw Error("Invalid version");
+  parseVersion(value);
   return value;
+}
+export function parseVersion(value) {
+  const parts = typeof value === "string" && semver.exec(value);
+  if (!parts || parts[0] !== value) throw Error("Invalid version");
+  return { core: parts.slice(1, 4).map(BigInt), pre: parts[4]?.split(".") ?? [] };
+}
+function newer(release, current) {
+  for (let i = 0; i < 3; i++) {
+    if (release.core[i] !== current.core[i]) return release.core[i] > current.core[i];
+  }
+  if (!release.pre.length || !current.pre.length) return release.pre.length < current.pre.length;
+  for (let i = 0; i < Math.min(release.pre.length, current.pre.length); i++) {
+    const a = release.pre[i];
+    const b = current.pre[i];
+    if (a === b) continue;
+    const aNumber = /^[0-9]+$/.test(a);
+    const bNumber = /^[0-9]+$/.test(b);
+    if (aNumber && bNumber) return BigInt(a) > BigInt(b);
+    if (aNumber !== bNumber) return bNumber;
+    return a > b;
+  }
+  return release.pre.length > current.pre.length;
+}
+
+function releaseSource(source) {
+  if (/^https:\/\//i.test(source)) {
+    const url = new URL(source);
+    if (url.username || url.password || url.search || url.hash)
+      throw Error("Invalid release source");
+    return url.href;
+  }
+  if (source.includes("://")) throw Error("Remote releases require HTTPS");
+  return resolve(source);
+}
+
+function latestVersion(source) {
+  if (source.endsWith(".tar.gz")) return;
+  if (source.startsWith("https://")) {
+    const curl = windows ? join(process.env.SystemRoot, "System32", "curl.exe") : "curl";
+    const result = spawnSync(
+      curl,
+      [
+        "--disable",
+        "--fail",
+        "--silent",
+        "--show-error",
+        "--location",
+        "--proto",
+        "=https",
+        "--proto-redir",
+        "=https",
+        "--max-time",
+        "10",
+        "--max-filesize",
+        "4096",
+        `${source.replace(/\/+$/, "")}/LATEST`,
+      ],
+      { encoding: "utf8", windowsHide: true, maxBuffer: 8192 },
+    );
+    if (result.error || result.status !== 0) throw Error("Release version download failed");
+    return result.stdout.trim();
+  }
+  const pointer = join(source, "LATEST");
+  const info = statSync(pointer, { throwIfNoEntry: false });
+  if (!info && existsSync(join(source, "runtime", "installer.mjs"))) {
+    const latest = readJson(join(source, "runtime", "package.json")).version;
+    parseVersion(latest);
+    return latest;
+  }
+  if (!info?.isFile() || info.size > 4096) throw Error("Invalid LATEST release file");
+  return readFileSync(pointer, "utf8").trim();
 }
 function readJson(path) {
   return JSON.parse(readFileSync(path, "utf8"));
@@ -111,11 +187,12 @@ function owned(root) {
   if (
     state.product !== "Yoke" ||
     typeof state.owner !== "string" ||
-    !semver.test(state.version) ||
+    typeof state.version !== "string" ||
     !["desktop", "cli"].includes(state.mode) ||
     typeof state.source !== "string"
   )
     throw Error("Invalid installation record");
+  parseVersion(state.version);
   const versions = join(root, "versions");
   plainDirectory(versions);
   plainDirectory(join(root, "bin"));
@@ -421,7 +498,7 @@ async function install(args) {
   if (values.version && values.version !== requested) throw Error("Unexpected release version");
   const mode = values["cli-only"] ? "cli" : "desktop";
   const origin = values.source ?? payload;
-  const source = origin.startsWith("https:") ? new URL(origin).href : resolve(origin);
+  const source = releaseSource(origin);
   const digest =
     values.digest ??
     createHash("sha256")
@@ -550,17 +627,29 @@ function update(args) {
     options: { version: { type: "string" }, source: { type: "string" } },
   });
   const option = (name) => (windows ? "-" + name : "--" + name.toLowerCase());
+  if (values.version !== undefined) parseVersion(values.version);
   const file = join(runtime, windows ? "install.ps1" : "install.sh");
   execute(windows ? ps : "/bin/sh", [
     ...(windows ? winArgs : []),
     file,
     option("Source"),
-    values.source ?? state.source,
+    releaseSource(values.source ?? state.source),
     windows ? "-InstallDir" : "--install-dir",
     root,
     ...(values.version ? [option("Version"), values.version] : []),
     ...(state.mode === "cli" ? [windows ? "-CliOnly" : "--cli-only"] : []),
   ]);
+}
+
+function checkUpdate(args) {
+  const { state } = installed();
+  const { values } = parseArgs({ args, options: { current: { type: "string" } } });
+  const current = parseVersion(values.current ?? version());
+  const latest = latestVersion(releaseSource(state.source));
+  if (latest === undefined) return { kind: "noUpdateSource" };
+  return newer(parseVersion(latest), current)
+    ? { kind: "managedUpdate", version: latest }
+    : { kind: "upToDate" };
 }
 function removeAutostart(root) {
   if (windows) {
@@ -631,6 +720,9 @@ async function main([command, ...args]) {
     }
     case "update":
       return update(args);
+    case "check-update":
+      console.log(JSON.stringify(checkUpdate(args)));
+      return;
     case "uninstall":
       return uninstall(args);
     case "desktop": {

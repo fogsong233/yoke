@@ -33,7 +33,6 @@ pub enum UiError {
     ReadDirectoryFailed,
     SaveInstallFailed,
     ReadInstallFailed,
-    InstalledUpdaterRequired,
     InstallerFailed,
     #[cfg_attr(any(target_os = "linux", target_os = "windows"), allow(dead_code))]
     UnsupportedServicePlatform,
