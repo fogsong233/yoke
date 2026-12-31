@@ -79,9 +79,18 @@ async function remoteSocket(browser, profile, t) {
     };
     child.stdout.on("data", parse);
     child.stderr.on("data", parse);
-    void closed.then(([code]) => {
+    void closed.then(([code, signal]) => {
       clearTimeout(deadline);
-      reject(new Error(browser + " exited before connecting (" + code + ")"));
+      const detail = buffer.trim().slice(-400);
+      reject(
+        new Error(
+          browser +
+            " exited before connecting (" +
+            (code ?? signal) +
+            ")" +
+            (detail ? ": " + detail : ""),
+        ),
+      );
     }, reject);
   });
   const socket = new WebSocket(endpoint);

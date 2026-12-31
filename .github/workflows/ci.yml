@@ -45,6 +45,11 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends ffmpeg libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libx11-dev libxtst-dev libxcb1-dev
+      - name: Allow headless Edge user namespaces on Ubuntu 24.04
+        run: |
+          if sysctl -n kernel.apparmor_restrict_unprivileged_userns >/dev/null 2>&1; then
+            sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          fi
       - run: npm ci
       - run: npm ci --prefix frontend/desktop
       - run: npm run gate -- --all --base "$(git rev-parse HEAD^1)" --out .yoke/gate-reports/ci-linux.json

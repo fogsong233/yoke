@@ -428,6 +428,16 @@ async function main() {
     } finally {
       await rm(temporary, { force: true });
     }
+    if (!report.passed) {
+      const summary = steps
+        .filter((step) => step.status !== "passed")
+        .map(
+          (step) =>
+            `${step.id}(${step.status}${step.exitCode !== null ? `,exit=${step.exitCode}` : ""}${step.error ? `,${step.error}` : ""})`,
+        )
+        .join(", ");
+      console.error(`[gate] failed steps: ${summary}`);
+    }
     console.log(`[gate] ${report.passed ? "passed" : "failed"} — ${output}`);
     process.exitCode = report.passed ? 0 : 1;
   } finally {

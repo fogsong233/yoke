@@ -284,8 +284,9 @@ for (const [name, args] of browsers) {
       browser.stderr.on("data", (chunk) => logs.push(chunk.toString()));
       const actual = await Promise.race([
         result.promise,
-        closed.then(([code]) => {
-          throw Error(name + " exited: " + code);
+        closed.then(([code, signal]) => {
+          const detail = logs.join("").trim().slice(-400);
+          throw Error(name + " exited: " + (code ?? signal) + (detail ? ": " + detail : ""));
         }),
         wait(15_000, undefined, { ref: false }).then(() => {
           throw Error(name + " did not complete the view: " + logs.join(""));
