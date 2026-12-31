@@ -1,17 +1,41 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const keys = { Tab: [9, "\uE004"], Enter: [13, "\uE007"], Escape: [27, "\uE00C"] };
+const windows = process.platform === "win32";
+const browserExecutables = {
+  Edge:
+    process.env.YOKE_EDGE ??
+    (windows ? "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe" : "microsoft-edge"),
+  Firefox:
+    process.env.YOKE_FIREFOX ??
+    (windows ? "C:/Program Files/Mozilla Firefox/firefox.exe" : "firefox"),
+};
+
+export function launchBrowser(name, args, profile, t, options) {
+  const child = spawn(browserExecutables[name], args, {
+    windowsHide: true,
+    ...options,
+    env: { ...process.env, ...options.env, TEMP: profile, TMP: profile, TMPDIR: profile },
+  });
+  const closed = once(child, "close");
+  t.after(async () => {
+    if (child.pid && child.exitCode === null && child.signalCode === null) child.kill();
+    try {
+      await closed;
+    } finally {
+      await rm(profile, { recursive: true, force: true, maxRetries: 5 });
+    }
+  });
+  return { child, closed };
+}
 
 async function remoteSocket(browser, profile, t) {
   const edge = browser === "Edge";
-  const executable = edge
-    ? (process.env.YOKE_EDGE ?? "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe")
-    : (process.env.YOKE_FIREFOX ?? "C:/Program Files/Mozilla Firefox/firefox.exe");
   if (!edge) {
     await writeFile(join(profile, "user.js"), 'user_pref("app.normandy.enabled", false);\n');
   }
@@ -33,14 +57,8 @@ async function remoteSocket(browser, profile, t) {
         "--profile",
         profile,
       ];
-  const child = spawn(executable, args, {
-    windowsHide: true,
+  const { child, closed } = launchBrowser(browser, args, profile, t, {
     env: edge ? process.env : { ...process.env, MOZ_REMOTE_ALLOW_SYSTEM_ACCESS: "1" },
-  });
-  const exited = once(child, "exit");
-  t.after(async () => {
-    if (child.exitCode === null) child.kill();
-    await exited;
   });
   const endpoint = await new Promise((resolve, reject) => {
     const deadline = setTimeout(
@@ -61,7 +79,7 @@ async function remoteSocket(browser, profile, t) {
     };
     child.stdout.on("data", parse);
     child.stderr.on("data", parse);
-    void exited.then(([code]) => {
+    void closed.then(([code]) => {
       clearTimeout(deadline);
       reject(new Error(browser + " exited before connecting (" + code + ")"));
     }, reject);

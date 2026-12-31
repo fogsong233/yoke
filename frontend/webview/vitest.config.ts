@@ -15,7 +15,7 @@ export default defineConfig({
       include: [
         /(?:project\/board|ui\/(?:design|surface|YokeLogo))\.css/,
         /(?:devices\/device-picker|plugin\/plugin|panels\/previews|usage\/usage)\.css/,
-        /(?:ui\/dialogs|workspace\/settings|chat\/stream|studio\/studio)\.css/,
+        /(?:ui\/dialogs|workspace\/settings|chat\/stream|studio\/studio|layout\/canvas)\.css/,
         /sarasa-mono-sc\/[\w-]+\/result\.css/,
       ],
     },

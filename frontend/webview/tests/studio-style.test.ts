@@ -9,6 +9,7 @@ import dialogs from "../src/ui/dialogs.css?raw";
 import settings from "../src/workspace/settings.css?raw";
 import stream from "../src/chat/stream.css?raw";
 import studio from "../src/studio/studio.css?raw";
+import canvas from "../src/layout/canvas.css?raw";
 
 it("keeps the current picker, embeds, canvas dialogs and appearance controls free of retired branches", () => {
   expect(devices).toContain(".device-online::before");
@@ -48,4 +49,10 @@ it("keeps the compact chrome and GitHub Dark work surfaces in sync", () => {
 
 it("uses a more specific rule than the generic popover for Usage padding", () => {
   expect(usage).toMatch(/\.ui-popover\.usage-details\s*\{[^}]*padding:\s*10px 12px 12px;/);
+});
+
+it("limits hover-only canvas controls to wide layouts", () => {
+  expect(canvas).toMatch(
+    /@media \(hover: hover\) and \(pointer: fine\) and \(width >= 760px\)\s*\{[^{}]*\.canvas-group[^{}]*\.canvas-tool[^{}]*\{\s*opacity: 0;/,
+  );
 });

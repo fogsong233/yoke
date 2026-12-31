@@ -281,7 +281,7 @@ async function fixture(t) {
     if (pathname === "/test-language") {
       res.writeHead(200, { "Content-Type": "text/html" });
       return res.end(
-        '<script>localStorage.setItem("yoke.language","en")</script><body>ready</body>',
+        '<link rel="icon" href="/yoke-icon.svg"><script>localStorage.setItem("yoke.language","en")</script><body>ready</body>',
       );
     }
     if (pathname === "/api/settings") return json({ groups: [], revision: "local" });

@@ -1,7 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { once } from "node:events";
 import { mkdtemp, readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
@@ -9,6 +7,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
 import { webAppFrameHeaders, webAppFramePath } from "yoke-wire/protocol/web-app-frame";
+import { launchBrowser } from "./headless-drivers.mjs";
 
 const [shell, html, runtime] = await Promise.all(
   [
@@ -191,7 +190,6 @@ function host(source, bundle, framePath) {
 const browsers = [
   [
     "Edge",
-    process.env.YOKE_EDGE ?? "C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
     (profile) => [
       "--headless=new",
       "--disable-background-networking",
@@ -201,12 +199,11 @@ const browsers = [
   ],
   [
     "Firefox",
-    process.env.YOKE_FIREFOX ?? "C:/Program Files/Mozilla Firefox/firefox.exe",
     (profile) => ["--headless", "--no-remote", "--wait-for-browser", "--profile", profile],
   ],
 ];
 
-for (const [name, executable, args] of browsers) {
+for (const [name, args] of browsers) {
   test(
     name + " renders the approved DOM and denies outbound connections",
     { timeout: 20_000 },
@@ -274,16 +271,20 @@ for (const [name, executable, args] of browsers) {
         server.close();
       });
       const profile = await mkdtemp(join(tmpdir(), "yoke-" + name.toLowerCase() + "-"));
-      const browser = spawn(executable, [...args(profile), origin], {
-        windowsHide: true,
-        stdio: ["ignore", "ignore", "pipe"],
-      });
+      const { child: browser, closed } = launchBrowser(
+        name,
+        [...args(profile), origin],
+        profile,
+        t,
+        {
+          stdio: ["ignore", "ignore", "pipe"],
+        },
+      );
       const logs = [];
       browser.stderr.on("data", (chunk) => logs.push(chunk.toString()));
-      t.after(() => browser.kill());
       const actual = await Promise.race([
         result.promise,
-        once(browser, "exit").then(([code]) => {
+        closed.then(([code]) => {
           throw Error(name + " exited: " + code);
         }),
         wait(15_000, undefined, { ref: false }).then(() => {
