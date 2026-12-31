@@ -12,7 +12,7 @@ export async function processGroups(agyPid: number) {
       "-NoProfile",
       "-NonInteractive",
       "-Command",
-      `$all=Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CreationDate
+      `$all=@(([wmisearcher]'SELECT ProcessId,ParentProcessId,Name,CreationDate FROM Win32_Process').Get())
     $all | Where-Object { $_.ParentProcessId -eq ${agyPid} -and $_.Name -eq 'bash.exe' } |
       Sort-Object CreationDate,ProcessId | ForEach-Object {
         $id = $_.ProcessId
@@ -20,7 +20,7 @@ export async function processGroups(agyPid: number) {
         "$id $children"
       }`,
     ],
-    { windowsHide: true, timeout: 5000 },
+    { windowsHide: true, timeout: 15_000 },
   );
   const leaders = new Map<number, number>();
   const table = execFileSync("ps.exe", ["-l"], { windowsHide: true, encoding: "utf8" });

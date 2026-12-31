@@ -560,7 +560,7 @@ describe("AgySession", () => {
         }
       }
     },
-    process.platform === "win32" ? 20_000 : undefined,
+    process.platform === "win32" ? 30_000 : undefined,
   );
 
   it("counts a turn's input apart from its cached reads, as agy reports them", async () => {
