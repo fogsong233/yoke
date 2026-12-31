@@ -70,7 +70,15 @@ param([string]$Source, [string]$Version, [string]$InstallDir, [string]$DataDir, 
             Copy-YokeRelease $archive $tar -Archive
             [Console]::Error.WriteLine('Yoke: Verifying SHA-256')
             $digest = [IO.File]::ReadAllText((Join-Path $work 'digest')).Trim()
-            if ($digest -cnotmatch '^[a-f0-9]{64}$' -or (Get-FileHash -LiteralPath $tar -Algorithm SHA256).Hash -ne $digest) {
+            $sha256 = [Security.Cryptography.SHA256]::Create()
+            $stream = [IO.File]::OpenRead($tar)
+            try {
+                $actual = [BitConverter]::ToString($sha256.ComputeHash($stream)).Replace('-', '').ToLowerInvariant()
+            } finally {
+                $stream.Dispose()
+                $sha256.Dispose()
+            }
+            if ($digest -cnotmatch '^[a-f0-9]{64}$' -or $actual -cne $digest) {
                 throw 'Archive checksum mismatch'
             }
             $destination = $work

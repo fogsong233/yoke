@@ -295,6 +295,7 @@ test("piped installer and archive checksum against an offline release directory"
     fail: true,
     inspect: ({ stderr }) => {
       assert.match(stderr, /Yoke: Verifying SHA-256/);
+      assert.match(stderr, /Archive checksum mismatch/);
       assert.doesNotMatch(stderr, /Yoke: Extracting/);
     },
   });
@@ -302,8 +303,20 @@ test("piped installer and archive checksum against an offline release directory"
   writeFileSync(checksum, digest);
   const temp = join(f.home, "system temporary directory");
   mkdirSync(temp);
+  const shadowedEnv = { TEMP: temp, TMP: temp, TMPDIR: temp };
+  if (windows) {
+    // PowerShell 7 puts an incompatible Microsoft.PowerShell.Utility ahead of PS 5.1 modules.
+    const modules = join(temp, "pwsh-modules");
+    const utility = join(modules, "Microsoft.PowerShell.Utility");
+    mkdirSync(utility, { recursive: true });
+    writeFileSync(
+      join(utility, "Microsoft.PowerShell.Utility.psd1"),
+      "@{ ModuleVersion = '7.0.0.0'; PowerShellVersion = '7.0' }\n",
+    );
+    shadowedEnv.PSModulePath = modules;
+  }
   f.invoke(args, {
-    env: { TEMP: temp, TMP: temp, TMPDIR: temp },
+    env: shadowedEnv,
     inspect: ({ stderr }) => {
       assert.match(stderr, /Yoke: Downloading .*\.tar\.gz/);
       const extraction = /^Yoke: Extracting to (.+)$/m.exec(stderr)?.[1]?.trim();
