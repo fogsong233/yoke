@@ -122,6 +122,7 @@ internal class MainActivity : ComponentActivity() {
 
     private var connection: NodeConnection? = null
     private var closing = false
+    private var currentToast: Toast? = null
     private var resumed = false
     private var nodeReady by mutableStateOf(false)
     private var hostId by mutableStateOf<String?>(null)
@@ -304,6 +305,7 @@ internal class MainActivity : ComponentActivity() {
                             }
 
                             fun openResolvedFile(ref: ParsedFileRef, sourceWorkspaceId: String?) {
+                                if (!FileRefMatcher.canOpenFile(ref.path)) return
                                 when (val target = FileTargetResolver.resolve(ref, sourceWorkspaceId, centerState)) {
                                     is ResolvedFileTarget.Open -> {
                                         stageController.openTab(
@@ -743,6 +745,7 @@ internal class MainActivity : ComponentActivity() {
 
     override fun onDestroy() {
         closing = true
+        currentToast?.cancel()
         main.removeCallbacks(reconnect)
         main.removeCallbacks(expireConsent)
         dismissConsent(allowed = false)
@@ -895,7 +898,9 @@ internal class MainActivity : ComponentActivity() {
     }
 
     private fun toast(text: String) {
-        if (text.isNotBlank()) Toast.makeText(this, text, Toast.LENGTH_LONG).show()
+        if (text.isBlank()) return
+        currentToast?.cancel()
+        currentToast = Toast.makeText(this, text, Toast.LENGTH_SHORT).also { it.show() }
     }
 }
 

@@ -171,6 +171,17 @@ class MarkdownParserTest {
         assertEquals("D:/a/b.ts:10", FileRefMatcher.linkFileRef("file:///D:/a/b.ts:10"))
     }
 
+    @Test fun plainDirectoryMentionsAndExplicitDirectoryLinksStayUnclickable() {
+        for (dir in listOf("D:\\", "D:\\projects\\yoke-fixes", "./src", "/srv/yoke/data", "src/", "D:\\docs.md\\", "localhost:8080", "v1:200")) {
+            assertNull(dir, FileRefMatcher.inlineFileRef(dir))
+        }
+        assertNull(FileRefMatcher.linkFileRef("file:///D:/projects/"))
+        assertNull(FileRefMatcher.linkFileRef("./src/.."))
+        assertEquals("D:/My Project/app.ts:21", FileRefMatcher.inlineFileRef("D:\\My Project\\app.ts:21"))
+        assertEquals("./bin/tool:21", FileRefMatcher.inlineFileRef("./bin/tool:21"))
+        assertEquals("./bin/tool", FileRefMatcher.linkFileRef("./bin/tool"))
+    }
+
     @Test
     fun backtickLinkDoesNotEmitNestedCodeFileRefAndBareFileAutolinkWorks() {
         val md = """
