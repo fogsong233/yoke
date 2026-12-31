@@ -214,7 +214,13 @@ export function useNavigation(options: Options) {
     if (panel === "usage") return <UsagePanel {...usage} />;
     if (panel === "devices")
       return (
-        <Devices app={app} deviceId={deviceId} selectDevice={selectDevice} openChat={openSession} />
+        <Devices
+          app={app}
+          deviceId={deviceId}
+          selectDevice={selectDevice}
+          openChat={openSession}
+          open={open}
+        />
       );
     const id = key(panel);
     const query = filters.get(id);

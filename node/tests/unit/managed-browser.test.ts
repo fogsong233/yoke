@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
+import { SurfaceRouter } from "../../../server/core/surface/router";
 import { DeviceSurfaces } from "../../src/surface/devices";
 import { chromeExecutable } from "../../src/browser/driver";
 import { restrictDirectory } from "../../../server/local/platform/private-files";
@@ -22,16 +23,27 @@ it.skipIf(!available)(
     const base = mkdtempSync(join(tmpdir(), "yoke-managed-browser-"));
     const lifetime = new AbortController();
     const target = { hostId: "desk", surfaceId: "browser:demo" };
-    const registered: string[] = [];
+    const router = new SurfaceRouter();
+    const center = router.connectDevice({
+      hostId: target.hostId,
+      notify: () => undefined,
+      snapshot: () => Promise.reject(Error("This journey observes through its AI lease")),
+      close: () => undefined,
+    });
+    const viewer = router.connectClient({
+      canWatch: () => true,
+      canControl: () => false,
+      state: () => undefined,
+    });
+    const list = (includeStandby?: true) => viewer.handle({ type: "surface_list", includeStandby });
     const receipts: { inputSeq: number; status: string }[] = [];
     const device = new DeviceSurfaces(
       base,
       target.hostId,
-      { enabled: true, mode: "isolated", profiles: ["demo", "demo"] },
+      { enabled: true, mode: "isolated", idle_seconds: 2, profiles: ["demo", "demo"] },
       lifetime.signal,
       (message) => {
-        if (message.type === "surface_register")
-          registered.push((message.surface as { id: string }).id);
+        if (message.type === "surface_register") center.receive(message);
         if (message.type === "surface_input_receipt")
           receipts.push({
             inputSeq: message.inputSeq as number,
@@ -65,13 +77,31 @@ it.skipIf(!available)(
       mime?: string;
       elements: { name: string; ref: string }[];
     };
+    const observe = async (leaseId: string) =>
+      (await device.handle({
+        ...target,
+        type: "surface_agent",
+        leaseId,
+        operation: { type: "observe" },
+      })) as View;
     try {
       server.listen(0, "127.0.0.1");
       await once(server, "listening");
       const address = server.address();
       if (!address || typeof address === "string") throw Error("Expected loopback");
       device.announce();
-      expect(registered).toEqual(["browser:default", "browser:demo"]);
+      expect(list()).toMatchObject({ surfaces: [] });
+      expect(list(true)).toMatchObject({
+        surfaces: [
+          { id: "browser:default", available: false, standby: true },
+          { id: "browser:demo", available: false, standby: true },
+        ],
+      });
+      const first = await grant("ai");
+      expect(list()).toMatchObject({ surfaces: [] });
+      await observe(first);
+      expect(list()).toMatchObject({ surfaces: [{ id: "browser:demo", available: true }] });
+      await revoke(first);
       const human = await grant("human");
       await device.handle({
         ...target,
@@ -98,10 +128,24 @@ it.skipIf(!available)(
       await act({ type: "activate", ref: ref(await view(), "Save") });
       await vi.waitFor(async () => expect((await view()).title).toBe("Kept"));
       await revoke(leaseId);
-      await grant("human");
+      const finalHuman = await grant("human");
       await expect(view()).rejects.toThrow();
+
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        await revoke(finalHuman);
+        vi.advanceTimersByTime(2000);
+      } finally {
+        vi.useRealTimers();
+      }
+      expect(list()).toMatchObject({ surfaces: [] });
+      const reopen = await grant("ai");
+      await observe(reopen);
+      expect(list()).toMatchObject({ surfaces: [{ id: "browser:demo", available: true }] });
+      await revoke(reopen);
     } finally {
       device.close();
+      router.close();
       lifetime.abort();
       server.closeAllConnections();
       server.close();

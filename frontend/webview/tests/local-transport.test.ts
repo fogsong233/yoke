@@ -913,8 +913,8 @@ it.each([false, true])(
   },
 );
 
-it.each([true, false])(
-  "restores a device that was unavailable before the Center reconnect (available during outage %s)",
+it.each(["active", "standby", "later"])(
+  "restores a browser that was unavailable before reconnect (%s)",
   (recoveredOffline) => {
     const central = center();
     const seen = vi.fn<(event: SurfaceEvent) => void>();
@@ -932,13 +932,24 @@ it.each([true, false])(
     central.receive({ type: "surface_state", surface: { ...surface, available: false } });
     central.connect(false);
     central.connect(true);
-    expect(central.packets().at(-1)).toEqual({ type: "surface_list", hostId: remote.hostId });
+    expect(central.packets().at(-1)).toEqual({
+      type: "surface_list",
+      hostId: remote.hostId,
+      includeStandby: true,
+    });
     expect(central.packets().filter((packet) => packet.type === "surface_watch")).toHaveLength(1);
     central.reply("surface_list", {
       type: "surface_list",
-      surfaces: recoveredOffline ? [surface] : [],
+      surfaces:
+        recoveredOffline === "later"
+          ? []
+          : [
+              recoveredOffline === "standby"
+                ? { ...surface, available: false, standby: true }
+                : surface,
+            ],
     });
-    if (!recoveredOffline) {
+    if (recoveredOffline === "later") {
       expect(central.packets().filter((packet) => packet.type === "surface_watch")).toHaveLength(1);
       central.receive({ type: "surface_state", surface });
     }

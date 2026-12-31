@@ -33,6 +33,8 @@ export interface SurfaceInfo {
   width: number;
   height: number;
   available: boolean;
+  /** A managed browser can accept authorized demand without an active screen. */
+  standby?: true;
   /** On-demand capture can be available before the user approves projection. */
   agentControl?: boolean;
   controller?: { workspaceId: string; agentId: string; runId: string };
@@ -180,6 +182,7 @@ export const surfaceRegistration = z.object({
   width: dimension,
   height: dimension,
   available: z.boolean(),
+  standby: z.literal(true).optional(),
   agentControl: z.boolean().optional(),
   projection: z.enum(["idle", "requesting", "active"]).optional(),
   approval: surfaceApproval.optional(),
@@ -270,8 +273,16 @@ export const surfaceAgentMessage = z.object({
 export type SurfaceAgentMessage = z.infer<typeof surfaceAgentMessage>;
 export type DelegateSurface = z.infer<typeof delegateSurface>;
 
+export const surfaceListRequest = z.object({
+  type: z.literal("surface_list"),
+  hostId: id.optional(),
+  includeStandby: z.literal(true).optional(),
+  requestId,
+});
+export type SurfaceListRequest = z.infer<typeof surfaceListRequest>;
+
 export const surfaceClientMessage = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("surface_list"), hostId: id.optional(), requestId }),
+  surfaceListRequest,
   delegateSurface,
   watchRequest,
   unwatch,

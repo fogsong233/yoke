@@ -10,6 +10,7 @@ import {
   type SurfaceInfo,
   type SurfaceInputReceipt,
   type SurfaceLease,
+  type SurfaceListRequest,
   type SurfaceListReply,
   type SurfaceNodeNotification,
   type SurfaceOverlayMessage,
@@ -47,6 +48,7 @@ export interface SurfaceClientAccess {
     workspaceId?: string,
   ): boolean;
   state(message: SurfaceStateMessage): void | Promise<void>;
+  list?(message: SurfaceListReply): void | Promise<void>;
   receipt?(message: SurfaceInputReceipt): void | Promise<void>;
   grantFailed?(target: SurfaceTarget): void | Promise<void>;
   media?(message: SurfaceFrameMessage | SurfaceOverlayMessage): void | Promise<void>;
@@ -66,7 +68,7 @@ export interface SurfaceDeviceAccess {
   close(): void;
 }
 
-type Client = { access: SurfaceClientAccess };
+type Client = { access: SurfaceClientAccess; includeStandby?: true };
 type Device = { access: SurfaceDeviceAccess; surfaces: Map<string, RegisteredSurface> };
 type Watch = {
   tier: SurfaceRouteTier;
@@ -213,6 +215,7 @@ export class SurfaceRouter {
             (info.width !== current.info.width || info.height !== current.info.height)))
       )
         throw Error("Invalid surface geometry epoch");
+      const becameStandby = info.standby && !current.info.standby;
       if (info.projection !== "active" || !info.available) current.projection = undefined;
       else if (current.geometryEpoch !== geometryEpoch) current.projection = {};
       current.info = info;
@@ -225,7 +228,7 @@ export class SurfaceRouter {
         this.publish(current, former);
       } else {
         this.viewers(device, info.id);
-        this.publish(current);
+        this.publish(current, undefined, becameStandby ? "hidden" : undefined);
       }
       return;
     }
@@ -257,6 +260,7 @@ export class SurfaceRouter {
       approval.leaseId === control.lease.leaseId;
     return {
       ...info,
+      ...(info.standby && !entry.viewers.has(client) && { available: false }),
       ...(approval &&
         (approval.kind === "projection" || awaitingThisClient) && {
           approval,
@@ -288,7 +292,26 @@ export class SurfaceRouter {
     );
   }
 
-  private publish(entry: RegisteredSurface, former?: Client) {
+  private list(
+    client: Client,
+    { hostId, includeStandby, requestId }: Omit<SurfaceListRequest, "type">,
+  ): SurfaceListReply {
+    const surfaces: SurfaceInfo[] = [];
+    for (const [id, device] of this.devices) {
+      if (hostId && hostId !== id) continue;
+      for (const entry of device.surfaces.values())
+        if ((!entry.info.standby || includeStandby) && client.access.canWatch(entry.info))
+          surfaces.push(this.view(entry, client));
+    }
+    return {
+      type: "surface_list",
+      surfaces,
+      ...(hostId === undefined ? {} : { hostId }),
+      ...(requestId === undefined ? {} : { requestId }),
+    };
+  }
+
+  private publish(entry: RegisteredSurface, former?: Client, standbyChange?: "hidden" | "removed") {
     for (const client of this.clients) {
       if (
         client !== former &&
@@ -296,6 +319,15 @@ export class SurfaceRouter {
         !client.access.canWatch(entry.info)
       )
         continue;
+      if (!client.includeStandby && (entry.info.standby || standbyChange === "removed")) {
+        if (standbyChange === undefined) continue;
+        if (standbyChange === "hidden") this.sendState(entry, client);
+        // Older clients cache a state's row even when available is false.
+        this.deliver(client, () =>
+          client.access.list?.(this.list(client, { hostId: entry.target.hostId })),
+        );
+        continue;
+      }
       this.sendState(entry, client);
     }
   }
@@ -355,10 +387,11 @@ export class SurfaceRouter {
     }
     for (const entry of device.surfaces.values()) {
       const former = entry.control?.owner;
+      const standby = entry.info.standby;
       this.release(entry, "device_disconnected", false);
-      entry.info = { ...entry.info, available: false };
+      entry.info = { ...entry.info, available: false, standby: undefined };
       for (const client of entry.viewers.keys()) this.removeWatch(entry, client);
-      this.publish(entry, former);
+      this.publish(entry, former, standby ? "removed" : undefined);
     }
     device.surfaces.clear();
   }
@@ -642,18 +675,8 @@ export class SurfaceRouter {
   private handle(client: Client, message: SurfaceClientMessage) {
     if (!this.clients.has(client)) throw Error("Surface client disconnected");
     if (message.type === "surface_list") {
-      const surfaces: SurfaceInfo[] = [];
-      for (const [hostId, device] of this.devices) {
-        if (message.hostId && message.hostId !== hostId) continue;
-        for (const entry of device.surfaces.values())
-          if (client.access.canWatch(entry.info)) surfaces.push(this.view(entry, client));
-      }
-      return {
-        type: "surface_list",
-        surfaces,
-        ...(message.hostId === undefined ? {} : { hostId: message.hostId }),
-        ...(message.requestId === undefined ? {} : { requestId: message.requestId }),
-      } satisfies SurfaceListReply;
+      if (message.includeStandby) client.includeStandby = true;
+      return this.list(client, message);
     }
     const entry = this.get(message);
     switch (message.type) {

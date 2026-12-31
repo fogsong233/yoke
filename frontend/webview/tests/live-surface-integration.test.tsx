@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { useState } from "react";
 import { closePeerConnections } from "../src/transport/browser-peer-pool";
 import { DevicePicker } from "../src/devices/DevicePicker";
 import { useServer } from "../src/state/useServer";
@@ -7,6 +8,10 @@ import { DeviceSurfaces } from "../src/surface/DeviceSurfaces";
 import { SurfaceProvider } from "../src/surface/SurfaceProvider";
 import { createSurfaceCenter } from "../src/surface/center";
 import { FakeSocket } from "./fakeSocket";
+import { Devices } from "../src/panels/Devices";
+import { ContentView } from "../src/panels/ContentView";
+import { focused, initialLayout, open, selected } from "../src/layout/model";
+import type { StudioProps } from "../src/studio/types";
 
 const anyWatchId: unknown = expect.stringMatching(/^\S{1,256}$/);
 const SAMPLE_JPEG_BASE64 = btoa(
@@ -27,6 +32,167 @@ afterEach(() => {
   closePeerConnections();
   FakeSocket.instances = [];
   vi.unstubAllGlobals();
+});
+
+it("lists all devices and opens a screen directly in a streaming content tab", async () => {
+  vi.stubGlobal("WebSocket", FakeSocket);
+  const desktop = {
+    hostId: "desk",
+    id: "desktop:primary",
+    kind: "desktop",
+    title: "Desk display",
+    width: 1280,
+    height: 720,
+    available: true,
+    controlMode: "idle",
+    geometryEpoch: 1,
+  } as const;
+  const phone = {
+    ...desktop,
+    hostId: "phone",
+    id: "android:screen",
+    kind: "android",
+    title: "Phone display",
+  };
+  const browser = {
+    ...desktop,
+    id: "browser:default",
+    kind: "browser",
+    title: "Browser",
+    available: false,
+    standby: true,
+  };
+  const hosts = [
+    { id: "desk", label: "Desk", connected: true },
+    { id: "phone", label: "Phone", connected: true },
+    { id: "away", label: "Away", connected: false },
+  ];
+  const opened = vi.fn();
+  function StudioScreens() {
+    const server = useServer();
+    const [layout, setLayout] = useState(() => initialLayout());
+    const tab = selected(focused(layout));
+    const app = {
+      server,
+      controllers: { session: {}, tree: { deviceChats: [] }, inspector: {}, composer: {} },
+    } as unknown as StudioProps;
+    return (
+      <SurfaceProvider center={server.surfaceCenter}>
+        <Devices
+          app={app}
+          deviceId="phone"
+          selectDevice={vi.fn()}
+          openChat={vi.fn()}
+          open={(content) => {
+            opened(content);
+            setLayout((layout) => open(layout, content));
+          }}
+        />
+        {tab?.kind === "screen" && (
+          <ContentView
+            key={tab.id}
+            {...app}
+            tab={tab}
+            manual={0}
+            revealChat={vi.fn()}
+            onOpenFile={vi.fn()}
+            onClose={vi.fn()}
+            onOperation={vi.fn()}
+          />
+        )}
+      </SurfaceProvider>
+    );
+  }
+  render(<StudioScreens />);
+  const socket = FakeSocket.instances[0];
+  act(() => {
+    socket.open();
+    socket.receive({
+      type: "init",
+      workspaces: [],
+      projects: [],
+      hosts,
+      config: { models: [], presets: [] },
+    });
+    const list = socket.frames().find((frame) => frame.type === "surface_list");
+    expect(list).toMatchObject({ includeStandby: true });
+    socket.receive({
+      type: "surface_list",
+      requestId: list!.requestId,
+      surfaces: [desktop, phone, browser],
+    });
+  });
+  expect(screen.getByRole("button", { name: /Away.*Offline/ })).toBeTruthy();
+  expect(screen.getByRole("button", { name: "Phone display · Live Screen" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Browser · Live Screen" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Open preview" })).toBeNull();
+  expect(socket.frames().filter((frame) => frame.type === "surface_watch")).toEqual([]);
+
+  fireEvent.click(screen.getByRole("button", { name: "Desk display · Live Screen" }));
+  expect(opened).toHaveBeenCalledWith({
+    kind: "screen",
+    hostId: "desk",
+    surfaceId: desktop.id,
+    title: desktop.title,
+  });
+  await waitFor(() =>
+    expect(socket.frames()).toContainEqual({
+      type: "surface_watch",
+      hostId: "desk",
+      surfaceId: desktop.id,
+      requestId: anyWatchId,
+      tier: "server",
+    }),
+  );
+  expect(screen.queryByRole("button", { name: "Open preview" })).toBeNull();
+  const watchCount = (surfaceId: string) =>
+    socket
+      .frames()
+      .filter((frame) => frame.type === "surface_watch" && frame.surfaceId === surfaceId).length;
+  fireEvent.click(screen.getByRole("button", { name: "Close preview" }));
+  fireEvent.click(screen.getByRole("button", { name: "Desk display · Live Screen" }));
+  await waitFor(() => expect(watchCount(desktop.id)).toBe(2));
+  expect(screen.queryByRole("button", { name: "Open preview" })).toBeNull();
+
+  fireEvent.click(screen.getByRole("button", { name: "Start Browser" }));
+  await waitFor(() =>
+    expect(socket.frames()).toContainEqual({
+      type: "surface_watch",
+      hostId: "desk",
+      surfaceId: browser.id,
+      requestId: anyWatchId,
+      tier: "server",
+    }),
+  );
+  act(() =>
+    socket.receive({
+      type: "surface_state",
+      surface: { ...browser, available: true, standby: undefined },
+      geometryEpoch: 1,
+    }),
+  );
+  expect(screen.getByRole("button", { name: "Browser · Live Screen" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Start Browser" })).toBeNull();
+
+  act(() => {
+    socket.receive({
+      type: "surface_state",
+      surface: { ...browser, standby: undefined },
+      geometryEpoch: 1,
+    });
+    socket.receive({ type: "surface_state", surface: browser, geometryEpoch: 1 });
+  });
+  await waitFor(() => expect(watchCount(browser.id)).toBe(2));
+  expect(screen.queryByRole("button", { name: "Browser · Live Screen" })).toBeNull();
+  act(() =>
+    socket.receive({
+      type: "surface_state",
+      surface: { ...browser, standby: undefined },
+      geometryEpoch: 1,
+    }),
+  );
+  expect(screen.queryByRole("button", { name: "Start Browser" })).toBeNull();
+  expect(screen.getByText("Live screen unavailable.")).toBeTruthy();
 });
 
 it("waits for Android projection, requests the first server frame, refreshes and releases on collapse", async () => {

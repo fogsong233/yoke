@@ -48,7 +48,12 @@ export type Content =
   | { kind: "trace"; trace: Trace }
   | { kind: "search"; requestId: number };
 
-export type Tab = Content & { id: string; pinned?: boolean; hidden?: boolean };
+export type Tab = Content & {
+  id: string;
+  pinned?: boolean;
+  hidden?: boolean;
+  screenActivation?: number;
+};
 
 export function matches(a: Content, b: Content) {
   switch (a.kind) {

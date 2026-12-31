@@ -812,7 +812,7 @@ it("follows a scoped controller ahead of a tool and never auto-watches when foll
   ).toBe(false);
 });
 
-it("opens only the selected device's browser preview and never takes control on watch", async () => {
+it("starts only the selected device's stream when opening its tab and leaves the controls unclaimed", async () => {
   const { socket, receive } = boot();
   const list = socket.frames().find((frame) => frame.type === "surface_list");
   expect(list?.requestId).toBeTypeOf("string");
@@ -831,13 +831,12 @@ it("opens only the selected device's browser preview and never takes control on 
       geometryEpoch: 0,
     })),
   });
+  const watches = () => socket.frames().filter((frame) => frame.type === "surface_watch");
+  expect(watches()).toHaveLength(0);
   fireEvent.click(dock().getByRole("button", { name: "Browser on local" }));
   const stage = stagePanel("Browser on local · Live Screen");
   expect(stage.getByText("Browser on local")).toBeTruthy();
   expect(stage.queryByText("Browser on other")).toBeNull();
-  const watches = () => socket.frames().filter((frame) => frame.type === "surface_watch");
-  expect(watches()).toHaveLength(0);
-  fireEvent.click(stage.getByRole("button", { name: "Open preview" }));
   const target = { hostId: "local", surfaceId: "browser:default" };
   await waitFor(() => expect(watches()).toContainEqual(expect.objectContaining(target)));
   expect(watches().every((frame) => frame.hostId === target.hostId)).toBe(true);

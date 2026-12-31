@@ -1067,9 +1067,8 @@ for (const name of ["Edge", "Firefox"]) {
     await click(browser, ".device-list .yoke-device-row", "Android");
     await until(browser, shown, '.device-list [aria-pressed="true"]', "Online");
     await until(browser, shown, '.yoke-device-section[aria-label="Android"]');
+    await until(browser, shown, '.yoke-device-section[aria-label="Build host"]', "Offline");
     await shot(browser, label + "-devices");
-    await click(browser, panelTab("projects"));
-    await click(browser, panelTab("files"));
     projection.jpeg = await evaluate(
       browser,
       ({ width, height }) => {
@@ -1087,8 +1086,15 @@ for (const name of ["Edge", "Firefox"]) {
       },
       surface,
     );
+    const watchCount = projection.watches;
+    await click(browser, '.yoke-device-section [aria-label="Android screen · Live Screen"]');
+    await until(browser, shown, '.canvas-content[data-kind="screen"] .live-viewport-canvas img');
+    assert.ok(projection.watches > watchCount, "opening a device screen starts the stream");
+    await click(browser, '[aria-label="Close tab Android screen · Live Screen"]');
+    await click(browser, panelTab("projects"));
+    await click(browser, panelTab("files"));
     await click(browser, ".resource-link", "Android screen");
-    await click(browser, '.canvas-content .live-viewport-toggle[aria-expanded="false"]');
+    await until(browser, shown, '.canvas-content .live-viewport-toggle[aria-expanded="true"]');
     const moreTools = ".live-display-tools > button[aria-expanded]:not(.live-scale)";
     await click(browser, moreTools);
     await until(browser, shown, ".live-display-details strong", "Android screen");
@@ -1114,10 +1120,11 @@ for (const name of ["Edge", "Firefox"]) {
       surface,
     );
     await shot(browser, label + "-device");
+    const stops = projection.stops;
     await click(browser, '.canvas-content .live-viewport-toggle[aria-expanded="true"]');
     await until(browser, () => !document.querySelector(".live-viewport-canvas img"));
-    for (let i = 0; i < 50 && !projection.stops; i++) await delay(50);
-    assert.ok(projection.watches > 0 && projection.stops > 0, "closing preview cancels the stream");
+    for (let i = 0; i < 50 && projection.stops === stops; i++) await delay(50);
+    assert.ok(projection.stops > stops, "closing preview cancels the stream");
     await click(browser, ".index-link", "Temporary chats");
     await until(browser, shown, ".session-row[aria-current]", "临时讨论");
     assert.equal(

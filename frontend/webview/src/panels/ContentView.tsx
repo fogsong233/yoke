@@ -147,6 +147,8 @@ export function ContentView({
         <DeviceSurfaces
           hostId={tab.hostId}
           surfaceId={tab.surfaceId}
+          defaultOpen
+          activation={tab.screenActivation}
           workspaceId={ws?.hostId === tab.hostId && ws.archivedAt == null ? ws.id : undefined}
           empty={<p className="file-note">{uiText("liveScreenUnavailable")}</p>}
         />

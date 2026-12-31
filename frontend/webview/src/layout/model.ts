@@ -294,9 +294,13 @@ export function open(layout: Layout, content: Content): Layout {
     const tab = existing.tabs.find((t) =>
       exact ? matches(t, content) : t.kind === "chat" && !t.pinned,
     )!;
-    const tabs = existing.tabs.map((t) =>
-      t === tab ? { ...content, id: t.id, pinned: t.pinned } : t,
-    );
+    const reopened = {
+      ...content,
+      id: tab.id,
+      pinned: tab.pinned,
+      ...(content.kind === "screen" && { screenActivation: (tab.screenActivation ?? 0) + 1 }),
+    };
+    const tabs = existing.tabs.map((t) => (t === tab ? reopened : t));
     return update(layout, group(existing.id, tabs, tab.id), existing.id);
   }
   const chat = content.kind === "chat";

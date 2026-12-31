@@ -284,6 +284,12 @@ function watchRemote(
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
   const recovery = new MediaRecovery();
 
+  function forWatch(surface: SurfaceInfo) {
+    // This transport is already watching a specific target. A standby browser can
+    // be opened by that watch, while the device list continues to hide its screen.
+    return surface.standby ? { ...surface, available: true } : surface;
+  }
+
   function stopPeer() {
     clearTimeout(retryTimer);
     const attempt = peer;
@@ -322,9 +328,18 @@ function watchRemote(
   }
 
   function queryState(reply: (packet: Extract<SurfaceEvent, { type: "listed" }>) => void) {
-    return query({ type: "surface_list", hostId: target.hostId }, (packet, msgId, seq, time) => {
-      if (packet.type === "listed" && control.accept(packet.type, msgId, seq, time)) reply(packet);
-    });
+    const standby = events.snapshotState().kind === "browser";
+    return query(
+      {
+        type: "surface_list",
+        hostId: target.hostId,
+        ...(standby && { includeStandby: true as const }),
+      },
+      (packet, msgId, seq, time) => {
+        if (packet.type === "listed" && control.accept(packet.type, msgId, seq, time))
+          reply({ ...packet, surface: forWatch(packet.surface) });
+      },
+    );
   }
 
   function unwatch() {
@@ -446,7 +461,8 @@ function watchRemote(
 
   function acceptState(packet: SurfaceState) {
     const wasAvailable = available;
-    available = packet.surface.available;
+    const surface = forWatch(packet.surface);
+    available = surface.available;
     if (available !== wasAvailable) invalidateReplies();
     if (!available && wasAvailable) {
       recovery.step(K.VIDEO_CLOSE);
@@ -456,7 +472,7 @@ function watchRemote(
       media.resetEpoch();
       receive({ type: "disconnected" });
     }
-    receive(packet);
+    receive({ ...packet, surface });
     if (available && !wasAvailable && online && !closed) negotiate();
   }
 

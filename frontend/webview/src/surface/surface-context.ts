@@ -8,4 +8,5 @@ export const SurfaceContext = createContext<{
   center?: import("./transport").SurfaceCenter;
   transport?: SurfaceTransport;
   surfaces: SurfaceInfo[];
+  standby?: SurfaceInfo[];
 }>({ surfaces: [] });

@@ -112,6 +112,58 @@ it("a phone can end only its own current grant without dropping viewers or the c
 });
 
 describe("SurfaceRouter", () => {
+  it("delivers idle browser metadata only to opting-in clients and removes legacy rows", () => {
+    const router = new SurfaceRouter();
+    const legacy = new Set<string>();
+    const client = router.connectClient({
+      canWatch: () => true,
+      canControl: () => false,
+      state: (message) => {
+        legacy.add(message.surface.id);
+      },
+      list: (message) => {
+        expect(message.hostId).toBe(info.hostId);
+        legacy.clear();
+        for (const surface of message.surfaces) legacy.add(surface.id);
+      },
+    });
+    const state = vi.fn<SurfaceClientAccess["state"]>();
+    const studio = router.connectClient({ canWatch: () => true, canControl: () => false, state });
+    const device = router.connectDevice({
+      hostId: info.hostId,
+      notify: vi.fn(),
+      snapshot: () => Promise.resolve(snapshot),
+      close: vi.fn(),
+    });
+    expect(studio.handle({ type: "surface_list", includeStandby: true })).toMatchObject({
+      surfaces: [],
+    });
+    const standby = { ...info, standby: true as const };
+    device.register(standby, 0);
+    expect(legacy.size).toBe(0);
+    expect(state.mock.calls.at(-1)?.[0].surface).toMatchObject({ standby: true, available: false });
+    expect(client.handle({ type: "surface_list" })).toMatchObject({ surfaces: [] });
+    const canNotWatch = router.connectClient({
+      canWatch: () => false,
+      canControl: () => false,
+      state: vi.fn(),
+    });
+    expect(canNotWatch.handle({ type: "surface_list", includeStandby: true })).toMatchObject({
+      surfaces: [],
+    });
+    device.register(info, 0);
+    expect(Array.from(legacy)).toEqual([info.id]);
+    device.register(standby, 0);
+    expect(legacy.size).toBe(0);
+    device.disconnect();
+    expect(legacy.size).toBe(0);
+    expect(state.mock.calls.at(-1)?.[0].surface).toMatchObject({
+      available: false,
+      standby: undefined,
+    });
+    router.close();
+  });
+
   it("sends stale coordinates as sequence tombstones and routes receipts only to the lease owner", () => {
     const { client, device, notify, router } = harness();
     device.register(info, 1);

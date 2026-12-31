@@ -14,6 +14,7 @@ export interface SurfaceInfo {
   width: number;
   height: number;
   available: boolean;
+  standby?: true;
   projection?: "idle" | "requesting" | "active";
   approval?: SurfaceApproval;
   stream?: "av" | "video";
@@ -91,7 +92,7 @@ export type SurfaceRequest =
   | import("yoke-wire/protocol/surface").DelegateSurface
   | import("yoke-wire/protocol/surface").SurfaceWatchRequest
   | (SurfaceTarget & (SurfaceAction | { type: "surface_unwatch" }))
-  | { type: "surface_list"; hostId?: string; requestId?: string };
+  | import("yoke-wire/protocol/surface").SurfaceListRequest;
 
 export type SurfaceEvent =
   | { type: "error"; operation: "surface_watch"; code: "denied" | "unavailable" }

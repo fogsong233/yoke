@@ -590,9 +590,11 @@
   font-size: var(--fs-meta);
   margin-left: auto;
 }
-.yoke-root .canvas-content .yoke-device-section summary {
-  padding-block: 4px;
-  cursor: pointer;
+.yoke-root .canvas-content .yoke-device-item {
+  --yoke-file-depth: 1;
+}
+.yoke-root .canvas-content .yoke-device-section .yoke-device-actions {
+  margin: 4px 10px 4px 24px;
 }
 
 .yoke-root .canvas-content .yoke-device-search {

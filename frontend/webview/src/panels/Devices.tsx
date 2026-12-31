@@ -1,10 +1,12 @@
-import { useState } from "react";
+import { useContext, useState } from "react";
 import type { ShareTarget } from "yoke-wire/protocol/shares";
 import { t as uiText, useLocale } from "../i18n";
 import type { FileRef } from "../chat/fileRef";
 import { deviceLabel } from "../core/device-label";
 import { useTransient } from "../core/navigation";
-import { DeviceSurfaces, useAndroidDevices } from "../surface/DeviceSurfaces";
+import { SurfaceContext } from "../surface/surface-context";
+import type { SurfaceInfo } from "../surface/types";
+import type { Content } from "../layout";
 import { Icon } from "../ui/icons";
 import { DeviceLoad } from "../usage/DeviceLoad";
 import { FileIcon } from "./Icon";
@@ -17,11 +19,13 @@ export function Devices({
   deviceId,
   selectDevice,
   openChat,
+  open,
 }: {
   app: StudioProps;
   deviceId?: string;
   selectDevice: (id: string) => void;
   openChat: (id: string) => void;
+  open: (content: Content) => void;
 }) {
   const {
     server,
@@ -46,10 +50,33 @@ export function Devices({
       : undefined;
   useLocale();
   const [choice, setChoice] = useState<ShareTarget>();
-  const phones = useAndroidDevices();
+  const { surfaces, standby = [] } = useContext(SurfaceContext);
   const [file, setFile] = useState<FileRef>({ path: "." });
   const back = () => setChoice(undefined);
   useTransient(back, !!choice);
+  function openScreen(surface: SurfaceInfo) {
+    open({ kind: "screen", hostId: surface.hostId, surfaceId: surface.id, title: surface.title });
+  }
+  function screenRow(surface: SurfaceInfo) {
+    return (
+      <button
+        key={JSON.stringify([surface.hostId, surface.id])}
+        className="yoke-device-row yoke-device-item"
+        type="button"
+        aria-label={uiText("liveScreenTitle", { title: surface.title })}
+        onClick={() => openScreen(surface)}
+      >
+        <Icon
+          name={
+            surface.kind === "android" ? "screen" : surface.kind === "browser" ? "globe" : "device"
+          }
+          size={14}
+        />
+        <bdi>{surface.title}</bdi>
+      </button>
+    );
+  }
+
   if (choice) {
     const host = hosts.find((h) => h.id === choice.device);
     const share =
@@ -93,51 +120,57 @@ export function Devices({
           {uiText("searchAcrossDevices")}
         </button>
       )}
-      <DeviceSurfaces
-        outsideHosts={hosts}
-        empty={!hosts.length && <p className="file-note">{uiText("noDevicesFound")}</p>}
-      />
+      {!hosts.length && !surfaces.length && <p className="file-note">{uiText("noDevicesFound")}</p>}
+      {surfaces
+        .filter((surface) => !hosts.some((host) => host.id === surface.hostId))
+        .map(screenRow)}
       <div className="device-list">
-        {hosts.map((host) => (
-          <button
-            type="button"
-            key={host.id}
-            aria-pressed={host.id === deviceId}
-            className="yoke-device-row"
-            onClick={() => selectDevice(host.id)}
-          >
-            <Icon name="hosts" size={14} />
-            <bdi>{deviceLabel(host, hosts)}</bdi>
-            <span>{host.connected && connected ? uiText("online2") : uiText("offline4")}</span>
-          </button>
-        ))}
-      </div>
-      <DeviceLoad server={server} deviceId={deviceId} />
-      {hosts
-        .filter((h) => h.id === deviceId)
-        .map((host) => {
+        {hosts.map((host) => {
           const name = deviceLabel(host, hosts);
           const online = connected && host.connected;
+          const hostSurfaces = surfaces.filter((surface) => surface.hostId === host.id);
+          const launchable = standby.filter((surface) => surface.hostId === host.id);
           const conversations = chats.filter((chat) => chat.hostId === host.id);
+          const canStart = online && host.taskChat;
+          const hasPhone = hostSurfaces.some((surface) => surface.kind === "android");
           return (
             <section key={host.id} className="yoke-device-section" aria-label={name}>
-              <DeviceSurfaces
-                hostId={host.id}
-                workspaceId={
-                  workspace?.hostId === host.id && !workspace.archivedAt ? workspace.id : undefined
-                }
-              />
-              {online && host.taskChat && (
+              <button
+                type="button"
+                aria-pressed={host.id === deviceId}
+                className="yoke-device-row"
+                onClick={() => selectDevice(host.id)}
+              >
+                <Icon name="hosts" size={14} />
+                <bdi>{name}</bdi>
+                <span>{online ? uiText("online2") : uiText("offline4")}</span>
+              </button>
+              {online && hostSurfaces.map(screenRow)}
+              {online && (canStart || launchable.length > 0) && (
                 <div className="yoke-device-actions">
-                  <button
-                    className="yoke-dock-button"
-                    aria-label={uiText("newChatOnParameter", { arg1: name })}
-                    onClick={() => onStart(host.id, false)}
-                  >
-                    {uiText("newChat")}
-                  </button>
-                  {worker?.devices.some((device) => device.id === host.id) && (
+                  {launchable.map((surface) => (
                     <button
+                      key={surface.id}
+                      type="button"
+                      className="yoke-dock-button"
+                      onClick={() => openScreen(surface)}
+                    >
+                      {uiText("startManagedBrowser", { title: surface.title })}
+                    </button>
+                  ))}
+                  {canStart && (
+                    <button
+                      type="button"
+                      className="yoke-dock-button"
+                      aria-label={uiText("newChatOnParameter", { arg1: name })}
+                      onClick={() => onStart(host.id, false)}
+                    >
+                      {uiText("newChat")}
+                    </button>
+                  )}
+                  {canStart && worker?.devices.some((device) => device.id === host.id) && (
+                    <button
+                      type="button"
                       className="yoke-dock-button"
                       aria-label={uiText("newWorkerOnParameter", { arg1: name })}
                       onClick={() => onStart(host.id, true)}
@@ -148,28 +181,24 @@ export function Devices({
                   )}
                 </div>
               )}
-              {conversations.length > 0 && (
-                <details>
-                  <summary>
-                    {uiText("otherChats")} ({conversations.length})
-                  </summary>
-                  {conversations.map((chat) => (
-                    <button
-                      key={chat.id}
-                      className="yoke-device-row"
-                      onClick={() => onConversation(chat.id)}
-                    >
-                      <bdi>{chat.name}</bdi>
-                      {chat.project && <span>{chat.project}</span>}
-                    </button>
-                  ))}
-                </details>
-              )}
+              {conversations.map((chat) => (
+                <button
+                  key={chat.id}
+                  type="button"
+                  className="yoke-device-row yoke-device-item"
+                  onClick={() => onConversation(chat.id)}
+                >
+                  <Icon name="chat" size={14} />
+                  <bdi>{chat.name}</bdi>
+                  {chat.project && <span>{chat.project}</span>}
+                </button>
+              ))}
               {online &&
                 host.shares?.map((share) => (
                   <button
                     key={share.id}
-                    className="yoke-device-row"
+                    type="button"
+                    className="yoke-device-row yoke-device-item"
                     aria-label={uiText("parameterReadOnly", {
                       arg1: deviceLabel(share, host.shares ?? []),
                     })}
@@ -183,10 +212,10 @@ export function Devices({
                     <span>{uiText("readOnly")}</span>
                   </button>
                 ))}
-              {online && !phones.has(host.id) && !host.shares && (
+              {online && !hasPhone && !host.shares && (
                 <p className="file-note">{uiText("updateThisDeviceToShareFolders")}</p>
               )}
-              {online && !phones.has(host.id) && host.shares?.length === 0 && (
+              {online && !hasPhone && host.shares?.length === 0 && (
                 <p className="file-note">
                   {uiText("noFoldersSharedAddAReadOnly") + " "}
                   <code>node.shares</code>
@@ -194,9 +223,11 @@ export function Devices({
                   <code>config.toml</code>.
                 </p>
               )}
+              {deviceId === host.id && <DeviceLoad server={server} deviceId={host.id} />}
             </section>
           );
         })}
+      </div>
     </div>
   );
 }

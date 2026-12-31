@@ -60,7 +60,7 @@ export function SurfaceProvider({
     function list(online: boolean) {
       if (!online) setRemote([]);
       else
-        center!.request({ type: "surface_list" }, (raw) => {
+        center!.request({ type: "surface_list", includeStandby: true }, (raw) => {
           const message = packet(raw);
           if (message?.type === "surface_list") setRemote(message.surfaces);
         });
@@ -123,12 +123,14 @@ export function SurfaceProvider({
   const value = useMemo(() => {
     const merged = new Map(remote.map((surface) => [key(surface), surface]));
     for (const surface of local) merged.set(key(surface), surface);
+    const entries = [...merged.values()];
     return {
       center,
       workspace,
       permissions,
       transport,
-      surfaces: [...merged.values()].filter((surface) => surface.available),
+      surfaces: entries.filter((surface) => surface.available && !surface.standby),
+      standby: entries.filter((surface) => surface.standby),
     };
   }, [local, remote, transport, workspace, center, permissions]);
   return <SurfaceContext.Provider value={value}>{children}</SurfaceContext.Provider>;

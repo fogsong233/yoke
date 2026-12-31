@@ -33,6 +33,7 @@ export class LiveSurface {
   private readonly lifetime = new AbortController();
   private idleTimer?: ReturnType<typeof setTimeout>;
   private readonly idleMs: number;
+  private readonly managedBrowser: boolean;
   private watching = false;
   private lease?: { leaseId: string; expiresAt: number };
   private geometryEpoch = 0;
@@ -51,6 +52,7 @@ export class LiveSurface {
     resource?: { id: string; title: string; onEmergencyStop(): void },
   ) {
     const desktop = resource?.id === "desktop:primary";
+    this.managedBrowser = !desktop && config.mode === "isolated";
     this.idleMs = desktop ? 0 : (config.idle_seconds ?? 300) * 1000;
     this.registration = {
       id: resource?.id ?? "browser:default",
@@ -62,6 +64,7 @@ export class LiveSurface {
       width: 1280,
       height: 720,
       available: true,
+      ...(this.managedBrowser && { standby: true as const }),
     };
     this.pool = devicePeerPool(signal);
     const options =
@@ -104,6 +107,10 @@ export class LiveSurface {
                 else this.resetDriver();
               }
             });
+            if (this.driver === opening && this.registration.standby) {
+              this.registration = { ...this.registration, standby: undefined };
+              this.announce();
+            }
           },
           () => {
             if (this.driver === opening) {
@@ -275,6 +282,10 @@ export class LiveSurface {
         if (this.watching) return;
         if ((this.lease?.expiresAt ?? 0) > Date.now()) return this.checkIdle();
         this.closeDriver();
+        if (this.managedBrowser && !this.registration.standby) {
+          this.registration = { ...this.registration, standby: true };
+          this.announce();
+        }
       },
       Math.max(remaining, 0) + this.idleMs,
     );
@@ -289,16 +300,20 @@ export class LiveSurface {
     this.lease = undefined;
     this.reconcile([]);
     this.control = this.manager.connect();
-    this.registration = { ...this.registration, available: false };
+    this.registration = { ...this.registration, available: false, standby: undefined };
     this.announce();
     if (this.lifetime.signal.aborted) return;
-    this.registration = { ...this.registration, available: true };
+    this.registration = {
+      ...this.registration,
+      available: true,
+      ...(this.managedBrowser && { standby: true as const }),
+    };
     this.announce();
   }
 
   disable() {
     this.close();
-    this.registration = { ...this.registration, available: false };
+    this.registration = { ...this.registration, available: false, standby: undefined };
     this.announce();
   }
 
