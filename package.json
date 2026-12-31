@@ -19,7 +19,7 @@
     "build:kernel": "node wire/rust/build.mjs",
     "build": "npm run build -w avionics && npm run build:frontend && node scripts/build.mjs",
     "start": "node dist/server.js",
-    "build:node": "npm run build -w avionics && node scripts/build.mjs --node && npm install --prefix dist/node --package-lock-only --offline --workspaces=false --ignore-scripts --no-audit --no-fund",
+    "build:node": "npm run build -w avionics && node scripts/build.mjs --node && cd dist/node && npm install --package-lock-only --offline --workspaces=false --ignore-scripts --no-audit --no-fund",
     "start:node": "node dist/node/node.js",
     "build:server": "node scripts/build.mjs --server && npm run build:frontend -- --outDir ../../dist/server/webview",
     "start:server": "node dist/server/server.js",

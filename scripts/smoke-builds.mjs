@@ -102,6 +102,9 @@ async function verify() {
     "dist/node/skills/browser-control/SKILL.md",
   ])
     accessSync(resolve(file));
+  const lock = JSON.parse(readFileSync(resolve("dist/node/package-lock.json"), "utf8"));
+  for (const [name, entry] of Object.entries(lock.packages))
+    assert.ok(!entry.link, `Standalone node lock links ${name} to ${entry.resolved}`);
   mkdirSync(center);
   for (const file of ["package.json", "server.js", "history-worker.js", "webview"])
     cpSync(resolve("dist/server", file), join(center, file), { recursive: true });
