@@ -6,7 +6,7 @@ import { Fragment, jsx, jsxs } from "react/jsx-runtime";
 import { highlightTree } from "../chat/highlight";
 import { copyText } from "../chat/clipboard";
 import { MdBlock } from "../chat/markdown";
-import { FileOpenContext, fileTarget, type FileRef } from "../chat/fileRef";
+import { FileOpenContext, fileTarget, linkFileRef, type FileRef } from "../chat/fileRef";
 import { DRIVE, folderPath } from "../core/file-path";
 import type { ShareTarget } from "yoke-wire/protocol/shares";
 import { fileQuery, resolveFileTarget, type FileRoot } from "../core/file-target";
@@ -16,7 +16,7 @@ import { fileUrl, gitUrl, joinPath, useResource } from "./fileResources";
 import { RAW_LIMIT } from "yoke-wire/protocol/files";
 import { DownloadAction, FileTransfer } from "../transfer/FileTransfer";
 import { saveBlob } from "../transfer/file-transfer";
-import { HtmlPreview, isHtmlPath } from "./htmlPreview";
+import { HtmlPreview, isHtmlPath, isRelativePreviewRef } from "./htmlPreview";
 import {
   ChangeCount,
   ChangesList,
@@ -440,6 +440,32 @@ function FileBrowser({
     revision,
   );
 
+  const resolveHtmlAsset = (rawRef: string, fromPath?: string) => {
+    if (!isRelativePreviewRef(rawRef)) return null;
+    const stripped = rawRef.trim().replace(/[?#].*$/, "");
+    if (!stripped) return null;
+    let decoded = stripped;
+    try {
+      decoded = decodeURIComponent(stripped);
+    } catch {
+      // Keep literal percent signs when unescaped.
+    }
+    const clean = folderPath(decoded);
+    if (!clean || clean.startsWith("/") || DRIVE.test(clean) || clean.startsWith("~")) return null;
+    let resolved = parentOf(fromPath ?? path);
+    for (const part of clean.split("/")) {
+      if (part === "..") {
+        const up = parentOf(resolved);
+        if (shared && (up === resolved || up === ".." || up.startsWith("../"))) return null;
+        resolved = up;
+      } else if (part && part !== ".") {
+        resolved = joinPath(resolved, part);
+      }
+    }
+    if (!resolved || resolved === ".") return null;
+    return { path: resolved, url: fileUrl(location, resolved, true) };
+  };
+
   if (changesOn) {
     const shown = changed ? joinPath(top, changed.path) : top;
     return (
@@ -588,7 +614,27 @@ function FileBrowser({
       </div>
       <div className="fp-body">
         {!load && <div className="file-note">{uiText("loading")}</div>}
-        {load && "error" in load && <div className="file-note file-error">{load.error}</div>}
+        {load && "error" in load && (
+          <div className="file-missing">
+            <div className="file-note file-error">{load.error}</div>
+            {load.candidates && load.candidates.length > 0 && (
+              <div className="file-candidates">
+                <div className="file-note">{uiText("matchingFiles")}</div>
+                {load.candidates.map((candidate) => (
+                  <button
+                    key={candidate}
+                    type="button"
+                    className="yoke-file-row"
+                    onClick={() => open(candidate)}
+                  >
+                    <FileIcon name={candidate.split("/").at(-1) ?? candidate} dir={false} />
+                    <bdi>{candidate}</bdi>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
         {view?.kind === "dir" && <DirView view={view} open={open} />}
         {view?.kind === "text" &&
           !(/\.pdf$/i.test(path) && view.content.slice(0, 1024).includes("%PDF-")) &&
@@ -599,6 +645,15 @@ function FileBrowser({
               size={view.size}
               rawUrl={raw}
               title={name}
+              resolveAsset={resolveHtmlAsset}
+              onOpenLink={
+                pinned
+                  ? undefined
+                  : (href) => {
+                      const linked = linkFileRef(href);
+                      if (linked) openRef(linked);
+                    }
+              }
               onShowSource={() => setSource(true)}
             />
           ) : isMarkdown && !source ? (

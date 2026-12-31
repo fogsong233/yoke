@@ -14,7 +14,7 @@ import {
 import type { ShareTarget } from "yoke-wire/protocol/shares";
 import { RAW_LIMIT } from "yoke-wire/protocol/files";
 import { copyText } from "../chat/clipboard";
-import { FileOpenContext, fileTarget, type FileRef } from "../chat/fileRef";
+import { FileOpenContext, fileTarget, linkFileRef, type FileRef } from "../chat/fileRef";
 import { MdBlock, ProsePathContext } from "../chat/markdown";
 import { deviceLabel } from "../core/device-label";
 import { DRIVE, folderPath } from "../core/file-path";
@@ -39,7 +39,12 @@ import {
 import { DownloadAction, FileTransfer } from "../transfer/FileTransfer";
 import { saveBlob } from "../transfer/file-transfer";
 import { fileQuery, resolveFileTarget, type FileRoot } from "../core/file-target";
-import { HtmlPreview, isHtmlPath } from "../panels/htmlPreview";
+import {
+  HtmlPreview,
+  isHtmlPath,
+  isRelativePreviewRef,
+  type PreviewAssetResolver,
+} from "../panels/htmlPreview";
 import { FileIcon, Icon as TreeIcon } from "../panels/Icon";
 import {
   fileUrl,
@@ -320,6 +325,7 @@ export function FileExplorer({
               key={JSON.stringify([path, sequence, target.line, target.endLine])}
               view={view}
               path={path}
+              query={query}
               raw={fileUrl(query, path, true)}
               target={target}
               shared={shared}
@@ -337,9 +343,27 @@ export function FileExplorer({
                 </p>
               )}
               {result && "error" in result && (
-                <p className="file-note file-error" role="alert">
-                  {result.error}
-                </p>
+                <div className="file-missing">
+                  <p className="file-note file-error" role="alert">
+                    {result.error}
+                  </p>
+                  {result.candidates && result.candidates.length > 0 && (
+                    <div className="file-candidates">
+                      <p className="file-note">{uiText("matchingFiles")}</p>
+                      {result.candidates.map((candidate) => (
+                        <button
+                          key={candidate}
+                          type="button"
+                          className="yoke-file-row"
+                          onClick={() => open(candidate)}
+                        >
+                          <FileIcon name={nameOf(candidate)} dir={false} />
+                          <bdi>{candidate}</bdi>
+                        </button>
+                      ))}
+                    </div>
+                  )}
+                </div>
               )}
               {view?.kind === "image" &&
                 (view.size < RAW_LIMIT ? (
@@ -652,6 +676,7 @@ function QuoteBar({
 function TextPreview({
   view,
   path,
+  query,
   raw,
   target,
   shared,
@@ -662,6 +687,7 @@ function TextPreview({
 }: {
   view: Extract<FileView, { kind: "text" }>;
   path: string;
+  query: string;
   raw: string;
   target: FileRef;
   shared: boolean;
@@ -737,6 +763,36 @@ function TextPreview({
     }
     onOpen({ ...ref, path: resolved || "." });
   }
+  const resolveHtmlAsset: PreviewAssetResolver = useCallback(
+    (rawRef: string, fromPath?: string) => {
+      if (!isRelativePreviewRef(rawRef)) return null;
+      const stripped = rawRef.trim().replace(/[?#].*$/, "");
+      if (!stripped) return null;
+      let decoded = stripped;
+      try {
+        decoded = decodeURIComponent(stripped);
+      } catch {
+        // Keep literal percent signs when unescaped.
+      }
+      const clean = folderPath(decoded);
+      if (!clean || clean.startsWith("/") || DRIVE.test(clean) || clean.startsWith("~"))
+        return null;
+      const anchor = fromPath ?? path;
+      let resolved = parentPath(anchor, shared);
+      for (const part of clean.split("/")) {
+        if (part === "..") {
+          const up = parentPath(resolved, shared);
+          if (shared && up === resolved) return null;
+          resolved = up;
+        } else if (part && part !== ".") {
+          resolved = joinPath(resolved, part);
+        }
+      }
+      if (!resolved || resolved === ".") return null;
+      return { path: resolved, url: fileUrl(query, resolved, true) };
+    },
+    [path, query, shared],
+  );
   const manual = selection.manual;
   const picked = selection.picked;
   return (
@@ -783,6 +839,11 @@ function TextPreview({
           size={view.size}
           rawUrl={raw}
           title={nameOf(path)}
+          resolveAsset={resolveHtmlAsset}
+          onOpenLink={(href) => {
+            const linked = linkFileRef(href);
+            if (linked) openRef(linked);
+          }}
           onShowSource={() => {
             selection.clear();
             setSource(true);

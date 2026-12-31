@@ -39,25 +39,144 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import fogsong.yoke.core.UiText
 import fogsong.yoke.data.download.DownloadFileHelper
+import fogsong.yoke.logic.markdown.FileRefMatcher
+import fogsong.yoke.logic.markdown.ParsedFileRef
 import fogsong.yoke.ui.screens.stage.LocalStageTouchCoordinator
 import fogsong.yoke.ui.theme.BloomShape
 import fogsong.yoke.ui.theme.LocalBloomColors
 import java.io.ByteArrayInputStream
+import java.net.URI
+import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
+import kotlinx.coroutines.runBlocking
 
 internal const val MAX_HTML_PREVIEW_BYTES = 10 * 1024 * 1024
-internal const val HTML_PREVIEW_ORIGIN = "https://preview.invalid/"
+internal const val MAX_HTML_PREVIEW_ASSET_BYTES = 8 * 1024 * 1024
+internal const val MAX_HTML_PREVIEW_TOTAL_BYTES = 16L * 1024L * 1024L
+internal const val MAX_HTML_PREVIEW_ASSETS = 48
+internal const val HTML_PREVIEW_HOST = "preview.invalid"
+internal const val HTML_PREVIEW_ORIGIN = "https://$HTML_PREVIEW_HOST/"
 internal const val HTML_PREVIEW_CSP =
-    "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; " +
-        "img-src data: blob:; font-src data: blob:; media-src data: blob:; " +
+    "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; " +
+        "img-src 'self' data: blob:; font-src 'self' data: blob:; media-src 'self' data: blob:; " +
         "connect-src 'none'; form-action 'none'; base-uri 'none';"
 
 private val HEAD_OPEN_REGEX = Regex("""<head(?:\s[^>]*)?>""", RegexOption.IGNORE_CASE)
 private val DOCTYPE_PREFIX_REGEX = Regex("""^\uFEFF?\s*<!doctype[^>]*>\s*""", RegexOption.IGNORE_CASE)
+private val WINDOWS_DRIVE_PREFIX = Regex("""^([A-Za-z]):/(.*)$""")
+private val LINE_ANCHOR_FRAGMENT = Regex("""^L?\d+(?:-L?\d+)?$""")
+
+private val PREVIEW_MIME_BY_EXT = mapOf(
+    "css" to ("text/css" to "UTF-8"),
+    "js" to ("application/javascript" to "UTF-8"),
+    "mjs" to ("application/javascript" to "UTF-8"),
+    "cjs" to ("application/javascript" to "UTF-8"),
+    "json" to ("application/json" to "UTF-8"),
+    "html" to ("text/html" to "UTF-8"),
+    "htm" to ("text/html" to "UTF-8"),
+    "svg" to ("image/svg+xml" to "UTF-8"),
+    "png" to ("image/png" to null),
+    "jpg" to ("image/jpeg" to null),
+    "jpeg" to ("image/jpeg" to null),
+    "gif" to ("image/gif" to null),
+    "webp" to ("image/webp" to null),
+    "ico" to ("image/x-icon" to null),
+    "bmp" to ("image/bmp" to null),
+    "avif" to ("image/avif" to null),
+    "woff" to ("font/woff" to null),
+    "woff2" to ("font/woff2" to null),
+    "ttf" to ("font/ttf" to null),
+    "otf" to ("font/otf" to null),
+    "mp4" to ("video/mp4" to null),
+    "webm" to ("video/webm" to null),
+    "mp3" to ("audio/mpeg" to null),
+    "wav" to ("audio/wav" to null),
+    "ogg" to ("audio/ogg" to null),
+    "vtt" to ("text/vtt" to "UTF-8"),
+)
 
 internal fun isHtmlPath(path: String): Boolean =
     path.endsWith(".html", ignoreCase = true) || path.endsWith(".htm", ignoreCase = true)
+
+internal fun previewAssetMime(path: String): Pair<String, String?> {
+    val clean = path.substringBefore('?').substringBefore('#')
+    val ext = clean.substringAfterLast('.', "").lowercase(Locale.ROOT)
+    return PREVIEW_MIME_BY_EXT[ext] ?: ("application/octet-stream" to null)
+}
+
+private fun encodePreviewSegment(segment: String): String {
+    val bytes = segment.toByteArray(Charsets.UTF_8)
+    val sb = StringBuilder(bytes.size)
+    for (b in bytes) {
+        val c = b.toInt() and 0xFF
+        val unreserved = (c in 'A'.code..'Z'.code) ||
+            (c in 'a'.code..'z'.code) ||
+            (c in '0'.code..'9'.code) ||
+            c == '-'.code || c == '_'.code || c == '.'.code || c == '~'.code
+        if (unreserved) sb.append(c.toChar())
+        else sb.append(String.format(Locale.ROOT, "%%%02X", c))
+    }
+    return sb.toString()
+}
+
+internal fun buildPreviewBaseUrl(currentPath: String?): String {
+    val raw = currentPath?.trim()?.replace('\\', '/').orEmpty()
+    if (raw.isEmpty() || raw == ".") return HTML_PREVIEW_ORIGIN
+    val winMatch = WINDOWS_DRIVE_PREFIX.matchEntire(raw)
+    val (prefix, body) = when {
+        winMatch != null -> "win/${winMatch.groupValues[1].uppercase(Locale.ROOT)}" to winMatch.groupValues[2]
+        raw.startsWith("/") -> "abs" to raw.trimStart('/')
+        else -> "doc" to raw.removePrefix("./")
+    }
+    val encoded = body.split('/')
+        .filter { it.isNotEmpty() && it != "." }
+        .joinToString("/") { encodePreviewSegment(it) }
+    return if (encoded.isEmpty()) "$HTML_PREVIEW_ORIGIN$prefix/" else "$HTML_PREVIEW_ORIGIN$prefix/$encoded"
+}
+
+internal fun parsePreviewVirtualPath(url: String, shared: Boolean = false): String? {
+    val uri = runCatching { URI(url) }.getOrNull() ?: return null
+    if (!uri.scheme.equals("https", ignoreCase = true)) return null
+    if (!uri.host.equals(HTML_PREVIEW_HOST, ignoreCase = true)) return null
+    if (uri.port != -1 || uri.rawUserInfo != null) return null
+    val rawPath = uri.rawPath ?: return null
+    val decodedSegments = ArrayList<String>()
+    for (rawSeg in rawPath.split('/')) {
+        if (rawSeg.isEmpty() || rawSeg == ".") continue
+        val seg = FileRefMatcher.percentDecode(rawSeg)
+        if (seg.isEmpty() || seg == "." || '/' in seg || '\\' in seg || '\u0000' in seg || '\r' in seg || '\n' in seg) {
+            return null
+        }
+        if (seg == "..") {
+            if (decodedSegments.isEmpty()) return null
+            decodedSegments.removeAt(decodedSegments.lastIndex)
+        } else {
+            decodedSegments.add(seg)
+        }
+    }
+    if (decodedSegments.size < 2) return null
+    return when (decodedSegments[0]) {
+        "doc" -> decodedSegments.drop(1).joinToString("/")
+        "abs" -> if (shared) null else "/" + decodedSegments.drop(1).joinToString("/")
+        "win" -> {
+            if (shared || decodedSegments.size < 3) return null
+            val drive = decodedSegments[1]
+            if (drive.length != 1 || !drive[0].isLetter()) return null
+            "${drive.uppercase(Locale.ROOT)}:/" + decodedSegments.drop(2).joinToString("/")
+        }
+        else -> null
+    }
+}
+
+internal fun parsePreviewRelativeLink(url: String, shared: Boolean = false): ParsedFileRef? {
+    val mapped = parsePreviewVirtualPath(url, shared) ?: return null
+    val fragment = url.substringAfter('#', "")
+    val target = if (fragment.isNotEmpty() && LINE_ANCHOR_FRAGMENT.matches(fragment)) "$mapped#$fragment" else mapped
+    return FileRefMatcher.parseTarget(target)
+}
 
 internal fun injectHtmlPreviewCsp(html: String): String {
     val meta = """<meta http-equiv="Content-Security-Policy" content="$HTML_PREVIEW_CSP">"""
@@ -116,9 +235,38 @@ private class SandboxHtmlWebView(context: Context) : WebView(context) {
     }
 }
 
+private class PreviewSandboxBridge {
+    @Volatile var baseUrl: String = HTML_PREVIEW_ORIGIN
+    @Volatile var shared: Boolean = false
+    @Volatile var loadRelativeAsset: (suspend (String) -> ByteArray?)? = null
+    @Volatile var onOpenRelativeLink: ((ParsedFileRef) -> Unit)? = null
+    val assetCount = AtomicInteger(0)
+    val totalBytes = AtomicLong(0L)
+
+    fun resetBudget(nextBaseUrl: String) {
+        baseUrl = nextBaseUrl
+        assetCount.set(0)
+        totalBytes.set(0L)
+    }
+}
+
+private fun blockedResponse(status: Int = 403, reason: String = "Blocked"): WebResourceResponse =
+    WebResourceResponse(
+        "text/plain",
+        "UTF-8",
+        status,
+        reason,
+        mapOf("Cache-Control" to "no-store", "X-Content-Type-Options" to "nosniff"),
+        ByteArrayInputStream(ByteArray(0)),
+    )
+
 @SuppressLint("SetJavaScriptEnabled")
 @Suppress("DEPRECATION")
-private fun createSandboxHtmlWebView(context: Context, backgroundColor: Int): WebView =
+private fun createSandboxHtmlWebView(
+    context: Context,
+    backgroundColor: Int,
+    bridge: PreviewSandboxBridge,
+): WebView =
     SandboxHtmlWebView(context).apply {
         layoutParams = ViewGroup.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
@@ -132,7 +280,9 @@ private fun createSandboxHtmlWebView(context: Context, backgroundColor: Int): We
             allowContentAccess = false
             allowFileAccessFromFileURLs = false
             allowUniversalAccessFromFileURLs = false
-            blockNetworkLoads = true
+            // External hosts are strictly blocked in shouldInterceptRequest; allowing virtual
+            // preview.invalid loads lets Chromium route relative assets through our interceptor.
+            blockNetworkLoads = bridge.loadRelativeAsset == null
             javaScriptEnabled = true
             javaScriptCanOpenWindowsAutomatically = false
             setSupportMultipleWindows(false)
@@ -150,23 +300,52 @@ private fun createSandboxHtmlWebView(context: Context, backgroundColor: Int): We
             cookies.setAcceptThirdPartyCookies(this, false)
         }
         webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
+            private fun handleUrlNavigation(view: WebView, url: String): Boolean {
+                val baseNoHash = bridge.baseUrl.substringBefore('#')
+                if ('#' in url && url.substringBefore('#') == baseNoHash) {
+                    return false
+                }
+                val handler = bridge.onOpenRelativeLink
+                if (handler != null) {
+                    val ref = parsePreviewRelativeLink(url, bridge.shared)
+                    if (ref != null) {
+                        view.post { handler(ref) }
+                        return true
+                    }
+                }
+                return true
+            }
+
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
+                handleUrlNavigation(view, request.url.toString())
 
             @Deprecated("Deprecated in Java")
-            override fun shouldOverrideUrlLoading(view: WebView, url: String) = true
+            override fun shouldOverrideUrlLoading(view: WebView, url: String): Boolean =
+                handleUrlNavigation(view, url)
 
             override fun shouldInterceptRequest(
                 view: WebView,
                 request: WebResourceRequest,
             ): WebResourceResponse? {
-                if (request.url.toString() == HTML_PREVIEW_ORIGIN) return null
+                val url = request.url.toString()
+                if (url == bridge.baseUrl) return null
+                val loader = bridge.loadRelativeAsset ?: return blockedResponse()
+                val mapped = parsePreviewVirtualPath(url, bridge.shared) ?: return blockedResponse()
+                if (bridge.assetCount.incrementAndGet() > MAX_HTML_PREVIEW_ASSETS) return blockedResponse()
+                val bytes = runCatching { runBlocking { loader(mapped) } }.getOrNull()
+                    ?: return blockedResponse(404, "Not Found")
+                if (bytes.size > MAX_HTML_PREVIEW_ASSET_BYTES) return blockedResponse(413, "Payload Too Large")
+                if (bridge.totalBytes.addAndGet(bytes.size.toLong()) > MAX_HTML_PREVIEW_TOTAL_BYTES) {
+                    return blockedResponse(413, "Payload Too Large")
+                }
+                val (mime, encoding) = previewAssetMime(mapped)
                 return WebResourceResponse(
-                    "text/plain",
-                    "UTF-8",
-                    403,
-                    "Blocked",
-                    emptyMap(),
-                    ByteArrayInputStream(ByteArray(0)),
+                    mime,
+                    encoding,
+                    200,
+                    "OK",
+                    mapOf("Cache-Control" to "no-store", "X-Content-Type-Options" to "nosniff"),
+                    ByteArrayInputStream(bytes),
                 )
             }
 
@@ -178,11 +357,20 @@ private fun createSandboxHtmlWebView(context: Context, backgroundColor: Int): We
 internal fun HtmlPreviewPane(
     html: String,
     modifier: Modifier = Modifier,
+    currentPath: String? = null,
+    shared: Boolean = false,
+    loadRelativeAsset: (suspend (String) -> ByteArray?)? = null,
+    onOpenRelativeLink: ((ParsedFileRef) -> Unit)? = null,
 ) {
     val bloom = LocalBloomColors.current
     val surfaceArgb = bloom.pane.toArgb()
     val touchCoordinator = LocalStageTouchCoordinator.current
     val coordinatorKey = remember { "html-preview:${UUID.randomUUID()}" }
+    val baseUrl = remember(currentPath) { buildPreviewBaseUrl(currentPath) }
+    val bridge = remember { PreviewSandboxBridge() }
+    bridge.shared = shared
+    bridge.loadRelativeAsset = loadRelativeAsset
+    bridge.onOpenRelativeLink = onOpenRelativeLink
     var mountedWebView by remember(coordinatorKey) { mutableStateOf<WebView?>(null) }
 
     DisposableEffect(touchCoordinator, coordinatorKey, mountedWebView) {
@@ -195,13 +383,16 @@ internal fun HtmlPreviewPane(
         }
     }
 
+    val loadKey = remember(baseUrl, html) { baseUrl to html }
+
     AndroidView(
         factory = { ctx ->
-            createSandboxHtmlWebView(ctx, surfaceArgb).also { webView ->
+            bridge.resetBudget(baseUrl)
+            createSandboxHtmlWebView(ctx, surfaceArgb, bridge).also { webView ->
                 mountedWebView = webView
-                webView.tag = html
+                webView.tag = loadKey
                 webView.loadDataWithBaseURL(
-                    HTML_PREVIEW_ORIGIN,
+                    baseUrl,
                     injectHtmlPreviewCsp(html),
                     "text/html",
                     "UTF-8",
@@ -213,10 +404,12 @@ internal fun HtmlPreviewPane(
         update = { webView ->
             if (mountedWebView !== webView) mountedWebView = webView
             webView.setBackgroundColor(surfaceArgb)
-            if (webView.tag != html) {
-                webView.tag = html
+            webView.settings.blockNetworkLoads = loadRelativeAsset == null
+            if (webView.tag != loadKey) {
+                webView.tag = loadKey
+                bridge.resetBudget(baseUrl)
                 webView.loadDataWithBaseURL(
-                    HTML_PREVIEW_ORIGIN,
+                    baseUrl,
                     injectHtmlPreviewCsp(html),
                     "text/html",
                     "UTF-8",
@@ -244,10 +437,21 @@ internal fun HtmlFilePreview(
     onDownload: (() -> Unit)?,
     modifier: Modifier = Modifier,
     reloadTick: Int = 0,
+    currentPath: String? = null,
+    shared: Boolean = false,
+    loadRelativeAsset: (suspend (String) -> ByteArray?)? = null,
+    onOpenRelativeLink: ((ParsedFileRef) -> Unit)? = null,
 ) {
     val bloom = LocalBloomColors.current
     if (!truncated) {
-        HtmlPreviewPane(html = content, modifier = modifier)
+        HtmlPreviewPane(
+            html = content,
+            modifier = modifier,
+            currentPath = currentPath,
+            shared = shared,
+            loadRelativeAsset = loadRelativeAsset,
+            onOpenRelativeLink = onOpenRelativeLink,
+        )
         return
     }
     if (size >= MAX_HTML_PREVIEW_BYTES) {
@@ -286,7 +490,14 @@ internal fun HtmlFilePreview(
     }
 
     when {
-        fullHtml != null -> HtmlPreviewPane(html = fullHtml!!, modifier = modifier)
+        fullHtml != null -> HtmlPreviewPane(
+            html = fullHtml!!,
+            modifier = modifier,
+            currentPath = currentPath,
+            shared = shared,
+            loadRelativeAsset = loadRelativeAsset,
+            onOpenRelativeLink = onOpenRelativeLink,
+        )
         loading -> Box(modifier.fillMaxSize().background(bloom.bg), contentAlignment = Alignment.Center) {
             CircularProgressIndicator(strokeWidth = 2.5.dp, color = bloom.accent)
         }

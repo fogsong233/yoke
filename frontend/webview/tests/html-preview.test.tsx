@@ -405,4 +405,158 @@ describe("HTML preview and HD image zoom in PreviewPanes (FileExplorer)", () => 
     fireEvent.click(img);
     expect(wrap.getAttribute("data-zoom")).toBe("fit");
   });
+
+  it("rewrites relative HTML/CSS assets to blob URLs, skips external assets, and opens relative links", async () => {
+    const createdBlobs: Blob[] = [];
+    const revoked: string[] = [];
+    const createSpy = vi.spyOn(URL, "createObjectURL").mockImplementation((blob: Blob) => {
+      createdBlobs.push(blob);
+      return `blob:preview/${createdBlobs.length}`;
+    });
+    const revokeSpy = vi.spyOn(URL, "revokeObjectURL").mockImplementation((url: string) => {
+      revoked.push(url);
+    });
+
+    const rawBytes: Record<string, string> = {
+      "/w/demo/style.css": "body { background: url('../assets/bg.png'); }",
+      "/w/assets/bg.png": "PNGDATA",
+      "/w/demo/app.js": "console.log('hi');",
+      "/w/demo/shot.png": "SHOTDATA",
+    };
+    const requested: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((url: string) => {
+        requested.push(url);
+        const parsed = new URL(url, "http://localhost/");
+        const reqPath = parsed.searchParams.get("path")!;
+        if (parsed.pathname === "/api/file/raw") {
+          const body = rawBytes[reqPath];
+          const encoded = new TextEncoder().encode(body ?? "");
+          return Promise.resolve({
+            ok: body !== undefined,
+            status: body !== undefined ? 200 : 404,
+            statusText: body !== undefined ? "OK" : "Not Found",
+            arrayBuffer: () => Promise.resolve(encoded.buffer.slice(0)),
+            text: () => Promise.resolve(body ?? ""),
+          });
+        }
+        return Promise.resolve({
+          ok: reqPath === "/w/demo/index.html",
+          status: reqPath === "/w/demo/index.html" ? 200 : 404,
+          statusText: "OK",
+          json: () =>
+            Promise.resolve({
+              kind: "text",
+              path: "/w/demo/index.html",
+              size: 240,
+              truncated: false,
+              content:
+                '<!doctype html><html><head><link rel="stylesheet" href="./style.css"><script src="./app.js"></script><script src="https://evil.example/x.js"></script></head><body><img src="./shot.png"><a href="./other.html">Next</a></body></html>',
+            }),
+        });
+      }),
+    );
+
+    const onOpen = vi.fn();
+    try {
+      const { container, unmount } = render(
+        <FileExplorer
+          owner="w1"
+          hostId="local"
+          cwd="/w"
+          target={{ path: "/w/demo/index.html" }}
+          previewOnly
+          onOpen={onOpen}
+          onNotify={vi.fn()}
+        />,
+      );
+      await waitFor(() => expect(container.querySelector("iframe.file-html-frame")).not.toBeNull());
+      const frame = container.querySelector("iframe.file-html-frame") as HTMLIFrameElement;
+      const srcdoc = frame.getAttribute("srcdoc") ?? "";
+      expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
+      expect(srcdoc).toContain("blob:preview/");
+      expect(srcdoc).not.toContain('href="./style.css"');
+      expect(srcdoc).not.toContain('src="./app.js"');
+      expect(srcdoc).not.toContain('src="./shot.png"');
+      expect(requested.some((u) => u.includes("evil.example"))).toBe(false);
+      expect(requested.some((u) => u.includes(encodeURIComponent("/w/assets/bg.png")))).toBe(true);
+
+      const tokenMatch =
+        /yoke-html-preview-link",token:t,href:h\},"[\*]"\);\},false\);\}\)\(("[^"]+")\)/.exec(
+          srcdoc,
+        );
+      const bridgeToken = tokenMatch ? (JSON.parse(tokenMatch[1]) as string) : undefined;
+      expect(bridgeToken).toBeTruthy();
+
+      const fakeWin = {} as Window;
+      Object.defineProperty(frame, "contentWindow", { value: fakeWin, configurable: true });
+      // Reject wrong token and external links.
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: fakeWin,
+          data: { type: "yoke-html-preview-link", token: "wrong", href: "./other.html" },
+        }),
+      );
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: fakeWin,
+          data: {
+            type: "yoke-html-preview-link",
+            token: bridgeToken,
+            href: "https://evil.example",
+          },
+        }),
+      );
+      expect(onOpen).not.toHaveBeenCalled();
+
+      // Accept valid relative link from this iframe.
+      window.dispatchEvent(
+        new MessageEvent("message", {
+          source: fakeWin,
+          data: { type: "yoke-html-preview-link", token: bridgeToken, href: "./other.html#L12" },
+        }),
+      );
+      expect(onOpen).toHaveBeenCalledWith({ path: "/w/demo/other.html", line: 12 });
+
+      unmount();
+      expect(revoked.length).toBe(createdBlobs.length);
+    } finally {
+      createSpy.mockRestore();
+      revokeSpy.mockRestore();
+    }
+  });
+
+  it("renders clickable candidate file rows on 404 in FileExplorer", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(() =>
+        Promise.resolve({
+          ok: false,
+          status: 404,
+          statusText: "Not Found",
+          json: () =>
+            Promise.resolve({
+              error: "File not found",
+              candidates: ["packages/a/service.rs", "packages/b/service.rs"],
+            }),
+        }),
+      ),
+    );
+    const onOpen = vi.fn();
+    render(
+      <FileExplorer
+        owner="w1"
+        hostId="local"
+        cwd="/w"
+        target={{ path: "service.rs" }}
+        previewOnly
+        onOpen={onOpen}
+        onNotify={vi.fn()}
+      />,
+    );
+    expect(await screen.findByText("Matching files")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "packages/b/service.rs" }));
+    expect(onOpen).toHaveBeenCalledWith({ path: "packages/b/service.rs" });
+  });
 });

@@ -77,6 +77,7 @@ import fogsong.yoke.ui.components.BloomArtIcon
 import fogsong.yoke.ui.components.BloomFileIcon
 import fogsong.yoke.ui.components.HtmlFilePreview
 import fogsong.yoke.ui.components.LocalMarkdownImageResolver
+import fogsong.yoke.ui.components.MAX_HTML_PREVIEW_ASSET_BYTES
 import fogsong.yoke.ui.components.MAX_HTML_PREVIEW_BYTES
 import fogsong.yoke.ui.components.MarkdownView
 import fogsong.yoke.ui.components.PdfViewerPane
@@ -803,7 +804,25 @@ internal fun StageFileContent(
                 pdfBytes = ui.pdfBytes!!,
                 modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp),
             )
-            res?.error != null -> FileReadFailure(res.error, cachedVm::refresh)
+            res?.error != null -> FileReadFailure(
+                reason = res.error,
+                retry = cachedVm::refresh,
+                candidates = res.candidates,
+                onSelectCandidate = if (tab.shared == null) {
+                    { candidate ->
+                        onOpenFileTab(
+                            StageTab.File(
+                                rootId = tab.rootId,
+                                rootName = tab.rootName,
+                                path = candidate,
+                                isProject = tab.isProject,
+                                line = effectiveLine,
+                                endLine = effectiveEndLine,
+                            ),
+                        )
+                    }
+                } else null,
+            )
             res?.isDirectory == true -> {
                 FilesScreen(
                     rootId = tab.rootId,
@@ -834,6 +853,7 @@ internal fun StageFileContent(
             }
             res?.content != null -> {
                 if (isHtml && !sourceMode) {
+                    val effectiveHtmlPath = res.path.takeIf { it.isNotBlank() } ?: currentPath
                     HtmlFilePreview(
                         content = res.content,
                         truncated = res.truncated,
@@ -850,6 +870,45 @@ internal fun StageFileContent(
                             }
                         },
                         reloadTick = ui.reloadTick,
+                        currentPath = effectiveHtmlPath,
+                        shared = tab.shared != null,
+                        loadRelativeAsset = if (tab.shared == null) {
+                            { assetPath ->
+                                val url = client.rawFileUrl(tab.rootId, assetPath, tab.isProject)
+                                if (url != null) {
+                                    client.fetchRawBytes(url, maxBytes = MAX_HTML_PREVIEW_ASSET_BYTES).getOrNull()
+                                } else null
+                            }
+                        } else null,
+                        onOpenRelativeLink = if (tab.shared == null) {
+                            { ref ->
+                                if (tab.isProject && !FileTargetResolver.isAbsolutePath(ref.path)) {
+                                    onOpenFileTab(
+                                        StageTab.File(
+                                            rootId = tab.rootId,
+                                            rootName = tab.rootName,
+                                            path = ref.path,
+                                            isProject = true,
+                                            line = ref.line,
+                                            endLine = ref.endLine,
+                                        ),
+                                    )
+                                } else if (onOpenFileRef != null) {
+                                    onOpenFileRef(ref)
+                                } else {
+                                    onOpenFileTab(
+                                        StageTab.File(
+                                            rootId = tab.rootId,
+                                            rootName = tab.rootName,
+                                            path = ref.path,
+                                            isProject = tab.isProject,
+                                            line = ref.line,
+                                            endLine = ref.endLine,
+                                        ),
+                                    )
+                                }
+                            }
+                        } else null,
                         modifier = Modifier.fillMaxSize(),
                     )
                 } else if (isMarkdown && !sourceMode) {
@@ -1030,7 +1089,7 @@ private fun StageDiffContent(
             loading && cached == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                 CircularProgressIndicator(color = bloom.accent)
             }
-            cached?.error != null -> FileReadFailure(cached.error) { cache.remove(tab.key) }
+            cached?.error != null -> FileReadFailure(reason = cached.error, retry = { cache.remove(tab.key) })
             else -> BloomUnifiedDiffView(
                 diffText = cached?.text.orEmpty(),
                 extension = tab.file.path.substringAfterLast('.', ""),

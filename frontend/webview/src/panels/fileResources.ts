@@ -3,7 +3,8 @@ import { useStableRows } from "../core/controllers/useStableRows";
 import type { Workspace } from "../state/useServer";
 import { reconcile } from "../state/reconcile";
 
-export type Resource<T> = { value: T } | { error: string; path?: string; status?: number };
+export type Resource<T> =
+  { value: T } | { error: string; path?: string; status?: number; candidates?: string[] };
 
 export interface TreeHandle {
   hasExpanded(): boolean;
@@ -59,10 +60,24 @@ export async function getResource<T>(url: string, signal: AbortSignal): Promise<
   try {
     const response = await fetch(url, { signal });
     status = response.status;
-    const body = (await response.json()) as T & { error?: string; path?: string };
+    const body = (await response.json()) as T & {
+      error?: string;
+      path?: string;
+      candidates?: unknown;
+    };
+    const candidates = Array.isArray(body.candidates)
+      ? body.candidates.filter(
+          (item): item is string => typeof item === "string" && item.length > 0,
+        )
+      : undefined;
     return response.ok
       ? { value: body }
-      : { error: body.error ?? response.statusText, path: body.path, status: response.status };
+      : {
+          error: body.error ?? response.statusText,
+          path: body.path,
+          status: response.status,
+          ...(candidates?.length ? { candidates } : {}),
+        };
   } catch (error) {
     return { error: error instanceof Error ? error.message : String(error), status };
   }

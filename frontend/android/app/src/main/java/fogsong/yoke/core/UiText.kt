@@ -149,6 +149,7 @@ internal object UiText {
     val download_failed_check_the_network_and_sign get() = if (chinese) "下载失败，请检查网络或登录后重试" else "Download failed. Check the network and sign-in, then retry"
     val center_address_not_configured get() = if (chinese) "未配置 Center 地址" else "Center address not configured"
     val could_not_read get() = if (chinese) "读取失败" else "Could not read"
+    val matching_files get() = if (chinese) "匹配的文件" else "Matching files"
     val invalid_address get() = if (chinese) "无效地址" else "Invalid address"
     val only_resources_from_the_current_center_are get() = if (chinese) "仅允许读取当前 Center 同源资源" else "Only resources from the current Center are allowed"
     val file_too_large_download_to_view get() = if (chinese) "文件过大，请直接下载查看" else "File too large. Download to view"

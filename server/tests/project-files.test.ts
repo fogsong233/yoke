@@ -212,6 +212,54 @@ describe("api/file and api/open for a project", () => {
     fail = null;
     expect(opened).toHaveLength(1);
   });
+  it("resolves shorthand workspace file paths by suffix and returns candidates on ambiguity", async () => {
+    const repo = path.join(base, "ws-suffix");
+    for (const [f, body] of [
+      ["src/nested/service.rs", "fn main() {}\n"],
+      ["packages/a/index.ts", "export const a = 1;\n"],
+      ["packages/b/index.ts", "export const b = 2;\n"],
+    ]) {
+      fs.mkdirSync(path.dirname(path.join(repo, f)), { recursive: true });
+      fs.writeFileSync(path.join(repo, f), body);
+    }
+    execFileSync("git", ["init", "-q"], { cwd: repo });
+    execFileSync("git", ["add", "."], { cwd: repo });
+
+    const wsHandler = new HttpHandler(new Auth(() => null), base, base, base, (id) =>
+      id === "w1" ? repo : undefined,
+    );
+    const wsServer = http.createServer((req, res) => wsHandler.handle(req, res));
+    await new Promise<void>((r) => wsServer.listen(0, "127.0.0.1", r));
+    const wsPort = (wsServer.address() as net.AddressInfo).port;
+    const getWs = (p: string) =>
+      fetch(`http://127.0.0.1:${wsPort}/api/file?ws=w1&path=${encodeURIComponent(p)}`).then(
+        async (r) => ({ status: r.status, body: (await r.json()) as Record<string, unknown> }),
+      );
+    try {
+      expect(await getWs("service.rs")).toMatchObject({
+        status: 200,
+        body: {
+          kind: "text",
+          path: path.join(repo, "src", "nested", "service.rs"),
+          content: "fn main() {}\n",
+          ref: "src/nested/service.rs",
+        },
+      });
+      expect(await getWs("nested/service.rs")).toMatchObject({
+        status: 200,
+        body: { content: "fn main() {}\n" },
+      });
+      expect(await getWs("index.ts")).toMatchObject({
+        status: 404,
+        body: { candidates: ["packages/a/index.ts", "packages/b/index.ts"] },
+      });
+      const absMissing = await getWs(path.join(base, "does-not-exist", "service.rs"));
+      expect(absMissing.status).toBe(404);
+      expect(absMissing.body.candidates).toBeUndefined();
+    } finally {
+      await new Promise<void>((r) => wsServer.close(() => r()));
+    }
+  });
 });
 
 describe("api/file for a project whose folder is gone", () => {

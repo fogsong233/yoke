@@ -242,6 +242,19 @@
   color: var(--err);
 }
 
+.yoke-root :is(.canvas-content, .yoke-board) .file-missing {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: auto;
+}
+
+.yoke-root :is(.canvas-content, .yoke-board) .file-candidates {
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 10px;
+}
+
 .yoke-root :is(.canvas-content, .yoke-board) :is(.code-view, .diff-view) {
   flex: 1 1 0;
   min-width: 0;

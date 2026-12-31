@@ -639,6 +639,7 @@ internal data class FileViewResult(
     val size: Long = 0L,
     val totalLines: Int = 0,
     val error: String? = null,
+    val candidates: List<String> = emptyList(),
 )
 
 internal data class GitChangedFile(

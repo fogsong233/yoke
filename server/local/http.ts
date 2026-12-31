@@ -311,12 +311,15 @@ export class HttpHandler {
                   found.ref,
                 );
               const { body } = found;
+              const resolvedName = found.ref ?? input;
               res.setHeader("Cache-Control", "no-store");
               if (!pathname.endsWith("/raw")) return json(res, 200, body);
-              const ext = path.win32.extname(input).toLowerCase();
+              const ext = path.win32.extname(resolvedName).toLowerCase();
               const rawBytes = Buffer.from(body.raw ?? "", "base64");
               if (ext === ".pdf" && isPdfBytes(rawBytes)) {
-                const name = encodeURIComponent(path.win32.basename(input) || "document.pdf");
+                const name = encodeURIComponent(
+                  path.win32.basename(resolvedName) || "document.pdf",
+                );
                 res.setHeader("Content-Type", "application/pdf");
                 res.setHeader("Content-Disposition", `inline; filename*=UTF-8''${name}`);
                 res.setHeader("Content-Security-Policy", "frame-ancestors 'self'");
@@ -481,9 +484,9 @@ export class HttpHandler {
     const body = await requestFile(remote, request);
     if (!body.missing) return { body };
     if (shared && !project) return note(notes);
-    const local = project && notes ? await findBySuffix(input, undefined, notes) : [];
-    const candidates = [...(body.candidates ?? []), ...local.map((m) => m.ref)].sort((a, b) =>
-      a.localeCompare(b),
+    const local = notes ? await findBySuffix(input, undefined, notes) : [];
+    const candidates = [...new Set([...(body.candidates ?? []), ...local.map((m) => m.ref)])].sort(
+      (a, b) => a.localeCompare(b),
     );
     if (candidates.length === 1) {
       if (local.length) return { note: local[0].abs, ref: local[0].ref };
@@ -491,7 +494,7 @@ export class HttpHandler {
         ...request,
         query: { ...query, path: candidates[0] },
       });
-      if (!exact.missing) return { body: exact };
+      if (!exact.missing) return { body: exact, ref: candidates[0] };
     }
     return {
       error: "No such file or directory",
@@ -503,8 +506,11 @@ export class HttpHandler {
     const input = url.searchParams.get("path") ?? "";
     const project = url.searchParams.get("project");
     if (project === null) {
-      const found = this.workspacePath(url.searchParams.get("ws") ?? "", input);
-      return this.sendFile(found.abs, raw, res, undefined, found.ref);
+      this.workspaceFile(url.searchParams.get("ws") ?? "", input).then(
+        (found) => this.sendFile(found.abs, raw, res, found.candidates, found.ref),
+        (e: unknown) => json(res, 500, { error: e instanceof Error ? e.message : String(e) }),
+      );
+      return;
     }
     this.projectPath(project, input).then(
       (found) =>
@@ -513,6 +519,21 @@ export class HttpHandler {
           : this.sendFile(found.abs, raw, res, found.candidates, found.ref),
       (e: unknown) => json(res, 500, { error: e instanceof Error ? e.message : String(e) }),
     );
+  }
+
+  private async workspaceFile(
+    ws: string,
+    input: string,
+  ): Promise<{ abs: string; ref?: string; candidates?: string[] }> {
+    const found = this.workspacePath(ws, input);
+    if (fs.existsSync(found.abs)) return found;
+    const cwd = this.cwdOf(ws);
+    if (!cwd) return found;
+    const matches = await findBySuffix(input, cwd, this.notesOf(ws));
+    if (matches.length === 1) return { abs: matches[0].abs, ref: matches[0].ref };
+    return matches.length > 1
+      ? { ...found, candidates: matches.slice(0, 20).map((m) => m.ref) }
+      : found;
   }
 
   // Sessions of a project write notes/... for its notes, as its board does;

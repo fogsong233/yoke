@@ -25,6 +25,7 @@ import fogsong.yoke.data.model.RegisteredNode
 import fogsong.yoke.data.model.RemoteSettingsSnapshot
 import fogsong.yoke.data.model.optStringOrNull
 import fogsong.yoke.data.model.toObjects
+import fogsong.yoke.data.model.toStrings
 import java.io.ByteArrayOutputStream
 import java.net.URLEncoder
 import kotlinx.coroutines.Dispatchers
@@ -189,8 +190,16 @@ internal class CenterApiClient(
                 readFileResponse(req) { resp ->
                     val body = resp.body?.string().orEmpty()
                     if (!resp.isSuccessful) {
-                        val err = runCatching { JSONObject(body).optString("error") }.getOrNull()
-                        return@readFileResponse FileViewResult(path, kind = "error", isDirectory = false, error = err?.takeIf { it.isNotBlank() } ?: "HTTP ${resp.code}")
+                        val parsedErr = runCatching { JSONObject(body) }.getOrNull()
+                        val err = parsedErr?.optString("error")
+                        val candidates = parsedErr?.optJSONArray("candidates")?.toStrings().orEmpty()
+                        return@readFileResponse FileViewResult(
+                            path,
+                            kind = "error",
+                            isDirectory = false,
+                            error = err?.takeIf { it.isNotBlank() } ?: "HTTP ${resp.code}",
+                            candidates = candidates,
+                        )
                     }
                     val json = JSONObject(body)
                     val entries = json.optJSONArray("entries")?.toObjects(DirEntryItem::parse)

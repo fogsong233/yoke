@@ -302,7 +302,7 @@ export async function resources(
     const location = id && panel.resource(id, project);
     if (!location || (!location.cwd && !project))
       return json({ error: "Unknown workspace or project" }, 404);
-    const ref = (query.path ?? ".").trim().replaceAll("\\", "/");
+    let ref = (query.path ?? ".").trim().replaceAll("\\", "/");
     const shared = location.projectId && /^notes(\/|$)/.test(ref) && op === "/api/file";
     const note = () => location.projectId && panel.note(location.projectId, ref);
     if (shared && (project || !panel.hosts.get(location.hostId)?.connected)) {
@@ -317,10 +317,11 @@ export async function resources(
       const data = await note();
       if (data) return json({ ...data, ref });
     }
-    if (result.missing && project && result.candidates?.length === 1) {
+    if (result.missing && result.candidates?.length === 1) {
+      ref = result.candidates[0];
       result = await requestFile(host, {
         ...payload,
-        query: { ...query, path: result.candidates[0] },
+        query: { ...query, path: ref },
       });
     }
     if (result.missing)

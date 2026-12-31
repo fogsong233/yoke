@@ -80,6 +80,7 @@ import fogsong.yoke.ui.components.BloomArtIcon
 import fogsong.yoke.ui.components.BloomFileIcon
 import fogsong.yoke.ui.components.HtmlFilePreview
 import fogsong.yoke.ui.components.LocalMarkdownImageResolver
+import fogsong.yoke.ui.components.MAX_HTML_PREVIEW_ASSET_BYTES
 import fogsong.yoke.ui.components.MAX_HTML_PREVIEW_BYTES
 import fogsong.yoke.ui.components.MarkdownView
 import fogsong.yoke.ui.components.PdfViewerPane
@@ -473,7 +474,12 @@ internal fun FilesScreen(
                     pdfBytes = pdfBytes,
                     modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
                 )
-                res?.error != null -> FileReadFailure(res.error, viewModel::refresh)
+                res?.error != null -> FileReadFailure(
+                    reason = res.error,
+                    retry = viewModel::refresh,
+                    candidates = res.candidates,
+                    onSelectCandidate = if (shared == null) viewModel::openPath else null,
+                )
                 res?.isDirectory == true -> {
                     val sorted = remember(res.entries) {
                         res.entries.sortedWith(compareByDescending<DirEntryItem> { it.isDir }.thenBy { it.name.lowercase() })
@@ -545,6 +551,7 @@ internal fun FilesScreen(
                 }
                 res?.content != null -> {
                     if (isHtmlFile && !sourceMode) {
+                        val effectiveHtmlPath = res.path.takeIf { it.isNotBlank() } ?: currentPath
                         HtmlFilePreview(
                             content = res.content,
                             truncated = res.truncated,
@@ -561,6 +568,19 @@ internal fun FilesScreen(
                                 }
                             },
                             reloadTick = reloadTick,
+                            currentPath = effectiveHtmlPath,
+                            shared = shared != null,
+                            loadRelativeAsset = if (shared == null) {
+                                { assetPath ->
+                                    val url = client.rawFileUrl(rootId, assetPath, isProject)
+                                    if (url != null) {
+                                        client.fetchRawBytes(url, maxBytes = MAX_HTML_PREVIEW_ASSET_BYTES).getOrNull()
+                                    } else null
+                                }
+                            } else null,
+                            onOpenRelativeLink = if (shared == null) {
+                                { ref -> viewModel.openPath(ref.path) }
+                            } else null,
                             modifier = Modifier.fillMaxSize(),
                         )
                     } else if (isMarkdownFile && !sourceMode) {
@@ -1348,15 +1368,71 @@ internal fun BloomUnifiedDiffView(
 }
 
 @Composable
-internal fun FileReadFailure(reason: String, retry: () -> Unit) {
+internal fun FileReadFailure(
+    reason: String,
+    retry: () -> Unit,
+    candidates: List<String> = emptyList(),
+    onSelectCandidate: ((String) -> Unit)? = null,
+) {
     val bloom = LocalBloomColors.current
     Column(
-        Modifier.fillMaxSize().padding(24.dp),
+        Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(14.dp, Alignment.CenterVertically),
     ) {
-        Text(reason, color = bloom.error)
-        Text(UiText.retry, color = bloom.on, modifier = Modifier.clip(BloomShape(22.dp))
-            .background(bloom.accent).clickable(onClick = retry).padding(horizontal = 24.dp, vertical = 12.dp))
+        Text(reason, color = bloom.error, textAlign = TextAlign.Center)
+        if (candidates.isNotEmpty() && onSelectCandidate != null) {
+            Surface(
+                shape = BloomShape(18.dp),
+                color = bloom.pane,
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = UiText.matching_files,
+                        fontSize = 12.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        color = bloom.dim,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),
+                    )
+                    candidates.forEach { candidate ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onSelectCandidate(candidate) }
+                                .padding(horizontal = 14.dp, vertical = 9.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            BloomFileIcon(name = candidate.substringAfterLast('/'), isDir = false)
+                            Text(
+                                text = candidate,
+                                fontSize = 13.sp,
+                                fontFamily = FontFamily.Monospace,
+                                color = bloom.ink,
+                                maxLines = 2,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        Text(
+            UiText.retry,
+            color = bloom.on,
+            modifier = Modifier
+                .clip(BloomShape(22.dp))
+                .background(bloom.accent)
+                .clickable(onClick = retry)
+                .padding(horizontal = 24.dp, vertical = 12.dp),
+        )
     }
 }

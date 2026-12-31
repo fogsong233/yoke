@@ -72,7 +72,7 @@ export async function deviceFile(
     throw e;
   });
   if (!file) {
-    const matches = project ? await repo.findBySuffix(input, cwd, undefined) : [];
+    const matches = (await repo.findBySuffix?.(input, cwd, undefined)) ?? [];
     return { missing: true, candidates: matches.map((m) => m.ref) };
   }
   const config = await fs.promises.stat(configurationFile(baseDir, path.join));

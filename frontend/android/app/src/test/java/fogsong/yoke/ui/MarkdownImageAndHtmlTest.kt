@@ -37,9 +37,13 @@ import fogsong.yoke.logic.CenterClient
 import fogsong.yoke.ui.components.HTML_PREVIEW_CSP
 import fogsong.yoke.ui.components.LocalMarkdownImageResolver
 import fogsong.yoke.ui.components.MarkdownView
+import fogsong.yoke.ui.components.buildPreviewBaseUrl
 import fogsong.yoke.ui.components.injectHtmlPreviewCsp
 import fogsong.yoke.ui.components.isDirectImageUrl
 import fogsong.yoke.ui.components.isHtmlPath
+import fogsong.yoke.ui.components.parsePreviewRelativeLink
+import fogsong.yoke.ui.components.parsePreviewVirtualPath
+import fogsong.yoke.ui.components.previewAssetMime
 import fogsong.yoke.ui.components.resolveImageDownloadName
 import fogsong.yoke.ui.screens.files.FilesViewModel
 import fogsong.yoke.ui.screens.stage.StageFileContent
@@ -275,6 +279,97 @@ class MarkdownImageAndHtmlTest {
         assertTrue(HTML_PREVIEW_CSP.contains("connect-src 'none'"))
         assertTrue(HTML_PREVIEW_CSP.contains("form-action 'none'"))
         assertTrue(HTML_PREVIEW_CSP.contains("base-uri 'none'"))
+    }
+
+    @Test
+    fun htmlPreviewVirtualPathAndRelativeLinkHelpersResolveSafelyAndBlockExternalHosts() {
+        val relBase = buildPreviewBaseUrl("docs/demo/index.html")
+        assertEquals("https://preview.invalid/doc/docs/demo/index.html", relBase)
+        assertEquals(
+            "docs/demo/style.css",
+            parsePreviewVirtualPath(java.net.URI(relBase).resolve("./style.css").toString()),
+        )
+        assertEquals(
+            "docs/assets/bg.png",
+            parsePreviewVirtualPath(java.net.URI(relBase).resolve("../assets/bg.png").toString()),
+        )
+        assertNull(parsePreviewVirtualPath(java.net.URI(relBase).resolve("../../../etc/passwd").toString(), shared = true))
+
+        val winBase = buildPreviewBaseUrl("D:\\projects\\yoke\\study\\my page.html")
+        assertEquals("https://preview.invalid/win/D/projects/yoke/study/my%20page.html", winBase)
+        assertEquals(
+            "D:/projects/yoke/study/shot 1.png",
+            parsePreviewVirtualPath(java.net.URI(winBase).resolve("./shot%201.png").toString()),
+        )
+        assertNull(parsePreviewVirtualPath(java.net.URI(winBase).resolve("./shot%201.png").toString(), shared = true))
+
+        val posixBase = buildPreviewBaseUrl("/srv/site/index.html")
+        assertEquals("https://preview.invalid/abs/srv/site/index.html", posixBase)
+        assertEquals(
+            "/srv/site/app.js",
+            parsePreviewVirtualPath(java.net.URI(posixBase).resolve("./app.js").toString()),
+        )
+
+        val linkRef = parsePreviewRelativeLink(java.net.URI(relBase).resolve("./other.html#L12-L20").toString())
+        assertEquals("docs/demo/other.html", linkRef?.path)
+        assertEquals(12, linkRef?.line)
+        assertEquals(20, linkRef?.endLine)
+
+        assertNull(parsePreviewVirtualPath("https://evil.example/doc/a.js"))
+        assertNull(parsePreviewVirtualPath("http://preview.invalid/doc/a.js"))
+        assertEquals("text/css" to "UTF-8", previewAssetMime("docs/style.css"))
+        assertEquals("application/javascript" to "UTF-8", previewAssetMime("app.mjs"))
+        assertEquals("image/png" to null, previewAssetMime("pic.PNG"))
+    }
+
+    @Test
+    fun stageFileContentShowsClickableCandidatesOn404() {
+        val client = createClient()
+        val openedTabs = mutableListOf<StageTab.File>()
+        MockWebServer().use { server ->
+            server.enqueue(
+                MockResponse()
+                    .setResponseCode(404)
+                    .setBody(
+                        JSONObject()
+                            .put("error", "File not found")
+                            .put("candidates", org.json.JSONArray(listOf("packages/a/service.rs", "packages/b/service.rs")))
+                            .toString(),
+                    ),
+            )
+            server.start()
+            client.setForeground(false)
+            shadowOf(Looper.getMainLooper()).idle()
+            val origin = server.url("/").toString().trimEnd('/')
+            client.configure(CenterAddress.parse(origin))
+            val loader = ImageLoader(RuntimeEnvironment.getApplication(), { client.httpClient }, { origin })
+            val ws = WorkspaceInfo("ws1", "WS", "proj", "pc", cwd = "D:/repo")
+            val state = CenterUiState(connected = true, initialized = true, workspaces = listOf(ws))
+            val tab = StageTab.File("ws1", "WS", "service.rs", line = 12)
+
+            runUiTest(after = { view ->
+                waitUntil(view) { hasText(view, "packages/b/service.rs") }
+                assertTrue(hasText(view, UiText.matching_files))
+                tap(view, findTextCenter(view, "packages/b/service.rs"))
+                settle(view)
+                assertEquals(1, openedTabs.size)
+                assertEquals("packages/b/service.rs", openedTabs[0].path)
+                assertEquals(12, openedTabs[0].line)
+            }) {
+                val vm = remember { FilesViewModel("ws1", "service.rs", client) }
+                StageFileContent(
+                    tab = tab,
+                    workspace = ws,
+                    centerState = state,
+                    client = client,
+                    imageLoader = loader,
+                    cachedVm = vm,
+                    onQuoteToChat = {},
+                    onDownload = { _, _, _ -> },
+                    onOpenFileTab = { openedTabs.add(it) },
+                )
+            }
+        }
     }
 
     @Test
