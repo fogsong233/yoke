@@ -725,6 +725,53 @@ function current() {
   return FakeSocket.instances.at(-1)!;
 }
 
+it("refreshes visible portable history when its library reconnects independently of the executor", () => {
+  setup();
+  const { result } = renderHook(() => {
+    const server = useServer();
+    const { nav } = useNavigation("a");
+    const {
+      controllers: { session },
+    } = useWorkspaceControllers(server, nav, true, false);
+    const { ensureLatest, activeWs } = session;
+    useEffect(() => {
+      if (activeWs) ensureLatest(activeWs);
+    }, [activeWs, ensureLatest]);
+    return session;
+  });
+  const hosts = (desktop: boolean, phone: boolean) => [
+    { id: "desktop", label: "Desktop", type: "remote", connected: desktop },
+    { id: "phone", label: "Phone", type: "remote", connected: phone },
+  ];
+  const loadCount = () =>
+    current()
+      .frames()
+      .filter((frame) => frame.type === "load_messages").length;
+  act(() => {
+    current().open();
+    current().receive({
+      ...init,
+      hosts: hosts(true, true),
+      workspaces: [{ ...session, hostId: "phone", libraryHostId: "desktop", portable: true }],
+    });
+    current().receive({
+      type: "workspace_messages",
+      workspaceId: session.id,
+      messages: [],
+      hasMore: false,
+    });
+  });
+  expect(loadCount()).toBe(1);
+  act(() => current().receive({ type: "hosts_update", hosts: hosts(true, false) }));
+  expect(result.current.portableOffline).toBe(false);
+  act(() => current().receive({ type: "hosts_update", hosts: hosts(true, true) }));
+  expect(loadCount()).toBe(1);
+  act(() => current().receive({ type: "hosts_update", hosts: hosts(false, true) }));
+  expect(result.current.portableOffline).toBe(true);
+  act(() => current().receive({ type: "hosts_update", hosts: hosts(true, true) }));
+  expect(loadCount()).toBe(2);
+});
+
 it("keeps the real session rows and archive toggle mounted across a socket reconnect and workspace edits", () => {
   setup();
   function Panel() {

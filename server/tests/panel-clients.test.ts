@@ -12,7 +12,10 @@ function setup() {
   const surfaces = new SurfaceSessions<typeof socket>();
   const connect = vi.spyOn(surfaces, "connect");
   const searches = { route: vi.fn(() => false), close: vi.fn() };
-  const library = { route: vi.fn<Libraries["route"]>() };
+  const library = {
+    route: vi.fn<Libraries["route"]>(),
+    bindSurface: vi.fn<Libraries["bindSurface"]>(),
+  };
   const plugins = { receive: vi.fn<ProjectPlugins["receive"]>() };
   const resource = { hostId: "device", archivedAt: null as number | null };
   const clients = new PanelClients<typeof socket>({

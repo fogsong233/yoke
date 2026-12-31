@@ -718,7 +718,14 @@ internal class CenterClient(
             }
             "hosts_update" -> {
                 val hosts = msg.optJSONArray("hosts")?.toObjects(HostInfo::parse).orEmpty()
+                val before = state.value
                 mutableState.update { it.copy(hosts = hosts) }
+                val workspace = before.workspaceById(activeWorkspaceId)
+                val recordHost = workspace?.recordHostId
+                if (workspace != null && recordHost != null && before.hostById(recordHost)?.connected != true &&
+                    hosts.any { it.id == recordHost && it.connected }) {
+                    loadMessages(workspace.id)
+                }
             }
             "models_refreshed" -> {
                 val hostId = msg.optStringOrNull("hostId")
@@ -1890,7 +1897,7 @@ internal class CenterClient(
     }
 
     fun delegationWorkspace() = state.value.workspaces.firstOrNull {
-        !it.portable && it.id == activeWorkspaceId && !it.isArchived && it.projectLink?.isolated != true
+        it.id == activeWorkspaceId && !it.isArchived && it.projectLink?.isolated != true
     }
 
     fun delegateSurface(target: RemoteSurfaceInfo, workspaceId: String, member: String, grant: SurfaceGrant): Boolean {

@@ -32,6 +32,7 @@ export class Permissions {
   private policy: PermissionPolicy;
   private readonly entries = new Map<string, Access>();
   private readonly prompts = new Map<PermissionSubject, () => void>();
+  private readonly observers = new Map<() => boolean, () => void>();
   private closed = false;
   constructor(
     private readonly storage: {
@@ -77,6 +78,7 @@ export class Permissions {
     const entry = { id, workspaceId, agentId, agentName, hostId, action, target, expiresAt };
     const timer = setTimeout(() => {
       this.revoke(id);
+      this.revalidateObservers();
       this.publish();
     }, expiresAt - Date.now());
     timer.unref?.();
@@ -100,6 +102,14 @@ export class Permissions {
         changed = true;
       }
     if (changed) this.publish();
+    this.revalidateObservers();
+  }
+  private revalidateObservers() {
+    for (const [valid, stop] of this.observers) if (!valid()) stop();
+  }
+  observe(valid: () => boolean, stop: () => void) {
+    this.observers.set(valid, stop);
+    return () => this.observers.delete(valid);
   }
   // A prompt on the phone is not an approved grant. It must still stop on Revoke all.
   prompt(s: PermissionSubject, cancel: () => void) {
@@ -112,6 +122,7 @@ export class Permissions {
   private revokeAll() {
     for (const cancel of [...this.prompts.values()]) cancel();
     for (const id of [...this.entries.keys()]) this.revoke(id);
+    for (const stop of [...this.observers.values()]) stop();
   }
   // Register a user-initiated grant without replacing the device's consent or the role check.
   track(s: PermissionSubject, expiresAt: number, stop: () => void) {
@@ -230,6 +241,7 @@ export class Permissions {
           if (msg.id === "all") this.revokeAll();
           else this.revoke(msg.id);
       }
+      this.revalidateObservers();
       this.publish();
     } catch (e) {
       reply({

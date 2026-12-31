@@ -19,15 +19,9 @@ import { harnessModels } from "./harnesses";
 import { WebSocket } from "ws";
 import { z } from "zod";
 import { Channel } from "yoke-wire/protocol/channel";
-import {
-  events,
-  snapshot,
-  type DeviceSettings,
-  type RemoteToolset,
-} from "yoke-wire/protocol/device";
+import type { DeviceSettings } from "yoke-wire/protocol/device";
 import { LocalHost } from "./session/host";
-import type { Host, HostSessionHandle } from "yoke-wire/protocol/host";
-import type { SessionState } from "yoke-wire/protocol/session";
+import type { Host } from "yoke-wire/protocol/host";
 import { nodeProxy, type NodeConfig } from "yoke-wire/config";
 import { providerNameForModel, sessionEnvironment } from "yoke-wire/environment";
 import { BrowserController } from "./browser/setup";
@@ -47,7 +41,7 @@ import type { DeviceServices, PortableSource } from "./runtime";
 import { DeviceSurfaces } from "./surface/devices";
 import { browserOwner } from "yoke-wire/transport/peer-owner";
 import * as K from "yoke-wire/kernel/bindings";
-import { AgentSession } from "yoke-wire/kernel/machines";
+import { RemoteExecutionSessions } from "./session/remote-execution";
 
 function nodeAgent(node: NodeConfig) {
   if (new URL(node.url).protocol === "ws:") return new http.Agent();
@@ -61,8 +55,6 @@ function nodeAgent(node: NodeConfig) {
   return new https.Agent({ proxyEnv });
 }
 
-const actions = K.AGENT_ACTIONS.split("/");
-type Entry = { s: HostSessionHandle; account?: string; machine: AgentSession };
 export class ExecutionNode {
   private readonly probes = new Map<string, AbortController>();
   private usageCenter = "";
@@ -74,7 +66,7 @@ export class ExecutionNode {
   private config;
   private agent;
   private channel: Channel;
-  private sessions = new Map<string, Entry>();
+  private sessions: RemoteExecutionSessions;
   private browser: BrowserController;
   private surface?: DeviceSurfaces;
   private desktopBlocked = false;
@@ -183,6 +175,23 @@ export class ExecutionNode {
         envAllowlist,
         this.harnesses,
       );
+    this.sessions = new RemoteExecutionSessions(base, this.host, {
+      environment: (config, account) =>
+        sessionEnvironment(this.config, this.account, config.model ?? "", account, config.backend),
+      onRestore: (id, session, current) => {
+        const center = this.usageCenter;
+        session.on("turnTelemetry", (raw) => {
+          const telemetry = turnTelemetry.safeParse(raw).data;
+          if (telemetry && current()) this.recordUsage(center, id, telemetry);
+        });
+      },
+      onQuota: (limits) => {
+        this.quota.noteCodex(limits);
+        this.publish();
+      },
+      notify: (method, payload) => this.channel.notify(method, payload),
+      call: (method, payload) => this.channel.call(method, payload),
+    });
     this.host.onPluginEvent = (scope, event) =>
       this.channel.call<boolean>("plugin_event", { scope, event }, 10_000);
     this.browser = new BrowserController(base, files, {
@@ -260,7 +269,7 @@ export class ExecutionNode {
         this.source?.setSubscribed(false);
         clearInterval(this.refresh);
         this.refresh = undefined;
-        if (reset) this.disposeSessions();
+        if (reset) this.sessions.close();
         if (online) {
           this.shares.configure(this.config.node.shares, this.transferScope.signal);
           this.refresh = setInterval(() => {
@@ -328,7 +337,7 @@ export class ExecutionNode {
           this.ws = undefined;
           this.channel.close(true);
           if (ws?.readyState === WebSocket.CONNECTING) ws.terminate();
-          this.disposeSessions();
+          this.sessions.close();
           this.channel = this.newChannel();
           this.connect();
         } else if (rotate || reroute || surfaceChanged) {
@@ -397,6 +406,7 @@ export class ExecutionNode {
         transferWindow: K.maxWindow,
         shares: this.shares.list(),
         library: this.source?.id,
+        ...(this.source && { libraryExecution: 1 }),
         metrics: this.metrics,
         accounts: Object.keys(this.config.accounts),
         projects: this.config.projects,
@@ -439,16 +449,6 @@ export class ExecutionNode {
     }
     this.publish();
   }
-  private disposeSessions() {
-    for (const id of this.sessions.keys()) this.destroySession(id);
-  }
-  private destroySession(id: string) {
-    const entry = this.sessions.get(id);
-    if (!entry || entry.machine.step(K.AGENT_DESTROY) !== K.AGENT_DESTROY) return;
-    this.sessions.delete(id);
-    entry.s.removeAllListeners();
-    this.host.destroySession(id);
-  }
   close() {
     this.stopped = true;
     this.transferScope.abort();
@@ -458,7 +458,7 @@ export class ExecutionNode {
     fs.unwatchFile(configurationFile(this.base, path.join));
     this.channel.close();
     this.ws?.terminate();
-    this.disposeSessions();
+    this.sessions.close();
     this.source?.close();
     this.services.closeUsageOutbox?.(this.base);
     for (const host of new Set([this.host, this.portableHost])) host?.closePlugins?.();
@@ -504,12 +504,9 @@ export class ExecutionNode {
       }
       return surface.handle({ ...z.record(z.string(), z.unknown()).parse(data), type: method });
     }
-    const { id, state, account, action, args, cwd, root, branch, commit } = data as {
+    const { id, account, cwd, root, branch, commit } = data as {
       id: string;
-      state: SessionState;
       account?: string;
-      action: string;
-      args: unknown[];
       cwd: string;
       root?: string;
       branch: string | null;
@@ -563,6 +560,21 @@ export class ExecutionNode {
         if (!this.subscribed || !this.source || this.source.id !== id)
           throw Error("Library unavailable");
         return this.source.request(data);
+      case "library_devices": {
+        if (!this.subscribed || !this.source) throw Error("Library unavailable");
+        const channel = this.channel;
+        return this.source.connectDevices(data, (method, payload) => channel.call(method, payload));
+      }
+      case "library_session":
+        if (!this.subscribed || !this.source) throw Error("Library unavailable");
+        return this.source.session(data);
+      case "library_permission_ended":
+        return this.source?.permissionEnded(data);
+      case "library_surface_bind": {
+        if (!this.subscribed || !this.source) throw Error("Library unavailable");
+        const channel = this.channel;
+        return this.source.surface(data, (method, payload) => channel.call(method, payload, 30000));
+      }
       case "settings": {
         const body = (data as { body?: unknown }).body;
         return this.services
@@ -700,46 +712,10 @@ export class ExecutionNode {
       case "since":
         return this.services.repo.gitCommitsSince(cwd, commit);
       case "destroy":
-        return this.destroySession(id);
       case "restore_task":
-      case "restore": {
-        const machine = this.sessions.get(id)?.machine ?? new AgentSession();
-        const effect = machine.step(
-          K.AGENT_RESTORE,
-          Number(method === "restore_task"),
-          Number(!!state.config.task),
-          Number(!!state.usage && typeof state.usage === "object" && !Array.isArray(state.usage)),
-        );
-        if (effect === K.AGENT_IGNORE) return;
-        if (effect !== K.AGENT_RESTORE) throw Error("Invalid task session");
-        state.config.providerEnv = sessionEnvironment(
-          this.config,
-          this.account,
-          state.config.model ?? "",
-          account,
-          state.config.backend,
-        );
-        const s = this.host.restoreSession(id, state);
-        const entry: Entry = { s, account, machine };
-        this.sessions.set(id, entry);
-        const center = this.usageCenter;
-        s.on("turnTelemetry", (raw) => {
-          const telemetry = turnTelemetry.safeParse(raw).data;
-          if (telemetry && this.sessions.get(id) === entry) this.recordUsage(center, id, telemetry);
-        });
-        for (const name of events)
-          s.on(name, (...args: unknown[]) => this.publishEvent(id, entry, name, args));
-        s.on("quota", (limits: Parameters<QuotaMonitor["noteCodex"]>[0]) => {
-          this.quota.noteCodex(limits);
-          this.publish();
-        });
-        return;
-      }
-      case "action": {
-        const entry = this.sessions.get(id);
-        if (!entry) throw Error("No such session");
-        return this.action(id, entry, action, args);
-      }
+      case "restore":
+      case "action":
+        return this.sessions.handle(method, data);
       default:
         throw Error("Unknown operation");
     }
@@ -771,176 +747,22 @@ export class ExecutionNode {
     this.usageFlight = channel;
     try {
       const outbox = this.services.usageOutbox(this.base);
+      let position = 0;
       while (this.usageReady && channel === this.channel && !this.stopped) {
-        const entry = outbox.first(center);
-        if (!entry) return;
+        const next = outbox.next(center, position);
+        if (!next) return;
+        const { entry } = next;
+        position = next.position;
         const receipt = usageDeliveryReceipt.parse(
           await channel.call("node_sync_usage", entry, 10_000),
         );
-        if (this.stopped || receipt.id !== entry.turn.id || receipt.status === "retry") return;
-        outbox.confirm(center, receipt.id);
+        if (this.stopped || receipt.id !== entry.turn.id) return;
+        if (receipt.status !== "retry") outbox.confirm(center, receipt.id);
       }
     } catch {
       // The local row can be sent again after a connection or storage failure.
     } finally {
       if (this.usageFlight === channel) this.usageFlight = undefined;
-    }
-  }
-
-  private publishEvent(
-    id: string,
-    entry: Entry,
-    name?: (typeof events)[number],
-    args?: unknown[],
-    reply?: { generation: number; command: number; interruptFailed: boolean },
-  ) {
-    const { s, machine } = entry;
-    const kind = name === "event" && (args?.[0] as { kind?: string })?.kind;
-    const event = reply
-      ? K.AGENT_REPLY
-      : name === "runState" || kind === "result" || kind === "error"
-        ? K.AGENT_SETTLED
-        : K.AGENT_STATUS;
-    const effect = machine.step(
-      event,
-      reply?.generation ?? machine.generation,
-      Number(s.isRunning),
-      reply?.interruptFailed ? 0 : Number(s.interruptPending ?? -1),
-      reply?.command,
-    );
-    if (effect !== K.AGENT_EMIT) return;
-    // A task that ends during an agy turn becomes due on its terminal
-    // snapshot, without a separate wakeDue event.
-    const wake = name === "wakeDue" || s.wakeDue ? s.takeWake?.() : undefined;
-    const status = snapshot(s);
-    status.running = !!machine.running;
-    status.interruptPending = !!machine.interrupting;
-    status.canSteer &&= !status.interruptPending;
-    this.channel.notify("event", { id, name, args, turn: machine.turn || undefined, status, wake });
-  }
-  private prompt(text: string, files: Record<string, string>) {
-    for (const [source, data] of Object.entries(files)) {
-      const name = path.win32.basename(source);
-      if (!/^\d+-[a-z0-9]+\.[\w-]+$/.test(name)) throw Error("Invalid upload");
-      const dir = path.join(this.base, "uploads");
-      fs.mkdirSync(dir, { recursive: true });
-      const dest = path.join(dir, name);
-      fs.writeFileSync(dest, Buffer.from(data, "base64"), { mode: 0o600 });
-      text = text.replaceAll(source, () => dest);
-    }
-    return text;
-  }
-  private async action(id: string, entry: Entry, action: string, args: unknown[]) {
-    const { s, account, machine } = entry;
-    const [v, b, c] = args;
-    const command = actions.indexOf(action);
-    let effect: number;
-    switch (command) {
-      case K.AGENT_SEND:
-        if (typeof v !== "string") throw Error("Missing prompt");
-        if (b != null && (typeof b !== "object" || Array.isArray(b)))
-          throw Error("Invalid uploads");
-        effect = machine.step(command, typeof c === "number" && Number.isSafeInteger(c) ? c : 0);
-        break;
-      case K.AGENT_STEER:
-        effect = machine.step(
-          command,
-          Number(String(v).trim() === "/compact"),
-          Number(!s.steer || s.canSteer === false),
-        );
-        break;
-      case K.AGENT_INTERRUPT:
-        effect = machine.step(command, Number(!s.interrupt));
-        break;
-      default:
-        effect = machine.step(command);
-    }
-    const reply = {
-      generation: machine.generation,
-      command,
-      interruptFailed: effect === K.AGENT_INTERRUPT,
-    };
-    try {
-      switch (effect) {
-        case K.AGENT_BUSY:
-          throw Error("Session is busy");
-        case K.AGENT_INVALID_TURN:
-          throw Error("Invalid turn");
-        case K.AGENT_FALSE:
-          return false;
-        case K.AGENT_TRUE:
-          return true;
-        case K.AGENT_SEND:
-          return await s.send(this.prompt(String(v), (b ?? {}) as Record<string, string>));
-        case K.AGENT_STEER:
-          return await s.steer?.(
-            this.prompt(String(v), (c ?? {}) as Record<string, string>),
-            String(b),
-          );
-        case K.AGENT_ABORT:
-          return s.abort(v === "restart" ? "restart" : "user");
-        case K.AGENT_SESSION_ID:
-          s.sessionId = v as string | null;
-          return;
-        case K.AGENT_USAGE:
-          s.usage = v as SessionState["usage"];
-          return;
-        case K.AGENT_MODEL:
-          s.setModel?.(String(v), (b as string) || undefined, !!c);
-          s.setProviderEnv?.(
-            sessionEnvironment(
-              this.config,
-              this.account,
-              String(v),
-              account,
-              s.getState().config.backend,
-            ),
-          );
-          return;
-        case K.AGENT_EFFORT:
-          return s.setEffort?.(String(v));
-        case K.AGENT_FAST:
-          return s.setFastMode?.(!!v);
-        case K.AGENT_GOAL:
-          return s.setGoal?.(v as string | null);
-        case K.AGENT_INTERRUPT: {
-          const ok = await s.interrupt?.();
-          reply.interruptFailed = !ok;
-          return ok;
-        }
-        case K.AGENT_STOP_TASK:
-          return await s.stopTask?.(String(v));
-        case K.AGENT_CANCEL_WAKE:
-          return s.cancelWake?.();
-        case K.AGENT_CONTEXT:
-          return await s.getContextUsage?.();
-        case K.AGENT_INFO:
-          return await s.getUsageInfo?.();
-        case K.AGENT_TOOLS: {
-          const t = v as RemoteToolset | null;
-          s.setPanelTools?.(
-            t && {
-              ...t,
-              tools: t.tools.map(({ schema, ...tool }) => ({
-                ...tool,
-                shape: (z.fromJSONSchema(schema) as z.ZodObject).shape,
-                handler: (args) =>
-                  this.channel.call<string>(tool.transient ? "surface_tool" : "tool", {
-                    id,
-                    name: tool.name,
-                    grantId: tool.grantId,
-                    args,
-                  }),
-              })),
-            },
-          );
-          return;
-        }
-        default:
-          throw Error("Unsupported session action");
-      }
-    } finally {
-      if (effect >= 0) this.publishEvent(id, entry, undefined, undefined, reply);
     }
   }
 }

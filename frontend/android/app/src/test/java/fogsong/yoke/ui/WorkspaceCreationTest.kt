@@ -52,9 +52,9 @@ class WorkspaceCreationTest {
         val other = host.copy(id = "other")
         val wsState = state.copy(hosts = listOf(host, other), workspaces = listOf(lead))
         assertEquals(listOf(host, other), wsState.workspaceHosts("p"))
-        assertEquals(listOf(host), wsState.copy(workspaces = listOf(lead.copy(portable = true))).workspaceHosts("p"))
+        assertEquals(listOf(host, other), wsState.copy(workspaces = listOf(lead.copy(portable = true))).workspaceHosts("p"))
         assertEquals(
-            listOf(host),
+            listOf(host, other),
             wsState.copy(workspaces = listOf(lead, lead.copy(id = "foreign", hostId = "other", portable = true))).workspaceHosts("p"),
         )
         assertEquals("D:\\", parentFolder("D:\\wintest\\"))
@@ -62,7 +62,7 @@ class WorkspaceCreationTest {
         assertEquals("/", parentFolder("/"))
     }
 
-    @Test fun taskWorkerRespectsPortableLibraryAndHostCapabilities() {
+    @Test fun workersUseTheOnlineExecutorCapabilitiesInBothKindsOfProject() {
         val other = host.copy(id = "other")
         val state = CenterUiState(
             hosts = listOf(host, other, host.copy(id = "offline", connected = false), host.copy(id = "old", taskChat = false)),
@@ -70,8 +70,10 @@ class WorkspaceCreationTest {
         )
         assertEquals(listOf(host, other), state.taskHosts(null))
         assertEquals(listOf(host, other), state.taskHosts("t"))
-        assertEquals(listOf(host), state.copy(workspaces = listOf(lead.copy(portable = true))).taskHosts("t"))
-        assertEquals(listOf(host), state.copy(workspaces = listOf(lead,
+        val portable = state.copy(projects = listOf(task.copy(libraryHostId = "h")), workspaces = listOf(lead.copy(portable = true)))
+        assertEquals(listOf(host, other), portable.taskHosts("t"))
+        assertTrue(portable.copy(hosts = listOf(host.copy(connected = false), other)).taskHosts("t").isEmpty())
+        assertEquals(listOf(host, other), state.copy(workspaces = listOf(lead,
             lead.copy(id = "foreign", hostId = "other", portable = true))).taskHosts("t"))
         assertTrue(state.copy(workspaces = listOf(lead.copy(archivedAt = 1))).taskHosts("t").isEmpty())
         val models = listOf("claude", "codex", "qoder").map { ModelOption(it, it, it) }

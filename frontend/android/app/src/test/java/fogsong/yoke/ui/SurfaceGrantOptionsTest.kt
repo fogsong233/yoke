@@ -8,7 +8,7 @@ import org.junit.Test
 class SurfaceGrantOptionsTest {
     private val agent = AgentInfo("reviewer", "Reviewer", "model", "A", "#fff")
     private val workspace = WorkspaceInfo(
-        "chat", "Team", "Project", "source", agents = listOf(agent),
+        "chat", "Team", "Project", "source", portable = true, agents = listOf(agent),
         projectLink = ProjectLink("project", "worker"),
     )
     private val ready = CenterUiState(connected = true, permissionsSupported = true)

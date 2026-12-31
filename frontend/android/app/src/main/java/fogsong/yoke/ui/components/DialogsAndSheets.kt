@@ -529,7 +529,7 @@ internal fun NewProjectDialog(
             Text(
                 text = when {
                     folder == null -> UiText.new_project
-                    !folder.projectName.isNullOrBlank() -> "${UiText.new_conversation} · ${folder.projectName}"
+                    !folder.projectName.isNullOrBlank() -> UiText.newWorkerInProject(folder.projectName)
                     else -> UiText.new_conversation
                 },
                 style = MaterialTheme.typography.titleLarge,

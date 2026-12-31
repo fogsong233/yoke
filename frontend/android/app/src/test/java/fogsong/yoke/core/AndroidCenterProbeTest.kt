@@ -48,7 +48,7 @@ class AndroidCenterProbeTest {
     @Test fun centerRunsProjectsAndTemporaryConversations() {
         val root = System.getenv("YOKE_ANDROID_CENTER_PROBE")
         assumeNotNull(root)
-        val process = ProcessBuilder("node", "--import", "tsx", "server/cloudflare/android-probe.ts")
+        val process = ProcessBuilder("node", "--import", "tsx", "server/cloudflare/android-probe.test-worker.ts")
             .directory(File(requireNotNull(root))).redirectError(ProcessBuilder.Redirect.INHERIT).start()
         val output = process.inputStream.bufferedReader()
         val resumed = AtomicInteger()
@@ -215,7 +215,8 @@ class AndroidCenterProbeTest {
             assertEquals(0, process.exitValue())
             assertEquals("PASS", output.readLine())
             assertEquals(4, resumed.get())
-            assertEquals(6, stopped.get())
+            // The portable project adds one worker turn and one executor cleanup.
+            assertEquals(7, stopped.get())
             assertTrue(approved)
             assertTrue(aiApproved)
             assertEquals(1, aiTools.get())

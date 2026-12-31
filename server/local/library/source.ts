@@ -12,6 +12,13 @@ import { format } from "yoke-wire/protocol/image";
 import type { Host } from "yoke-wire/protocol/host";
 import { portablePluginRequest } from "yoke-wire/protocol/plugin";
 import { usageLibraryRequest } from "yoke-wire/protocol/usage";
+import {
+  libraryDevices,
+  libraryPermissionEnded,
+  librarySessionFrame,
+  librarySurfaceBinding,
+} from "yoke-wire/protocol/library";
+import { LibraryDevices } from "./devices";
 
 const reads = new Set([
   "load_messages",
@@ -37,6 +44,7 @@ const image = z.object({
 const text = z.string().max(4096);
 const request = z.object({
   tag: z.string().optional(),
+  executionHostId: text.optional(),
   uploads: z.record(imageUrl, z.string().max(4 * Math.ceil((5 * mib) / 3))).optional(),
   body: z.object({
     type: z.string(),
@@ -71,8 +79,7 @@ const request = z.object({
 });
 type Request = z.infer<typeof request>;
 
-function identity(base: string) {
-  const file = path.join(directory(base, [storageLayout(base).name, "cache"], true), "library-id");
+function identity(file: string) {
   if (!fs.lstatSync(file, { throwIfNoEntry: false })) writePrivateFile(file, randomUUID());
   makePrivate(file);
   return z.uuid().parse(fs.readFileSync(file, "utf8"));
@@ -125,6 +132,8 @@ export class Source {
   private library: Library;
   private closed = false;
   private secrets = new Set<string>();
+  private readonly devices: LibraryDevices;
+  private readonly surfaceGrants = new Map<string, () => void>();
 
   constructor(
     private base: string,
@@ -134,7 +143,12 @@ export class Source {
     private subscribed = true,
     noteQuota?: WorkspaceCallbacks["onCodexQuota"],
   ) {
-    this.id = identity(base);
+    const file = path.join(
+      directory(base, [storageLayout(base).name, "cache"], true),
+      "library-id",
+    );
+    this.id = identity(file);
+    this.devices = new LibraryDevices(base, file, this.id);
     this.rememberSecrets();
     this.library = new Library(
       base,
@@ -144,6 +158,8 @@ export class Source {
       },
       host,
       files,
+      this.devices,
+      this.id,
       this.subscribed,
       noteQuota,
     );
@@ -154,7 +170,60 @@ export class Source {
   }
   setSubscribed(subscribed: boolean) {
     this.subscribed = subscribed;
+    if (!subscribed) {
+      for (const close of this.surfaceGrants.values()) close();
+      this.library.disconnectDevices();
+    }
     this.library.setGitPolling(subscribed);
+  }
+  connectDevices(input: unknown, call: (method: string, payload: unknown) => Promise<unknown>) {
+    const { library, devices } = libraryDevices.parse(input);
+    if (this.closed || !this.subscribed || library !== this.id) throw Error("Library unavailable");
+    this.library.connectDevices(devices, (method, payload) => call(method, this.clean(payload)));
+  }
+  async session(input: unknown) {
+    const frame = librarySessionFrame.parse(input);
+    if (this.closed || !this.subscribed || frame.library !== this.id)
+      throw Error("Library unavailable");
+    const reply = await this.library.session(frame);
+    return reply === undefined ? undefined : this.clean(reply);
+  }
+  permissionEnded(input: unknown) {
+    const { id, library } = libraryPermissionEnded.parse(input);
+    if (library === this.id) this.devices.revoke(id);
+  }
+  async surface(input: unknown, call: (method: string, payload: unknown) => Promise<unknown>) {
+    const grant = librarySurfaceBinding.parse(input);
+    if (this.closed || !this.subscribed || grant.library !== this.id)
+      throw Error("Library unavailable");
+    const { runId } = grant;
+    if (grant.type === "release") return this.surfaceGrants.get(runId)?.();
+    const duration = grant.durationMs;
+    if (duration > grant.request.ttlMs || this.surfaceGrants.has(runId))
+      throw Error("Surface delegation ended");
+    const binding = this.library.bindSurface(grant.request, runId);
+    const close = () => {
+      clearTimeout(timer);
+      this.surfaceGrants.delete(runId);
+      binding.close();
+    };
+    const ended = () => {
+      close();
+      void call("library_surface_call", { type: "ended", library: this.id, runId }).catch(() => {});
+    };
+    const timer = setTimeout(ended, duration).unref();
+    this.surfaceGrants.set(runId, close);
+    try {
+      await binding.connect(
+        (operation) =>
+          call("library_surface_call", { type: "invoke", library: this.id, runId, operation }),
+        ended,
+        Date.now() + duration,
+      );
+    } catch (error) {
+      close();
+      throw error;
+    }
   }
   async usage(input: unknown, signal: AbortSignal) {
     if (this.closed || !this.subscribed) throw Error("Library unavailable");
@@ -208,11 +277,13 @@ export class Source {
   apply() {
     if (this.closed) return;
     this.rememberSecrets();
+    this.devices.setCenter(loadConfig(this.base).node.url);
     this.library.apply();
   }
   close() {
     if (this.closed) return;
     this.closed = true;
+    this.setSubscribed(false);
     this.library.close();
   }
   private note({ projectId, path: ref }: Request["body"]) {
@@ -266,7 +337,7 @@ export class Source {
         if (body.type === "send_message" && body.images?.length) {
           acceptUploads(this.base, input.data);
         }
-        data = this.encode(await this.library.request(body));
+        data = this.encode(await this.library.request(body, input.data.executionHostId));
       }
       return this.response(data, query ? previous : undefined);
     } catch (error) {

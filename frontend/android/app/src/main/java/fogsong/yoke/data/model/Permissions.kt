@@ -25,7 +25,7 @@ internal fun CenterUiState.surfaceGrants(
     agent: AgentInfo,
 ): List<SurfaceGrantOption> {
     val available = connected && !agent.busy && !workspace.isArchived &&
-        !workspace.portable && workspace.projectLink?.isolated != true
+        workspace.projectLink?.isolated != true
     if (!permissionsSupported) return listOf(SurfaceGrantOption(SurfaceGrant.CONTROL, available))
     val policy = permissions ?: return emptyList()
     val relevant = policy.rules.filter { (scope) ->

@@ -1,20 +1,35 @@
-// Started only by AndroidCenterProbeTest. No external services or credentials.
+// Loopback worker for AndroidCenterProbeTest.
 import assert from "node:assert/strict";
 import { setTimeout as sleep } from "node:timers/promises";
 import { once } from "node:events";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import type { WebSocket as Browser } from "@cloudflare/workers-types";
 import { WebSocketServer } from "ws";
 import { RemoteHost } from "../core/remote";
 import { Panel } from "./panel";
 import { Store } from "./store";
 import { database } from "./test-database";
+import { ExecutionNode } from "../../scripts/device-runtime";
+import { FakeHost } from "../tests/fakes";
 
 interface Frame {
   type: string;
   requestId?: string;
   data?: string;
   surface?: { id: string; projection?: string };
-  workspace?: { id: string; task?: boolean; cwd: string };
+  workspace?: {
+    id: string;
+    name: string;
+    task?: boolean;
+    cwd: string;
+    hostId: string;
+    libraryHostId?: string;
+    projectLink?: { projectId: string };
+  };
+  project?: { id: string; name: string; leadWorkspaceId?: string };
+  messages?: { content: string }[];
   workspaceId?: string;
   content?: string;
   status?: string;
@@ -25,7 +40,14 @@ async function probe() {
   const { db, state } = database();
   const store = new Store(state);
   const host = new RemoteHost("phone", "Android", undefined, () => panel.changed(host));
-  const panel = new Panel(new Map([[host.id, host]]), store);
+  const desktop = new RemoteHost("desktop", "Portable desktop", undefined, () =>
+    panel.changed(desktop),
+  );
+  const devices = new Map([
+    [host.id, host],
+    [desktop.id, desktop],
+  ]);
+  const panel = new Panel(devices, store);
   const frames: Frame[] = [];
   const browser = {
     readyState: 1,
@@ -35,15 +57,18 @@ async function probe() {
     panel.receive(browser, JSON.stringify({ type, ...body }));
   const server = new WebSocketServer({ host: "127.0.0.1", port: 0, path: "/api/node" });
   server.on("connection", (socket, request) => {
-    assert.equal(request.headers["x-agent-node"], host.id);
+    const peer = devices.get(String(request.headers["x-agent-node"]));
+    assert.ok(peer);
     assert.equal(request.headers.authorization, "Bearer " + "x".repeat(43));
     assert.equal(request.headers["x-agent-node-keepalive"], "channel-ack");
-    host.channel.attachDevice(socket, request.headers["x-agent-node-keepalive"]);
+    peer.channel.attachDevice(socket, request.headers["x-agent-node-keepalive"]);
   });
   await once(server, "listening");
   const address = server.address();
   assert.ok(address && typeof address !== "string");
   console.log(address.port);
+  const base = await mkdtemp(join(tmpdir(), "android-portable-probe-"));
+  let portable: ExecutionNode | undefined;
   async function wait(test: () => boolean) {
     for (let n = 0; n < 500; n++) {
       const error = frames.find(
@@ -139,12 +164,57 @@ async function probe() {
       ),
     );
     await send("surface_unwatch", target);
+
+    // Exercise a real Android execution channel when the conversation record
+    // and project board are held by the portable desktop.
+    process.env.VITEST = "1";
+    await writeFile(
+      join(base, "config.toml"),
+      `[server]\nenabled=false\n[node]\nportable=true\nid="desktop"\nurl="ws://127.0.0.1:${address.port}/api/node"\ntoken="${"x".repeat(43)}"\n`,
+    );
+    class TaskHost extends FakeHost {
+      override getInfo() {
+        return { ...super.getInfo(), taskChat: true };
+      }
+    }
+    portable = new ExecutionNode(base, new TaskHost());
+    await wait(() => desktop.connected);
+    await send("create_task", { name: "Desktop conversation", hostId: desktop.id, model });
+    const desktopTask = frames.find((f) => f.workspace?.name === "Desktop conversation")?.workspace;
+    assert.ok(desktopTask);
+    await send("promote_task", { workspaceId: desktopTask.id, name: "Portable project" });
+    const project = frames.find(
+      (f) => f.project?.name === "Portable project" && f.project.leadWorkspaceId,
+    )?.project;
+    assert.ok(project);
+    await send("create_task", {
+      name: "Android worker",
+      hostId: host.id,
+      model,
+      projectId: project.id,
+    });
+    const worker = frames.find((f) => f.workspace?.name === "Android worker")?.workspace;
+    assert.ok(worker);
+    assert.equal(worker.libraryHostId, desktop.id);
+    assert.equal(worker.hostId, host.id);
+    assert.equal(worker.projectLink?.projectId, project.id);
+    await reply(worker.id, "portable worker");
+    await wait(() => done(worker.id, "portable worker reply"));
+    await send("load_messages", { workspaceId: worker.id });
+    assert.ok(
+      frames
+        .find((f) => f.type === "workspace_messages" && f.workspaceId === worker.id)
+        ?.messages?.some((message) => message.content === "portable worker reply"),
+    );
     console.log("PASS");
   } finally {
+    portable?.close();
     panel.disconnect(browser);
     host.channel.close();
+    desktop.channel.close();
     server.close();
     db.close();
+    await rm(base, { recursive: true, force: true, maxRetries: 4 });
   }
 }
 

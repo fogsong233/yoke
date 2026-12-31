@@ -3,7 +3,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { AUTO_RELOAD, type AgentInfo, type Workspace } from "../../state/useServer";
 import type { AgentPopoverActions } from "../../chat/AgentPopover";
 import { isAgentActive } from "../../workspace/agents";
-import { modelsForDevice } from "../conversation";
+import { modelsForDevice, workspaceLibraryHost } from "../conversation";
 import { deviceLabel } from "../device-label";
 import { modelsForHost } from "../../workspace/ModelPicker";
 import { useFlag } from "../navigation";
@@ -272,20 +272,28 @@ export function useSessionController(
   // Each visible pane checks in, including unfocused splits. Preserve the old
   // page while the latest one is in flight and coalesce remounts in this generation.
   const pages = useRef(
-    new Map<string, { generation: number; reconnects: number; loaded: boolean }>(),
+    new Map<
+      string,
+      { generation: number; libraryHost?: string; reconnects: number; loaded: boolean }
+    >(),
   );
   const ensureLatest = useCallback(
     (ws: Workspace) => {
       if (!connected) return;
-      const reconnects = ws.portable
-        ? (server.hosts.find((host) => host.id === ws.hostId)?.reconnects ?? 0)
-        : 0;
+      const libraryHost = workspaceLibraryHost(ws);
+      const reconnects = server.hosts.find((host) => host.id === libraryHost)?.reconnects ?? 0;
       const previous = pages.current.get(ws.id);
       const loaded = !!ws.messagesLoaded;
-      pages.current.set(ws.id, { generation: connectionGeneration, reconnects, loaded });
+      pages.current.set(ws.id, {
+        generation: connectionGeneration,
+        libraryHost,
+        reconnects,
+        loaded,
+      });
       if (
         !previous ||
         previous.generation !== connectionGeneration ||
+        previous.libraryHost !== libraryHost ||
         previous.reconnects !== reconnects ||
         (previous.loaded && !loaded)
       ) {

@@ -24,7 +24,7 @@ it("resolves identical paths and ignores late completions from another device", 
       projectFolders={[{ hostId: "left", cwd: "/repo" }]}
     />,
   );
-  fireEvent.change(screen.getByLabelText("Host"), { target: { value: "right" } });
+  fireEvent.change(screen.getByLabelText("Device"), { target: { value: "right" } });
   expect(screen.getByText<HTMLOptionElement>(/Away/).disabled).toBe(true);
   fireEvent.change(screen.getByPlaceholderText("~/workspace/..."), { target: { value: "/repo" } });
   await vi.waitFor(() => expect(list).toHaveBeenCalledWith("/repo", "right"));
@@ -62,10 +62,10 @@ it.each([true, false])(
     const path = screen.getByPlaceholderText("~/workspace/...");
     fireEvent.change(path, { target: { value: "/repo/another" } });
     expect(hint()).toBeUndefined();
-    fireEvent.change(screen.getByLabelText("Host"), { target: { value: "right" } });
+    fireEvent.change(screen.getByLabelText("Device"), { target: { value: "right" } });
     fireEvent.change(path, { target: { value: "/repo" } });
     expect(hint()).toBeUndefined();
-    fireEvent.change(screen.getByLabelText("Host"), { target: { value: "left" } });
+    fireEvent.change(screen.getByLabelText("Device"), { target: { value: "left" } });
     fireEvent.change(path, { target: { value: "/repo/" } });
     expect(hint()).toContain("Paper");
     fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Next" } });
@@ -186,7 +186,7 @@ it("keeps an unavailable device visible while a create dialog reconnects", () =>
     />
   );
   const view = render(dialog(hosts));
-  const select = screen.getByLabelText<HTMLSelectElement>("Host");
+  const select = screen.getByLabelText<HTMLSelectElement>("Device");
   view.rerender(dialog([hosts[0]]));
   expect(select.value).toBe("right");
   expect(select.selectedOptions[0].disabled).toBe(true);

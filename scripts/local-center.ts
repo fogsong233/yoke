@@ -1,5 +1,7 @@
+import type { Host } from "yoke-wire/protocol/host";
+import type { LibraryTarget } from "../server/core/library-execution";
 import type { IceOptions } from "yoke-wire/transport/ice";
-import { localEndpoint, nativeFiles } from "./device-runtime";
+import { localEndpoint, localLibraryTarget, nativeFiles } from "./device-runtime";
 import { DeviceShares } from "../node/src/shares";
 import { LocalHost } from "../node/src/session/host";
 import { BrowserController } from "../node/src/browser/setup";
@@ -34,6 +36,22 @@ export class Server extends LocalCenter {
         harnesses.prepareManaged();
         const pluginProxy = () => config().harnessProxy?.proxy ?? config().node.proxy;
         const envAllowlist = () => config().node.plugin_env_allowlist;
+        const endpoint = (cwd: string, id?: string, principal?: string) =>
+          localEndpoint(baseDir, cwd, scope, ice, id, principal, true);
+        const targets = new WeakMap<Host, LibraryTarget>();
+        const quota = new QuotaMonitor(
+          () => config().accounts,
+          () => config().node.codex_home,
+          () => hasLocalAgents("agy"),
+          undefined,
+          () => hasLocalAgents("qoder"),
+          () => {
+            const common = config().harnessProxy?.proxy;
+            if (common === false) return false;
+            return common?.url ?? config().node.proxy;
+          },
+          harnesses,
+        );
         return {
           shares,
           models,
@@ -48,8 +66,17 @@ export class Server extends LocalCenter {
               void harnesses.close();
             },
           },
-          endpoint: (cwd, id, principal) =>
-            localEndpoint(baseDir, cwd, scope, ice, id, principal, true),
+          endpoint,
+          libraryTarget: (host) => {
+            let target = targets.get(host);
+            if (!target) {
+              target = localLibraryTarget(baseDir, host, endpoint, config, (limits) =>
+                quota.noteCodex(limits),
+              );
+              targets.set(host, target);
+            }
+            return target;
+          },
           host: (id, label) =>
             new LocalHost(
               nativeFiles.restrictDirectory,
@@ -63,19 +90,7 @@ export class Server extends LocalCenter {
               envAllowlist,
               harnesses,
             ),
-          quota: new QuotaMonitor(
-            () => config().accounts,
-            () => config().node.codex_home,
-            () => hasLocalAgents("agy"),
-            undefined,
-            () => hasLocalAgents("qoder"),
-            () => {
-              const common = config().harnessProxy?.proxy;
-              if (common === false) return false;
-              return common?.url ?? config().node.proxy;
-            },
-            harnesses,
-          ),
+          quota,
           browser: new BrowserController(baseDir, nativeFiles, {
             skipGlobalSideEffects: Boolean(process.env.VITEST),
           }),

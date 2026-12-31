@@ -100,7 +100,7 @@ export class TaskSearches {
     }
     const w = tasks.get(workspaceId);
     const portable = library()?.resource(workspaceId, false);
-    const parent = portable && remote(portable.hostId);
+    const parent = portable && remote(portable.libraryHostId);
     const libraryId = parent?.libraryId;
     const owner = w?.agents.get(agentId);
     const session = owner?.session;

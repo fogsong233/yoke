@@ -217,7 +217,12 @@ it("manages approvals and revocations from Studio with no open session and drops
 });
 
 it("edits scoped policies with matching presets and never reuses a draft for another scope", () => {
-  const { click, select, last, update, dialog } = permissionsPanel();
+  const { click, select, last, update, dialog } = permissionsPanel(
+    {},
+    workspaces.map((w) =>
+      w.id === "worker" ? { ...w, portable: true, libraryHostId: "local" } : w,
+    ),
+  );
   click("Policies");
   click("Ask first");
   click("Save policy");
@@ -1132,7 +1137,7 @@ it("restores hidden panels across projects and reload and retains pinned project
   expect(sessions()).toBeTruthy();
 });
 
-it("adds conversations from Sessions and the project index without leaving the current project", () => {
+it("places top-level creation in Projects and creates workers on either project's other device", () => {
   const taskProj: Project = {
     id: "tp",
     name: "Task project",
@@ -1152,6 +1157,7 @@ it("adds conversations from Sessions and the project index without leaving the c
       projectLink: { projectId: "tp", role: "lead" },
     }),
   ];
+  customWorkspaces[0] = { ...customWorkspaces[0], portable: true, libraryHostId: "local" };
   history.replaceState(null, "", "#/workspace/lead");
   render(<App />);
   const socket = FakeSocket.instances.at(-1)!;
@@ -1160,8 +1166,8 @@ it("adds conversations from Sessions and the project index without leaving the c
     socket.receive({
       type: "init",
       workspaces: customWorkspaces,
-      projects: [project, taskProj],
-      hosts: hosts.map((h) => ({ ...h, taskChat: true })),
+      projects: [{ ...project, libraryHostId: "local" }, taskProj],
+      hosts: hosts.map((h) => ({ ...h, connected: true })),
       config: {
         capabilities: { projectPlugins: true },
         presets: [],
@@ -1171,38 +1177,76 @@ it("adds conversations from Sessions and the project index without leaving the c
     }),
   );
 
-  fireEvent.click(
-    within(navTab("Sessions").closest<HTMLElement>(".canvas-group")!).getByRole("button", {
-      name: "New conversation in Yoke project",
-    }),
-  );
-  const headerForm = screen.getByText("New chat · Yoke project").closest("form")!;
+  const header = (title: string) => within(navTab(title).closest<HTMLElement>(".canvas-group")!);
+  fireEvent.click(header("Sessions").getByRole("button", { name: "Group actions" }));
+  const menu = () => within(screen.getByRole("menu", { name: "Group actions" }));
+  expect(menu().getByRole("menuitem", { name: "My messages" })).toBeTruthy();
+  expect(
+    menu().queryByRole("menuitem", { name: /New project|New temporary chat|New chat/ }),
+  ).toBeNull();
+  fireEvent.keyDown(screen.getByRole("menu"), { key: "Escape" });
+  fireEvent.click(header("Sessions").getByRole("button", { name: "New worker in Yoke project" }));
+  const headerForm = screen.getByText("New worker in Yoke project").closest("form")!;
   fireEvent.change(within(headerForm).getByLabelText("Name"), {
     target: { value: "Review" },
   });
+  fireEvent.change(within(headerForm).getByLabelText("Device"), { target: { value: "remote" } });
+  fireEvent.change(within(headerForm).getByLabelText("Path"), { target: { value: "/phone/repo" } });
   fireEvent.click(within(headerForm).getByRole("button", { name: "Create" }));
   expect(socket.frames().at(-1)).toMatchObject({
     type: "create_workspace",
     name: "Review",
-    path: "/repo",
-    hostId: "local",
+    path: "/phone/repo",
+    hostId: "remote",
     projectId: "p",
   });
 
   fireEvent.click(
-    stagePanel("Projects").getByRole("button", { name: "New conversation in Yoke project" }),
+    stagePanel("Projects").getByRole("button", { name: "New worker in Yoke project" }),
   );
   expect(location.hash).not.toContain("tp-lead");
-  const projForm = screen.getByText("New chat · Yoke project").closest("form")!;
+  const projForm = screen.getByText("New worker in Yoke project").closest("form")!;
   fireEvent.click(within(projForm).getByRole("button", { name: "Cancel" }));
 
-  fireEvent.click(dock().getByRole("button", { name: "New conversation in Task project" }));
+  fireEvent.click(dock().getByRole("button", { name: "New worker in Task project" }));
   const taskDialog = within(screen.getByRole("dialog", { name: "New worker" }));
   expect(taskDialog.getByText("New worker")).toBeTruthy();
+  expect(taskDialog.getByRole("option", { name: "Windows" })).toBeTruthy();
+  expect(taskDialog.getByRole("option", { name: "Build host" })).toBeTruthy();
   fireEvent.click(taskDialog.getByRole("button", { name: "Cancel" }));
 
-  fireEvent.click(dock().getByRole("button", { name: "New project" }));
+  fireEvent.click(header("Projects").getByRole("button", { name: "Group actions" }));
+  fireEvent.click(menu().getByRole("menuitem", { name: "New temporary chat" }));
+  fireEvent.click(
+    within(screen.getByRole("dialog", { name: "New chat" })).getByRole("button", {
+      name: "Cancel",
+    }),
+  );
+  choose("Temporary chats");
+  fireEvent.click(header("Sessions").getByRole("button", { name: "New temporary chat" }));
+  fireEvent.click(
+    within(screen.getByRole("dialog", { name: "New chat" })).getByRole("button", {
+      name: "Cancel",
+    }),
+  );
+  fireEvent.click(header("Projects").getByRole("button", { name: "New project" }));
   expect(screen.getByText("New project", { selector: ".dialog-title" })).toBeTruthy();
+});
+
+it("preserves a worker's project scope if the project becomes archived while its dialog is open", () => {
+  const { receive, socket } = boot();
+  fireEvent.click(
+    within(navTab("Sessions").closest<HTMLElement>(".canvas-group")!).getByRole("button", {
+      name: "New worker in Yoke project",
+    }),
+  );
+  receive({ type: "project_updated", project: { ...project, archivedAt: Date.now() } });
+  const dialog = within(screen.getByRole("dialog", { name: "New worker in Yoke project" }));
+  fireEvent.change(dialog.getByLabelText("Path"), { target: { value: "/different" } });
+  const create = dialog.getByRole<HTMLButtonElement>("button", { name: "Create" });
+  expect(create.disabled).toBe(true);
+  fireEvent.click(create);
+  expect(socket.frames().some((frame) => frame.type === "create_workspace")).toBe(false);
 });
 
 it("reconciles both visible conversations once per reconnect without flashing the cached split", async () => {

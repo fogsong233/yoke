@@ -18,6 +18,7 @@ import {
   type MessageDelivery,
   type ProjectLink,
   type WorkspaceInfo,
+  type WorkspaceState,
 } from "../../core/workspace/workspace";
 import {
   saveWorkspace,
@@ -61,6 +62,7 @@ import type { TransferEndpoint } from "yoke-wire/protocol/transfer";
 import { remoteEndpoint } from "../../core/transfer/copy";
 import type { ProjectManager, ProjectHost, TaskFolderTarget } from "../../core/project/manager";
 import { mergeLocalCommands } from "../../core/workspace/commands";
+import type { LibraryRecordOwner } from "yoke-wire/protocol/library";
 
 function stripEventsInnerEvents(events: StreamEvent[]): StreamEvent[] {
   return events.map((e) => {
@@ -108,6 +110,7 @@ export abstract class LocalWorkspaces {
     baseDir: string,
     private readonly noteQuota?: WorkspaceCallbacks["onCodexQuota"],
     include?: Parameters<typeof localProjects>[2],
+    private readonly recordOwner?: LibraryRecordOwner,
   ) {
     this.baseDir = baseDir;
     this.history = new HistoryService(historyIndexFile(baseDir), historyFile(baseDir));
@@ -1004,7 +1007,9 @@ export abstract class LocalWorkspaces {
   private save(ws: Workspace, all = false): void {
     const changed = ws.takeChanged();
     try {
-      if (saveWorkspace(this.baseDir, ws.getState(), all ? "all" : changed)) {
+      const state = ws.getState();
+      if (this.recordOwner) state.recordOwner = this.recordOwner;
+      if (saveWorkspace(this.baseDir, state, all ? "all" : changed)) {
         this.history.changed();
       }
     } catch (e) {
@@ -1035,27 +1040,28 @@ export abstract class LocalWorkspaces {
   protected restoreState({
     index,
     missing,
+    ownsRemote,
   }: {
     index?: ReturnType<typeof libraryIndex>;
     missing?: (id: string) => Host;
+    ownsRemote?: (state: WorkspaceState) => boolean;
   }): void {
     const before = Date.now() - DORMANT_HISTORY_MS;
     const contexts = new Map<string, Array<ReturnType<HistoryDb["lastContext"]>>>();
     const states = loadAll(
       this.baseDir,
       (id) => this.hostRegistry.get(id)?.type === "local",
-      index
-        ? (id, state) => {
-            if (
-              state?.id === id &&
-              (state.hostId || "local") === "local" &&
-              (!state.projectLink || this.projects.get(state.projectLink.projectId))
-            )
-              return true;
-            this.excludedIds.push(id);
-            return false;
-          }
-        : undefined,
+      (id, state) => {
+        const local = (state?.hostId || "local") === "local";
+        const include = index
+          ? state?.id === id &&
+            (local || (state.projectLink && ownsRemote?.(state))) &&
+            (!state.projectLink || this.projects.get(state.projectLink.projectId))
+          : !state?.recordOwner || local;
+        if (include) return true;
+        this.excludedIds.push(id);
+        return false;
+      },
       index?.headers,
       (state) => {
         const link = state.projectLink;
@@ -1278,6 +1284,8 @@ export abstract class LocalWorkspaces {
       createWorkspace: (name, cwd, link, id, view) =>
         this.makeWorkspace(name, cwd, id, link, undefined, view),
       remote: (id) => this.remote(id ?? "local"),
+      deviceAlias: (id) => this.deviceAlias(id),
+      resolveDevice: (id) => this.resolveDevice(id),
       transferEndpoint: (w, principal) => {
         if (w.task) throw Error("Conversation files unavailable");
         const device = this.hostRegistry.get(w.hostId);
@@ -1364,6 +1372,13 @@ export abstract class LocalWorkspaces {
       workspaceGitRefresh: (w) => this.scanWorkspaceGit(w, true),
       broadcast: (msg) => this.broadcastUI(msg),
     };
+  }
+
+  protected deviceAlias(id: string) {
+    return id;
+  }
+  protected resolveDevice(id: string) {
+    return id;
   }
 
   // ---- Archiving -------------------------------------------------------

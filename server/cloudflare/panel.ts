@@ -5,6 +5,7 @@ import { PluginStore, ProjectPlugins } from "../core/project/plugins";
 import { TaskSearches } from "../core/search/tasks";
 import { History } from "./history";
 import { Libraries } from "../core/libraries";
+import { remoteLibraryTarget } from "../core/library-execution";
 import { hostedCache } from "./cache";
 import { ServerCore } from "../core/center";
 import { SurfaceSessions } from "../core/surface/sessions";
@@ -199,6 +200,8 @@ export class Panel {
         if (!this.uploads) throw Error("Uploads unavailable");
         return this.uploads.forDevice(images);
       },
+      () => new Map([...this.hosts].map(([id, host]) => [id, remoteLibraryTarget(host)])),
+      () => this.projects.manager.permissions,
     );
     for (const host of this.hosts.values()) {
       host.attachSurfaces(this.surfaces.router, store.recordNodeMessage);
@@ -276,6 +279,7 @@ export class Panel {
     this.libraries.attach(host);
     this.plugins.attach(host);
     this.plugins.resume(host, () => this.projects.manager.pluginProjects());
+    this.libraries.changed(host);
     this.broadcast({ type: "hosts_update", hosts: this.info() });
   }
   removeHost(id: string) {
