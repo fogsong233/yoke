@@ -289,6 +289,7 @@ it("queries the usage ledger across scopes, periods, metrics, costs, and wires l
         stopReason: "end_turn",
       },
     });
+    await Promise.resolve();
   });
 
   expect(screen.getByText("3,800")).toBeTruthy();
