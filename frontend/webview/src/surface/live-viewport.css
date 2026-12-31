@@ -166,6 +166,7 @@
   display: flex;
   flex-direction: column;
   min-block-size: 0;
+  position: relative;
 }
 
 .live-viewport-body > :not(.live-viewport-stage) {
@@ -250,6 +251,7 @@
   display: grid;
   place-items: center;
   overflow: hidden;
+  touch-action: none;
   background: var(--bg-canvas);
 }
 
@@ -301,37 +303,21 @@
   overflow-wrap: anywhere;
 }
 
-.live-viewport-overlay :is(rect, circle, line) {
+.live-viewport-overlay rect {
   stroke: var(--info);
-  stroke-width: 2;
-  fill: color-mix(in srgb, var(--info) 15%, transparent);
+  stroke-width: 1;
+  fill: none;
 }
 
-.live-viewport-overlay marker path {
-  fill: var(--info);
+.live-viewport-overlay line {
+  stroke: var(--info);
+  stroke-width: 6;
 }
 
 .live-viewport-caption {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-@media (prefers-reduced-motion: no-preference) {
-  .live-viewport-ripple {
-    transform-origin: center;
-    transform-box: fill-box;
-    animation: live-viewport-tap 440ms ease-out;
-  }
-
-  @keyframes live-viewport-tap {
-    from {
-      transform: scale(0.55);
-    }
-    to {
-      transform: scale(1);
-    }
-  }
 }
 
 .live-viewport-inputs {
@@ -375,13 +361,28 @@
 
 .live-viewport-footer {
   box-sizing: border-box;
-  position: relative;
+  position: absolute;
+  z-index: 2;
+  inset-inline: auto calc(8px + var(--live-viewport-action));
+  inset-block-end: 6px;
+  max-inline-size: calc(100% - 16px - var(--live-viewport-action));
   gap: 4px;
   min-block-size: 31px;
   padding: 3px 6px;
-  border-block-start: 1px solid var(--border-subtle);
-  background: var(--bg-rail);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--bg-popover) 94%, transparent);
   font-size: var(--fs-meta);
+}
+
+.live-viewport .live-viewport-tools-toggle {
+  position: absolute;
+  z-index: 2;
+  inset-inline-end: 4px;
+  inset-block-end: 6px;
+  min-inline-size: var(--live-viewport-action);
+  padding-inline: 2px;
+  background: var(--bg-popover);
 }
 
 .live-viewport-footer .live-viewport-tools {

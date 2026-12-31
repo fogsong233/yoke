@@ -2,9 +2,16 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { t as uiText, useLocale } from "../i18n";
 import { Icon } from "../ui/icons";
 import type { useSurfaceZoom } from "./useSurfaceZoom";
+import { surfaceQuality, type SurfaceQuality } from "yoke-wire/protocol/surface";
 
 type View = ReturnType<typeof useSurfaceZoom>;
 type Menu = "scale" | "tools";
+const qualityLabels = {
+  auto: "remoteQualityAuto",
+  original: "remoteQualityOriginal",
+  sharp: "remoteQualitySharp",
+  smooth: "remoteQualitySmooth",
+} as const satisfies Record<SurfaceQuality, string>;
 
 function ToolIcon({ hand = false }: { hand?: boolean }) {
   return (
@@ -34,15 +41,17 @@ export function SurfaceTools({
   view,
   ready,
   title,
-  network,
   size,
+  quality,
+  changeQuality,
   children,
 }: {
   view: View;
   ready: boolean;
   title: string;
-  network: string;
   size?: { width?: number; height?: number };
+  quality?: SurfaceQuality;
+  changeQuality?: (quality: SurfaceQuality) => void;
   children: ReactNode;
 }) {
   useLocale();
@@ -131,9 +140,21 @@ export function SurfaceTools({
                 {size.width} × {size.height}
               </span>
             )}
-            <span>{network}</span>
           </div>
         </div>
+        {quality && (
+          <select
+            aria-label={uiText("remoteQuality")}
+            value={quality}
+            onChange={(event) => changeQuality?.(surfaceQuality.parse(event.target.value))}
+          >
+            {surfaceQuality.options.map((mode) => (
+              <option key={mode} value={mode}>
+                {uiText(qualityLabels[mode])}
+              </option>
+            ))}
+          </select>
+        )}
         {ready && (
           <>
             <button type="button" onClick={() => choose(view.percent ? "fit" : 100)}>

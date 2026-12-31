@@ -1,39 +1,42 @@
 import { t as uiText, useLocale } from "../i18n";
-import {
-  useEffect,
-  useId,
-  useRef,
-  type CSSProperties,
-  type KeyboardEvent,
-  type RefObject,
-} from "react";
-import type { SurfaceEvent, SurfaceHumanInput } from "./types";
+import { useEffect, useRef, type CSSProperties, type KeyboardEvent, type RefObject } from "react";
+import type { SurfaceEvent, SurfaceFrameMeta, SurfaceHumanInput } from "./types";
+import type { SurfaceRegion } from "yoke-wire/protocol/surface";
 
 type Point = { x: number; y: number };
 type SendInput = (input: SurfaceHumanInput, leaseId?: string, frameUrl?: string) => boolean;
 type Size = { width: number; height: number };
 type OverlayEvent = Extract<SurfaceEvent, { type: "overlay" }>;
 
-function surfacePoint(
+export function surfacePoint(
   bounds: DOMRect,
   size: Size,
   x: number,
   y: number,
   clamp = false,
+  region?: SurfaceRegion,
 ): Point | undefined {
   const px = (x - bounds.left) / bounds.width;
   const py = (y - bounds.top) / bounds.height;
   if (!Number.isFinite(px) || !Number.isFinite(py)) return;
   if (!clamp && (px < 0 || px >= 1 || py < 0 || py >= 1)) return;
-  return {
+  const point = {
     x: Math.max(0, Math.min(size.width - 1, Math.floor(px * size.width))),
     y: Math.max(0, Math.min(size.height - 1, Math.floor(py * size.height))),
   };
+  if (
+    region &&
+    (point.x < region.x ||
+      point.x >= region.x + region.width ||
+      point.y < region.y ||
+      point.y >= region.y + region.height)
+  )
+    return;
+  return point;
 }
 
 function Overlay({ overlay, coordinateSpace, width, height }: Size & OverlayEvent) {
-  const marker = useId();
-  const { point, endPoint, rect, action } = overlay;
+  const { point, endPoint, rect } = overlay;
   const corners = rect ? [rect, { x: rect.x + rect.w, y: rect.y + rect.h }] : [];
   const points = [...corners, point, endPoint];
   const normalized =
@@ -43,7 +46,7 @@ function Overlay({ overlay, coordinateSpace, width, height }: Size & OverlayEven
       points.some((p) => p && (!Number.isInteger(p.x) || !Number.isInteger(p.y))));
   const scaleX = normalized ? width : 1;
   const scaleY = normalized ? height : 1;
-  const radius = Math.min(width, height) * 0.022;
+  const tip = endPoint ?? point;
   return (
     <svg
       className="live-viewport-overlay"
@@ -60,37 +63,13 @@ function Overlay({ overlay, coordinateSpace, width, height }: Size & OverlayEven
           vectorEffect="non-scaling-stroke"
         />
       )}
-      {point && endPoint && (
-        <>
-          <defs>
-            <marker
-              id={marker}
-              viewBox="0 0 8 8"
-              refX="7"
-              refY="4"
-              markerWidth="5"
-              markerHeight="5"
-              orient="auto"
-            >
-              <path d="M 0 0 L 8 4 L 0 8 Z" />
-            </marker>
-          </defs>
-          <line
-            x1={point.x * scaleX}
-            y1={point.y * scaleY}
-            x2={endPoint.x * scaleX}
-            y2={endPoint.y * scaleY}
-            markerEnd={`url(#${marker})`}
-            vectorEffect="non-scaling-stroke"
-          />
-        </>
-      )}
-      {point && (action === "click" || action === "tap") && (
-        <circle
-          className="live-viewport-ripple"
-          cx={point.x * scaleX}
-          cy={point.y * scaleY}
-          r={radius}
+      {tip && (
+        <line
+          x1={tip.x * scaleX}
+          y1={tip.y * scaleY}
+          x2={tip.x * scaleX}
+          y2={tip.y * scaleY}
+          strokeLinecap="round"
           vectorEffect="non-scaling-stroke"
         />
       )}
@@ -171,7 +150,7 @@ export function SurfaceCanvas({
   inspect?: (point: Point | undefined) => void;
   frame?: {
     url: string;
-    meta: Size;
+    meta: Pick<SurfaceFrameMeta, "width" | "height" | "region">;
     generation: number;
     decoded: boolean;
     coordinatesReady: boolean;
@@ -200,6 +179,7 @@ export function SurfaceCanvas({
   const videoRef = useRef<HTMLVideoElement>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
   const gesture = useRef<Gesture | undefined>(undefined);
+  const pendingSpace = useRef(false);
   const send = useRef(sendInput);
   send.current = sendInput;
   const { width, height } = size;
@@ -220,6 +200,8 @@ export function SurfaceCanvas({
         ? { generation: frame.generation, url: frame.url }
         : undefined;
   const frameUrl = pointTarget?.url;
+  const region = frame?.meta.region;
+  const coverage = mediaReady ? undefined : region;
   const pointActive = Boolean(pointTarget);
 
   useEffect(() => {
@@ -257,9 +239,16 @@ export function SurfaceCanvas({
     const stage = ref.current;
     if (!stage || !pointActive || !leaseId) return;
     const wheel = (event: WheelEvent) => {
-      if (event.ctrlKey || event.defaultPrevented) return;
+      if (event.ctrlKey || event.metaKey || event.defaultPrevented) return;
       const bounds = stage.getBoundingClientRect();
-      const point = surfacePoint(bounds, { width, height }, event.clientX, event.clientY);
+      const point = surfacePoint(
+        bounds,
+        { width, height },
+        event.clientX,
+        event.clientY,
+        false,
+        coverage,
+      );
       if (!point) return;
       const factor = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? bounds.height : 1;
       const deltaX = Math.max(-32_768, Math.min(32_768, event.deltaX * factor));
@@ -271,13 +260,14 @@ export function SurfaceCanvas({
     };
     stage.addEventListener("wheel", wheel, { passive: false });
     return () => stage.removeEventListener("wheel", wheel);
-  }, [pointActive, frameUrl, leaseId, width, height, ref]);
+  }, [pointActive, frameUrl, leaseId, width, height, ref, coverage]);
 
-  const box =
-    videoActive && media?.width && media?.height
+  const box = region
+    ? size
+    : videoActive && media?.width && media?.height
       ? { width: media.width, height: media.height }
       : (frame?.meta ?? size);
-  const empty = videoActive ? !media?.ready : !frame;
+  const empty = !frame && !media?.ready;
   const reportVideo = (video: HTMLVideoElement) => {
     if (!mediaStream || video.srcObject !== mediaStream) return;
     if (video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA)
@@ -303,6 +293,7 @@ export function SurfaceCanvas({
           gesture.current = undefined;
           return;
         }
+        if (event.defaultPrevented || event.button === 1) return;
         if (inspect)
           inspect(
             surfacePoint(
@@ -317,7 +308,7 @@ export function SurfaceCanvas({
         if (!button) return;
         const { currentTarget, pointerId, clientX: x, clientY: y, timeStamp: time } = event;
         const bounds = currentTarget.getBoundingClientRect();
-        const point = surfacePoint(bounds, size, x, y);
+        const point = surfacePoint(bounds, size, x, y, false, coverage);
         if (!point) return;
         event.preventDefault();
         currentTarget.focus({ preventScroll: true });
@@ -376,8 +367,9 @@ export function SurfaceCanvas({
         )
           return;
         const dragged = dragDistance(active, clientX, clientY) >= 5;
-        const point = surfacePoint(bounds, size, clientX, clientY, dragged);
-        if (!point) return;
+        const point = surfacePoint(bounds, size, clientX, clientY, dragged, coverage);
+        const from = surfacePoint(bounds, size, active.x, active.y, false, coverage);
+        if (!point || !from) return;
         if (dragged && active.button === "left") {
           sendInput(
             {
@@ -406,11 +398,31 @@ export function SurfaceCanvas({
       }}
       onKeyDown={(event) => {
         if (!leaseId) return;
+        if (event.code === "Space") {
+          if (!event.repeat)
+            pendingSpace.current = !event.ctrlKey && !event.metaKey && !event.altKey;
+          if (pendingSpace.current) return;
+        }
         const input = keyboardInput(event);
         if (input && sendInput(input, leaseId)) {
           event.preventDefault();
           event.stopPropagation();
         }
+      }}
+      onKeyUp={(event) => {
+        if (event.code !== "Space") return;
+        const local = pendingSpace.current;
+        pendingSpace.current = false;
+        if (
+          leaseId &&
+          local &&
+          !event.defaultPrevented &&
+          sendInput({ type: "text", text: " " }, leaseId)
+        )
+          event.preventDefault();
+      }}
+      onBlur={() => {
+        pendingSpace.current = false;
       }}
       onPaste={(event) => {
         const text = event.clipboardData.getData("text/plain");
@@ -420,27 +432,34 @@ export function SurfaceCanvas({
         }
       }}
     >
-      {videoActive ? (
-        <>
-          <video
-            ref={videoRef}
-            autoPlay
-            playsInline
-            muted={muted}
-            aria-label={uiText("parameterRemoteScreen", { arg1: title })}
-            onLoadedMetadata={({ currentTarget }) => reportVideo(currentTarget)}
-            onLoadedData={({ currentTarget }) => reportVideo(currentTarget)}
-            onPlaying={({ currentTarget }) => reportVideo(currentTarget)}
-            onResize={({ currentTarget }) => reportVideo(currentTarget)}
-          />
-          {!media?.ready && <span className="live-viewport-placeholder">{placeholder}</span>}
-        </>
-      ) : frame ? (
+      {videoActive && (
+        <video
+          ref={videoRef}
+          autoPlay
+          playsInline
+          muted={muted}
+          aria-label={uiText("parameterRemoteScreen", { arg1: title })}
+          onLoadedMetadata={({ currentTarget }) => reportVideo(currentTarget)}
+          onLoadedData={({ currentTarget }) => reportVideo(currentTarget)}
+          onPlaying={({ currentTarget }) => reportVideo(currentTarget)}
+          onResize={({ currentTarget }) => reportVideo(currentTarget)}
+        />
+      )}
+      {frame && (!mediaReady || region) && (
         <img
           key={frame.url}
           src={frame.url}
           alt={uiText("parameterRemoteScreen", { arg1: title })}
           draggable={false}
+          style={
+            region && {
+              inset: "auto",
+              left: `${(region.x / width) * 100}%`,
+              top: `${(region.y / height) * 100}%`,
+              width: `${(region.width / width) * 100}%`,
+              height: `${(region.height / height) * 100}%`,
+            }
+          }
           onLoad={({ currentTarget: image }) => {
             const loaded = () => imageLoaded(frame.url, image.naturalWidth, image.naturalHeight);
             if (!image.naturalWidth || !image.naturalHeight || typeof image.decode !== "function")
@@ -449,9 +468,8 @@ export function SurfaceCanvas({
           }}
           onError={() => imageLoaded(frame.url, 0, 0)}
         />
-      ) : (
-        <span className="live-viewport-placeholder">{placeholder}</span>
       )}
+      {empty && <span className="live-viewport-placeholder">{placeholder}</span>}
       {audioOnly && <audio ref={audioRef} autoPlay muted={muted} aria-hidden="true" />}
       {overlay && <Overlay key={overlay.overlay.seq} {...overlay} width={width} height={height} />}
     </div>

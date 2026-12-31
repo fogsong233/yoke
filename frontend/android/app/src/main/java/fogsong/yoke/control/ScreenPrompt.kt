@@ -197,6 +197,10 @@ internal abstract class ScreenPromptActivity(private val slot: PromptSlot) : Com
             return
         }
         claimed = request
+        if (Build.VERSION.SDK_INT >= 27) {
+            setShowWhenLocked(true)
+            setTurnScreenOn(true)
+        }
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() = decide(false)
         })

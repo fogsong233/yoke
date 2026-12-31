@@ -33,6 +33,8 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.material.icons.rounded.ZoomOutMap
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.Text
@@ -64,6 +66,7 @@ import fogsong.yoke.data.model.SurfaceGrant
 import fogsong.yoke.data.model.surfaceGrants
 import fogsong.yoke.logic.CenterClient
 import fogsong.yoke.surface.PhoneApproval
+import fogsong.yoke.surface.SurfaceQuality
 import kotlinx.coroutines.launch
 import me.saket.telephoto.zoomable.ZoomableState
 import kotlin.math.roundToInt
@@ -116,34 +119,6 @@ internal fun BoxScope.SurfaceBall(open: Boolean, viewport: IntSize, onClick: () 
 }
 
 @Composable
-internal fun BoxScope.SurfaceHeader(
-    surface: RemoteSurfaceInfo,
-    route: String,
-    exit: (() -> Unit)?,
-    expand: () -> Unit,
-    orientation: RemoteOrientation?,
-    refresh: () -> Unit,
-) {
-    Row(
-        modifier = Modifier.align(Alignment.TopCenter).safeDrawingPadding().padding(10.dp)
-            .widthIn(max = 600.dp).fillMaxWidth().background(scrim, CircleShape).padding(horizontal = 6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (exit != null) ToolButton(Icons.Rounded.Close, UiText.close_label, click = exit)
-        else ToolButton(Icons.Rounded.Fullscreen, UiText.fullscreen_preview, click = expand)
-        Text(surface.title, modifier = Modifier.weight(1f), maxLines = 1, overflow = TextOverflow.Ellipsis,
-            color = Color.White, fontSize = 13.sp)
-        Text(route, color = Color.LightGray, maxLines = 1, fontSize = 11.sp)
-        orientation?.let {
-            ToolButton(Icons.Rounded.ScreenRotation,
-                if (it.landscape) UiText.remote_restore_orientation else UiText.remote_landscape,
-                active = it.landscape, click = it::toggle)
-        }
-        ToolButton(Icons.Rounded.Refresh, UiText.refresh, click = refresh)
-    }
-}
-
-@Composable
 internal fun BoxScope.SurfaceDock(
     surface: RemoteSurfaceInfo,
     client: CenterClient,
@@ -154,6 +129,12 @@ internal fun BoxScope.SurfaceDock(
     tool: SurfaceTool,
     select: (SurfaceTool) -> Unit,
     feedback: String?,
+    route: String,
+    exit: (() -> Unit)?,
+    expand: () -> Unit,
+    orientation: RemoteOrientation?,
+    quality: SurfaceQuality,
+    changeQuality: (SurfaceQuality) -> Unit,
     trackpad: @Composable () -> Unit,
 ) {
     val scope = rememberCoroutineScope()
@@ -166,11 +147,6 @@ internal fun BoxScope.SurfaceDock(
     val canDelegate = workspace != null && workspace.agents.any { agent ->
         state.surfaceGrants(surface.hostId, workspace, agent).any { it.enabled }
     }
-    val status = when {
-        input != null -> UiText.manual_control
-        ai -> UiText.ai_in_control
-        else -> UiText.view_only
-    }
     val shape = RoundedCornerShape(16.dp)
     Column(
         modifier = Modifier.align(Alignment.BottomCenter).safeDrawingPadding().imePadding().padding(10.dp)
@@ -179,12 +155,19 @@ internal fun BoxScope.SurfaceDock(
         verticalArrangement = Arrangement.spacedBy(4.dp),
     ) {
         Row(
-            Modifier.fillMaxWidth().padding(start = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(5.dp),
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(2.dp),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            Text(status, Modifier.weight(1f), color = Color.White, fontSize = 12.sp,
+            if (exit != null) ToolButton(Icons.Rounded.Close, UiText.close_label, click = exit)
+            else ToolButton(Icons.Rounded.Fullscreen, UiText.fullscreen_preview, click = expand)
+            Text(route, Modifier.weight(1f), color = Color.White, fontSize = 12.sp,
                 maxLines = 1, overflow = TextOverflow.Ellipsis)
+            orientation?.let {
+                ToolButton(Icons.Rounded.ScreenRotation,
+                    if (it.landscape) UiText.remote_restore_orientation else UiText.remote_landscape,
+                    active = it.landscape, click = it::toggle)
+            }
             if (ready && input == null && !waiting && (surface.leaseHolder != "ai" || surface.agentControl)) {
                 CommandKey(UiText.take_control, active = true) {
                     client.grantSurfaceLease(surface.hostId, surface.id, "human")
@@ -198,7 +181,20 @@ internal fun BoxScope.SurfaceDock(
             color = Color.LightGray, fontSize = 12.sp)
         KeyRow {
             ToolButton(Icons.Rounded.ZoomOutMap, UiText.reset_zoom) { scope.launch { zoom.resetZoom() } }
-            ToolButton(Icons.Rounded.FitScreen, UiText.zoom_fill) { scope.launch {
+            if (surface.viewport) {
+                var expanded by remember { mutableStateOf(false) }
+                Box {
+                    CommandKey(quality.title) { expanded = true }
+                    DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
+                        SurfaceQuality.entries.forEach { item ->
+                            DropdownMenuItem(text = { Text(item.title) }, onClick = {
+                                changeQuality(item)
+                                expanded = false
+                            })
+                        }
+                    }
+                }
+            } else ToolButton(Icons.Rounded.FitScreen, UiText.zoom_fill) { scope.launch {
                 val bounds = zoom.transformedContentBounds
                 if (!bounds.isEmpty && viewport.width > 0 && viewport.height > 0) {
                     zoom.zoomBy(maxOf(viewport.width / bounds.width, viewport.height / bounds.height))
@@ -218,6 +214,9 @@ internal fun BoxScope.SurfaceDock(
                 ToolButton(Icons.Rounded.PersonOutline, UiText.agent, tool == SurfaceTool.DELEGATE && canDelegate, enabled = canDelegate) {
                     select(SurfaceTool.DELEGATE)
                 }
+            }
+            if (!ready) ToolButton(Icons.Rounded.Refresh, UiText.refresh) {
+                client.refreshSurface(surface.hostId, surface.id)
             }
         }
         when (tool) {

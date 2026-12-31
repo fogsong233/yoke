@@ -1,6 +1,7 @@
 import type { PanzoomObject } from "@panzoom/panzoom";
 import Panzoom from "@panzoom/panzoom/dist/panzoom.es.js";
 import { useLayoutEffect, useRef, useState } from "react";
+import { viewportUnits, type SurfaceViewport } from "yoke-wire/protocol/surface";
 
 type Tool = "input" | "pan" | "inspect";
 type ZoomCommand = "fit" | "in" | "out" | number;
@@ -17,6 +18,9 @@ export function useSurfaceZoom(
   display: { width?: number; height?: number } | undefined,
   leaseId: string | undefined,
   enlarged: boolean,
+  quality: SurfaceViewport["quality"] = "auto",
+  onViewport: (viewport?: SurfaceViewport) => void = () => {},
+  reportFit = false,
 ) {
   const canvas = useRef<HTMLDivElement>(null);
   const instance = useRef<PanzoomObject | null>(null);
@@ -24,6 +28,9 @@ export function useSurfaceZoom(
   const [percent, setPercent] = useState<number>();
   const [choice, setChoice] = useState<{ leaseId?: string; tool: Tool }>();
   const [pixel, setPixel] = useState<Position>();
+  const latest = useRef({ quality, onViewport, reportFit });
+  latest.current = { quality, onViewport, reportFit };
+  const report = useRef<() => void>(() => {});
   const width = display?.width;
   const height = display?.height;
   const tool = choice && choice.leaseId === leaseId ? choice.tool : leaseId ? "input" : "pan";
@@ -43,6 +50,41 @@ export function useSurfaceZoom(
     setPercent(undefined);
     if (!element || !stage || !width || !height) return;
     let disposed = false;
+    let viewportTimer: ReturnType<typeof setTimeout>;
+    report.current = () => {
+      clearTimeout(viewportTimer);
+      viewportTimer = setTimeout(() => {
+        if (disposed) return;
+        const bounds = element.getBoundingClientRect();
+        const window = stage.getBoundingClientRect();
+        if (bounds.width <= 0 || bounds.height <= 0 || window.width <= 0 || window.height <= 0)
+          return;
+        const px = devicePixelRatio || 1;
+        const edge = (value: number) => Math.round(Math.min(1, Math.max(0, value)) * viewportUnits);
+        const region = {
+          left: edge((window.left - bounds.left) / bounds.width),
+          top: edge((window.top - bounds.top) / bounds.height),
+          right: edge((window.right - bounds.left) / bounds.width),
+          bottom: edge((window.bottom - bounds.top) / bounds.height),
+        };
+        if (region.left >= region.right || region.top >= region.bottom) return;
+        const cropped =
+          region.left > 0 ||
+          region.top > 0 ||
+          region.right < viewportUnits ||
+          region.bottom < viewportUnits;
+        latest.current.onViewport(
+          cropped || latest.current.quality !== "auto" || latest.current.reportFit
+            ? {
+                quality: latest.current.quality,
+                width: Math.min(16384, Math.ceil(Math.min(window.width, bounds.width) * px)),
+                height: Math.min(16384, Math.ceil(Math.min(window.height, bounds.height) * px)),
+                ...(cropped && { region }),
+              }
+            : undefined,
+        );
+      }, 120);
+    };
     fitScale.current = 0;
     let fittedHeight = 0;
     const panzoom = Panzoom(element, {
@@ -51,6 +93,7 @@ export function useSurfaceZoom(
       step: 0.55,
       cursor: "",
       animate: false,
+      noBind: true,
       panOnlyWhenZoomed: true,
       // React still needs pointer events for input. A second touch cancels that gesture.
       handleStartEvent(event) {
@@ -61,6 +104,7 @@ export function useSurfaceZoom(
         const left = offset(x, fitScale.current * width, stage.clientWidth, scale);
         const top = offset(y, fittedHeight, stage.clientHeight, scale);
         node.style.transform = `scale(${scale}) translate(${left}px, ${top}px)`;
+        report.current();
         // Keep Panzoom's next drag origin in sync even when the last drag hit an edge.
         const current = panzoom.getPan();
         if (
@@ -92,6 +136,7 @@ export function useSurfaceZoom(
       panzoom.setOptions({ minScale: Math.min(1, 0.5 / base), maxScale: Math.max(4, 4 / base) });
       const current = panzoom.getScale();
       panzoom.zoom(previous && current !== 1 ? (current * previous) / base : current);
+      report.current();
     }
     resize();
     const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(resize);
@@ -99,6 +144,8 @@ export function useSurfaceZoom(
     observer?.observe(stage);
     return () => {
       disposed = true;
+      clearTimeout(viewportTimer);
+      report.current = () => {};
       observer?.disconnect();
       panzoom.destroy();
       panzoom.resetStyle();
@@ -111,16 +158,94 @@ export function useSurfaceZoom(
     const element = canvas.current;
     const panzoom = instance.current;
     if (!element || !panzoom) return;
-    panzoom.setOptions({ disablePan: tool !== "pan" });
+    const active = new Map<number, PointerEvent>();
+    const touches = new Map<number, PointerEvent>();
+    let space = false;
+    let dragged = false;
+    function start(event: PointerEvent) {
+      active.set(event.pointerId, event);
+      panzoom?.handleDown(event);
+    }
+    function down(event: PointerEvent) {
+      if (event.pointerType === "touch") {
+        touches.set(event.pointerId, event);
+        if (touches.size > 1) {
+          for (const touch of touches.values()) if (!active.has(touch.pointerId)) start(touch);
+          return;
+        }
+      }
+      if (tool === "pan" || event.button === 1 || space) {
+        event.preventDefault();
+        element?.focus({ preventScroll: true });
+        if (space) dragged = true;
+        start(event);
+      }
+    }
+    function move(event: PointerEvent) {
+      if (touches.has(event.pointerId)) touches.set(event.pointerId, event);
+      if (active.has(event.pointerId)) panzoom?.handleMove(event);
+    }
+    function up(event: PointerEvent) {
+      touches.delete(event.pointerId);
+      if (active.delete(event.pointerId)) panzoom?.handleUp(event);
+    }
+    const keyDown = (event: KeyboardEvent) => {
+      if (
+        event.code !== "Space" ||
+        event.target !== element ||
+        event.ctrlKey ||
+        event.metaKey ||
+        event.altKey
+      )
+        return;
+      if (!space) dragged = false;
+      space = true;
+      event.preventDefault();
+    };
+    const keyUp = (event: KeyboardEvent) => {
+      if (event.code !== "Space" || !space) return;
+      space = false;
+      if (dragged) event.preventDefault();
+    };
+    const blur = () => {
+      space = false;
+    };
     const wheel = (event: WheelEvent) => {
-      if (event.defaultPrevented || (tool === "input" && !event.ctrlKey)) return;
-      panzoom.zoomWithWheel(event);
-      event.stopPropagation();
+      if (event.defaultPrevented) return;
+      if (!event.ctrlKey && !event.metaKey && (space || (event.deltaMode === 0 && event.deltaX))) {
+        if (space) dragged = true;
+        const { x, y } = panzoom.getPan();
+        const scale = panzoom.getScale();
+        panzoom.pan(x - event.deltaX / scale, y - event.deltaY / scale);
+        event.preventDefault();
+      } else if (tool !== "input" || event.ctrlKey || event.metaKey) panzoom.zoomWithWheel(event);
+      else return;
       setPixel(undefined);
     };
-    element.addEventListener("wheel", wheel, { passive: false });
-    return () => element.removeEventListener("wheel", wheel);
+    element.addEventListener("pointerdown", down);
+    document.addEventListener("pointermove", move);
+    document.addEventListener("pointerup", up);
+    document.addEventListener("pointercancel", up);
+    element.addEventListener("keydown", keyDown);
+    element.addEventListener("keyup", keyUp);
+    element.addEventListener("blur", blur);
+    element.addEventListener("wheel", wheel, { capture: true, passive: false });
+    return () => {
+      for (const event of active.values()) panzoom.handleUp(event);
+      element.removeEventListener("pointerdown", down);
+      document.removeEventListener("pointermove", move);
+      document.removeEventListener("pointerup", up);
+      document.removeEventListener("pointercancel", up);
+      element.removeEventListener("keydown", keyDown);
+      element.removeEventListener("keyup", keyUp);
+      element.removeEventListener("blur", blur);
+      element.removeEventListener("wheel", wheel, true);
+    };
   }, [width, height, enlarged, tool]);
+
+  useLayoutEffect(() => {
+    report.current();
+  }, [quality, reportFit]);
 
   function zoom(command: ZoomCommand) {
     const panzoom = instance.current;

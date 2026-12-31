@@ -182,22 +182,22 @@ internal open class AndroidDriver(
                     (!ai || service.controlWindowAllowed(plan.fingers)) && allowed()
             }
             if (!safe()) return CompletableFuture.completedFuture(false)
-            cue(target ?: if (first.from == first.to) AiVisualTarget.Point(first.from)
+            if (ai) cue(target ?: if (first.from == first.to) AiVisualTarget.Point(first.from)
                 else AiVisualTarget.Path(first.from, first.to), plan.totalMs)
             return service.gesture(plan, ::safe).thenApply { ok ->
-                if (ok && allowed()) trace(kind, point = first.from, endPoint = first.to.takeIf { it != first.from })
+                if (ai && ok && allowed()) trace(kind, point = first.from, endPoint = first.to.takeIf { it != first.from })
                 ok
             }
         }
         fun slide(from: ScreenPoint, to: ScreenPoint, duration: Long, kind: String, hold: Long = 0) =
             gesture(AndroidGesture(listOf(FingerPath(from, to)), duration, hold), kind)
-        fun target(rect: ScreenBounds) = cue(AiVisualTarget.Bounds(rect), 450)
+        fun target(rect: ScreenBounds) { if (ai) cue(AiVisualTarget.Bounds(rect), 450) }
         return when (action) {
             is ScreenAction.Click -> if (action.nodeId == null) {
                 gesture(AndroidGesture.tap(requireNotNull(action.point)), "tap")
             } else {
                 val rect = service.click(action.nodeId, ::target, allowed)
-                if (rect != null) trace("click", bounds = rect)
+                if (ai && rect != null) trace("click", bounds = rect)
                 if (ai) check(rect != null) { "Node is stale or its click was refused. Request a new snapshot or use tap." }
                 CompletableFuture.completedFuture(rect != null)
             }
@@ -220,7 +220,7 @@ internal open class AndroidDriver(
                 val window = service.activeWindow()
                 fun inputAllowed() = window == service.activeWindow() && allowed()
                 fun type() = service.type(action, ai, ::target, ::inputAllowed).thenApply { rect ->
-                    if (rect != null) trace("type", bounds = rect)
+                    if (ai && rect != null) trace("type", bounds = rect)
                     if (ai) check(rect != null) {
                         if (action.nodeId == null) "Android could not enter text in the focused field"
                         else "Node is stale or refused text. Use a fresh nodeId or tap the field by coordinates."
@@ -245,7 +245,7 @@ internal open class AndroidDriver(
             }
             is ScreenAction.Key -> {
                 val applied = service.systemKey(action.key, allowed)
-                if (applied) trace("navigate")
+                if (ai && applied) trace("navigate")
                 CompletableFuture.completedFuture(applied)
             }
             is ScreenAction.Wait -> {
