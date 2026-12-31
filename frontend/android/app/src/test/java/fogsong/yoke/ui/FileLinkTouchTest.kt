@@ -49,6 +49,7 @@ import fogsong.yoke.ui.components.formula
 import fogsong.yoke.ui.components.formulaInk
 import fogsong.yoke.ui.components.layoutFormulas
 import fogsong.yoke.ui.screens.chat.ChatScreen
+import fogsong.yoke.ui.screens.chat.ChatOutbox
 import fogsong.yoke.ui.screens.chat.components.AgentMessageCard
 import fogsong.yoke.ui.screens.chat.components.MessageSelection
 import fogsong.yoke.ui.screens.drawer.BloomDrawerState
@@ -282,6 +283,7 @@ class FileLinkTouchTest {
                 opened,
             )
         }) {
+            val scope = androidx.compose.runtime.rememberCoroutineScope()
             ChatScreen(
                 state = state,
                 workspace = curWs,
@@ -289,6 +291,7 @@ class FileLinkTouchTest {
                 imageLoader = loader,
                 draftText = "",
                 onDraftChange = {},
+                onDraftSubmitted = {},
                 onOpenDrawer = {},
                 onOpenBoard = {},
                 onOpenFiles = { wsId, path, _ -> opened.add(wsId to path) },
@@ -299,7 +302,7 @@ class FileLinkTouchTest {
                 onLoadMessageDetails = { _, _ -> },
                 onLoadSubagentEvents = { _, _, _ -> },
                 onCancelSubagent = { _, _, _ -> },
-                onSendMessage = { _, _, _, _, _, _ -> true },
+                outbox = androidx.compose.runtime.remember { ChatOutbox(scope) { _, _ -> true } },
                 onForwardMessage = { _, _, _ -> },
                 onAddAgent = { _, _, _, _, _, _ -> },
                 onRemoveAgent = { _, _ -> },

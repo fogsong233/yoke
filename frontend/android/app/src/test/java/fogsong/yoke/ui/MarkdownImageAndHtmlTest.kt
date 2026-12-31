@@ -7,6 +7,7 @@ import android.view.MotionEvent
 import android.view.View
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.runtime.Composable
@@ -226,6 +227,62 @@ class MarkdownImageAndHtmlTest {
                     markdown = "Before ![shot](./shot.png) after.",
                     onOpenFile = { opened.add(it) },
                 )
+            }
+        }
+    }
+
+    @Test
+    fun galleryOccupiesTheDialogWindowInsteadOfZoomingInsideTheSourceThumbnail() {
+        val bitmap = Bitmap.createBitmap(640, 360, Bitmap.Config.ARGB_8888)
+        var dismissed = false
+        runUiTest(after = { view ->
+            val dialog = org.robolectric.shadows.ShadowDialog.getLatestDialog()
+            assertTrue(dialog.isShowing)
+            val decor = dialog.window!!.decorView
+            settle(decor)
+            assertEquals(view.width, decor.width)
+            assertEquals(view.height, decor.height)
+            fun composeRoot(node: View): View? {
+                if (node.javaClass.simpleName == "AndroidComposeView") return node
+                if (node !is android.view.ViewGroup) return null
+                for (i in 0 until node.childCount) composeRoot(node.getChildAt(i))?.let { return it }
+                return null
+            }
+            val canvas = composeRoot(decor)!!
+            val owner = canvas.javaClass.getMethod("getSemanticsOwner").invoke(canvas) as SemanticsOwner
+            fun find(node: SemanticsNode, description: String): SemanticsNode? {
+                if (node.config.getOrNull(SemanticsProperties.ContentDescription)?.contains(description) == true) return node
+                return node.children.firstNotNullOfOrNull { find(it, description) }
+            }
+            fun control(name: String) = find(owner.unmergedRootSemanticsNode, name)
+            val image = control(altText)!!
+            assertEquals(canvas.width.toFloat(), image.boundsInRoot.width, 1f)
+            assertEquals(canvas.height.toFloat(), image.boundsInRoot.height, 1f)
+            assertNotNull(control(UiText.zoom_in))
+            tap(canvas, image.boundsInRoot.center)
+            settle(decor, 32)
+            assertNull(control(UiText.zoom_in))
+            tap(canvas, image.boundsInRoot.center)
+            settle(decor, 32)
+            assertNotNull(control(UiText.zoom_in))
+            val down = SystemClock.uptimeMillis()
+            for (step in 0..10) {
+                val action = when (step) {
+                    0 -> MotionEvent.ACTION_DOWN
+                    10 -> MotionEvent.ACTION_UP
+                    else -> MotionEvent.ACTION_MOVE
+                }
+                val event = MotionEvent.obtain(down, SystemClock.uptimeMillis(), action,
+                    canvas.width * (.9f - step * .08f), canvas.height * .5f, 0)
+                canvas.dispatchTouchEvent(event)
+                event.recycle()
+                settle(decor, 1)
+            }
+            settle(decor, 32)
+            assertTrue(dismissed)
+        }) {
+            Box(Modifier.size(120.dp)) {
+                fogsong.yoke.ui.components.ImageLightboxDialog(bitmap, altText, null) { dismissed = true }
             }
         }
     }

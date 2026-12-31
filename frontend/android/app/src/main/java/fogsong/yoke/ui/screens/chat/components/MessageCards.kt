@@ -1,14 +1,9 @@
 package fogsong.yoke.ui.screens.chat.components
 
 import fogsong.yoke.core.UiText
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -16,7 +11,6 @@ import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -833,8 +827,13 @@ private fun TimelineBlockList(
     onCancelSubagent: (String) -> Unit,
     onCopied: (String) -> Unit,
 ) {
-    val blocks = remember(events) { TimelineEngine.timelineBlocks(events) }
-    val liveOwnBox = liveText != null && blocks.lastOrNull() !is TimelineBlock.Steps
+    // Keep the final Steps at the same composition slot as the live preview.
+    val blocks = remember(events, liveText != null) {
+        val timeline = TimelineEngine.timelineBlocks(events)
+        if (liveText != null && timeline.lastOrNull() !is TimelineBlock.Steps)
+            timeline + TimelineBlock.Steps(emptyList())
+        else timeline
+    }
 
     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
         blocks.forEachIndexed { idx, block ->
@@ -898,18 +897,6 @@ private fun TimelineBlockList(
                 }
             }
         }
-        if (liveOwnBox) {
-            BloomStepBox(
-                events = emptyList(),
-                liveText = liveText,
-                liveSince = liveSince,
-                turnRunning = turnRunning,
-                summarized = summarized,
-                onOpenFile = onOpenFile,
-                onLoadDetails = onLoadDetails,
-                onCopied = onCopied,
-            )
-        }
     }
 }
 
@@ -919,7 +906,7 @@ private fun TimelineBlockList(
  * - Expanded: `22dp` `10% accent + pane` surface; auto-opens while live thinking and auto-folds when done unless manually toggled
  * - Double-tapping expanded steps, including live and completed thinking, folds the group.
  */
-@OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun BloomStepBox(
     events: List<StreamEvent>,
@@ -962,17 +949,15 @@ internal fun BloomStepBox(
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 44.dp)
+                    .then(fold.header)
                     .clip(
                         if (open) BloomShape(topStart = 18.dp, topEnd = 18.dp, bottomStart = 9.dp, bottomEnd = 9.dp)
                         else BloomShape(24.dp),
                     )
-                    .combinedClickable(
-                        onClick = {
-                            if (!open && summarized) onLoadDetails()
-                            if (open) fold.collapse() else toggled = true
-                        },
-                        onDoubleClick = if (open) fold.collapse else null,
-                    )
+                    .clickable {
+                        if (!open && summarized) onLoadDetails()
+                        if (open) fold.collapse() else toggled = true
+                    }
                     .padding(horizontal = 14.dp, vertical = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
@@ -1015,11 +1000,7 @@ internal fun BloomStepBox(
                 }
             }
 
-            AnimatedVisibility(
-                visible = open,
-                enter = expandVertically(tween(260, easing = BloomUnrollEase), expandFrom = Alignment.Top) + fadeIn(tween(180)),
-                exit = shrinkVertically(tween(135, easing = BloomUnrollEase), shrinkTowards = Alignment.Top) + fadeOut(tween(100)),
-            ) {
+            if (open) {
                 Column(
                     modifier = Modifier.padding(top = 3.dp),
                     verticalArrangement = Arrangement.spacedBy(3.dp),
@@ -1057,6 +1038,12 @@ internal fun BloomStepBox(
             }
         }
     }
+}
+
+private class EventMeasurements {
+    var header = 0
+    var body = 0
+    var result = 0
 }
 
 /**
@@ -1135,19 +1122,38 @@ private fun EventItemRow(
         bloom.mix(bloom.accent, bloom.pane, 0.03f)
     }
 
-    // Only explicitly opened details own the gesture. Default command previews
-    // and thinking still close their enclosing step group.
+    // Result and explicitly expanded command drawers can be open independently.
     val fold = rememberMessageFold { resultOpen = false }
-    val header = remember { IntArray(1) }
-    val inset = with(androidx.compose.ui.platform.LocalDensity.current) { 7.dp.roundToPx() }
-    val closeResult = remember(fold, inset) {
-        { fold.collapseAtTap({ resultOpen = false }, inset + header[0] / 2) }
+    val heights = remember { EventMeasurements() }
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val inset = with(density) { 7.dp.roundToPx() }
+    val gap = with(density) { 5.dp.roundToPx() }
+    val closeResult = remember(fold, inset, gap) {
+        { fold.collapseAtTap({ resultOpen = false }, inset + heights.header / 2, heights.result + gap) }
     }
-    val closeDetails = remember(fold, inset) {
-        { fold.collapseAtTap({ bodyOverride = false }, inset + header[0] / 2) }
+    val closeDetails = remember(fold, inset, gap) {
+        { fold.collapseAtTap({ bodyOverride = false }, inset + heights.header / 2, heights.body + gap) }
     }
     val explicitBody = isToolUse && bodyOverride == true
     val closeBody = if (explicitBody) closeDetails else onDoubleTapCollapse
+    val resultModifier = Modifier.onSizeChanged { heights.result = it.height }.then(fold.gestures(closeResult))
+    val toggleDetails = {
+        if (bodyOpen) closeDetails() else {
+            if (summarized) onLoadDetails()
+            bodyOverride = true
+        }
+    }
+    val toggleResult = {
+        if (resultOpen) closeResult() else {
+            if (summarized) onLoadDetails()
+            resultOpen = true
+        }
+    }
+    val toggleTitle = when {
+        hasHiddenBody -> toggleDetails
+        isResult || hasResult -> toggleResult
+        else -> onDoubleTapCollapse
+    }
     Surface(
         shape = shape,
         color = rowBg,
@@ -1159,7 +1165,8 @@ private fun EventItemRow(
         ) {
             // `.event-row`
             FlowRow(
-                modifier = Modifier.fillMaxWidth().onSizeChanged { header[0] = it.height },
+                modifier = Modifier.fillMaxWidth().onSizeChanged { heights.header = it.height }
+                    .then(if (toggleTitle != null) Modifier.clickable(onClick = toggleTitle) else Modifier),
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
@@ -1205,10 +1212,7 @@ private fun EventItemRow(
                     EventInlinePill(
                         label = if (bodyOpen) UiText.hide_label else UiText.details,
                         active = bodyOpen,
-                        onClick = {
-                            if (summarized && !bodyOpen) onLoadDetails()
-                            bodyOverride = !bodyOpen
-                        },
+                        onClick = toggleDetails,
                     )
                 }
 
@@ -1217,10 +1221,7 @@ private fun EventItemRow(
                         label = (if (resultOpen) UiText.hide_result else UiText.result) + " · ${TimelineEngine.formatCharCount(resultLen)}",
                         active = resultOpen,
                         isError = isError,
-                        onClick = {
-                            if (summarized) onLoadDetails()
-                            resultOpen = !resultOpen
-                        },
+                        onClick = toggleResult,
                     )
                 }
             }
@@ -1283,12 +1284,7 @@ private fun EventItemRow(
 
             // Event body (thinking text or multiline tool body like Bash/Edit!)
             if (isResult) {
-                AnimatedVisibility(
-                    visible = resultOpen && ev.content.isNotEmpty(),
-                    modifier = fold.gestures(closeResult),
-                    enter = expandVertically(tween(220, easing = BloomUnrollEase), expandFrom = Alignment.Top) + fadeIn(tween(150)),
-                    exit = shrinkVertically(tween(170), shrinkTowards = Alignment.Top) + fadeOut(tween(110)),
-                ) {
+                if (resultOpen && ev.content.isNotEmpty()) Box(resultModifier) {
                     EventResultBody(
                         text = ev.content,
                         isMarkdown = ev.isMarkdown,
@@ -1303,12 +1299,8 @@ private fun EventItemRow(
                 }
                 val showBody = !bodyMissing && !toolBodyMissing && (if (isToolUse) raw else bodyText).isNotBlank() &&
                     (!isToolUse || bodyOpen)
-                AnimatedVisibility(
-                    visible = showBody,
-                    modifier = if (explicitBody) fold.gestures(closeDetails) else Modifier,
-                    enter = expandVertically(tween(220, easing = BloomUnrollEase), expandFrom = Alignment.Top) + fadeIn(tween(150)),
-                    exit = shrinkVertically(tween(170), shrinkTowards = Alignment.Top) + fadeOut(tween(110)),
-                ) {
+                if (showBody) Box(Modifier.onSizeChanged { heights.body = it.height }
+                    .then(if (explicitBody) fold.gestures(closeDetails) else Modifier)) {
                     CompositionLocalProvider(LocalContentColor provides if (ev.kind == "thinking") bloom.dim else bloom.ink) {
                         if (isToolUse && !bodyText.startsWith("\u0060\u0060\u0060") && !bodyText.startsWith("~~~")) {
                             BloomCodeBlockCard(MdBlock.CodeBlock("", raw), inToolCall = true,
@@ -1344,12 +1336,7 @@ private fun EventItemRow(
                 }
 
                 // Tool Result expandable panel
-                AnimatedVisibility(
-                    visible = hasResult && resultOpen && !ev.toolResult.isNullOrEmpty(),
-                    modifier = fold.gestures(closeResult),
-                    enter = expandVertically(tween(220, easing = BloomUnrollEase), expandFrom = Alignment.Top) + fadeIn(tween(150)),
-                    exit = shrinkVertically(tween(170), shrinkTowards = Alignment.Top) + fadeOut(tween(110)),
-                ) {
+                if (hasResult && resultOpen && !ev.toolResult.isNullOrEmpty()) Box(resultModifier) {
                     EventResultBody(
                         text = ev.toolResult.orEmpty(),
                         isMarkdown = ev.toolResultIsMarkdown,
@@ -1442,7 +1429,8 @@ private fun LiveThinkingRow(
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+            Row(modifier = Modifier.fillMaxWidth().clickable(onClick = onDoubleTapCollapse),
+                verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
                 BloomActivityGlyph(phase = BloomPhase.THINKING, size = 16.dp, tint = bloom.accent)
                 Text(
                     text = UiText.thinking_s(secs),
@@ -1543,10 +1531,12 @@ private fun SubAgentItem(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(BloomShape(18.dp))
+                    .then(fold.header)
                     .clickable {
-                        val willOpen = !open
-                        open = willOpen
-                        if (willOpen && summarized) onLoadDetails()
+                        if (open) fold.collapse() else {
+                            if (summarized) onLoadDetails()
+                            open = true
+                        }
                     }
                     .padding(horizontal = 12.dp, vertical = 9.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp),
@@ -1606,11 +1596,7 @@ private fun SubAgentItem(
                 }
             }
 
-            AnimatedVisibility(
-                visible = open,
-                enter = expandVertically(tween(260, easing = BloomUnrollEase), expandFrom = Alignment.Top) + fadeIn(tween(180)),
-                exit = shrinkVertically(tween(200), shrinkTowards = Alignment.Top) + fadeOut(tween(130)),
-            ) {
+            if (open) {
                 Column(
                     modifier = Modifier.padding(start = 6.dp, end = 6.dp, bottom = 6.dp),
                     verticalArrangement = Arrangement.spacedBy(5.dp),
@@ -1716,11 +1702,17 @@ internal fun BannerItem(
         else -> bloom.soft to bloom.strong
     }
     val folded = folds && !open
+    val toggle = {
+        if (open) fold.collapse() else {
+            if (truncated) onLoadDetails()
+            open = true
+        }
+    }
 
     Surface(
         shape = shape,
         color = bg,
-        modifier = Modifier.fillMaxWidth().then(fold.modifier(open)).animateContentSize(tween(160)),
+        modifier = Modifier.fillMaxWidth().then(fold.modifier(open)),
     ) {
         Row(
             modifier = Modifier.padding(
@@ -1731,7 +1723,7 @@ internal fun BannerItem(
             horizontalArrangement = Arrangement.spacedBy(9.dp),
         ) {
             BloomArtIcon(iconName, size = 20.dp, tint = signal)
-            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(modifier = Modifier.weight(1f).then(if (folded || truncated && !open) Modifier.clickable(onClick = toggle) else Modifier), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 if (folded) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
@@ -1751,7 +1743,8 @@ internal fun BannerItem(
                     }
                 } else {
                     if (label != null) {
-                        Text(label, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = signal)
+                        Text(label, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold, color = signal,
+                            modifier = if (open) Modifier.fillMaxWidth().clickable(onClick = toggle) else Modifier)
                     }
                     if (ev.kind == "notice" || ev.kind == "error") {
                         CompositionLocalProvider(LocalContentColor provides bloom.ink) {
@@ -1775,10 +1768,7 @@ internal fun BannerItem(
             }
             if (folds || truncated) {
                 Surface(
-                    onClick = {
-                        if (truncated) onLoadDetails()
-                        open = !open
-                    },
+                    onClick = toggle,
                     shape = BloomShape(16.dp),
                     color = bloom.pane,
                 ) {
@@ -1822,6 +1812,12 @@ private fun PanelActionItem(
     val partial = (ev.resultLength ?: 0) > result.length || (ev.bodyLength ?: 0) > ev.content.length
     val preview = remember(parts.quote) { TimelineEngine.bannerFirstLine(parts.quote) }
     val canExpand = parts.quote.isNotEmpty() || result.isNotEmpty() || partial
+    val toggle = {
+        if (open) fold.collapse() else {
+            if (partial) onLoadDetails()
+            open = true
+        }
+    }
 
     val signal = if (failed) bloom.error else bloom.strong
     val bg = if (failed) bloom.mix(bloom.error, bloom.pane, 0.11f) else bloom.soft
@@ -1831,7 +1827,7 @@ private fun PanelActionItem(
         else -> "reply"
     }
 
-    Surface(shape = shape, color = bg, modifier = Modifier.fillMaxWidth().then(fold.modifier(open)).animateContentSize(tween(160))) {
+    Surface(shape = shape, color = bg, modifier = Modifier.fillMaxWidth().then(fold.modifier(open))) {
         Row(
             modifier = Modifier.padding(horizontal = 12.dp, vertical = if (open) 9.dp else 7.dp),
             verticalAlignment = if (open) Alignment.Top else Alignment.CenterVertically,
@@ -1840,6 +1836,7 @@ private fun PanelActionItem(
             BloomArtIcon(iconName, size = 20.dp, tint = signal)
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Row(
+                    modifier = if (canExpand) Modifier.fillMaxWidth().clickable(onClick = toggle) else Modifier,
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
@@ -1907,10 +1904,7 @@ private fun PanelActionItem(
             }
             if (canExpand) {
                 Surface(
-                    onClick = {
-                        if (partial) onLoadDetails()
-                        open = !open
-                    },
+                    onClick = toggle,
                     shape = BloomShape(16.dp),
                     color = bloom.pane,
                 ) {

@@ -48,6 +48,7 @@ import okhttp3.mockwebserver.MockWebServer
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.animateScrollBy
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.foundation.layout.*
@@ -831,6 +832,99 @@ class BloomRenderTest {
 
     private fun frame(view: View) = Bitmap.createBitmap(720, 1600, Bitmap.Config.ARGB_8888).also {
         view.draw(Canvas(it))
+    }
+
+    @Test fun doubleTapLinkedLiveStepPinsBothEdgesDuringInertiaAndRetainsManualStateAfterCompletion() {
+        val list = androidx.compose.foundation.lazy.LazyListState(10, 320)
+        val text = (1..48).joinToString("\n\n") { "[Review source $it](src/Agent.kt)" }
+        val message = androidx.compose.runtime.mutableStateOf(
+            ChatMessage("reasoning", "agent", agent.id, status = MessageStatus.STREAMING, liveThinking = text),
+        )
+        lateinit var scope: CoroutineScope
+        var navigations = 0
+        var top = 0f
+        var height = 0
+        draw(null, after = { view ->
+            fun link() = drawerTextNodes(view).entries.first {
+                it.key.startsWith("Review source") && it.value.center.y in 500f..900f
+            }.value.center
+            val first = link()
+            press(view, first.x, first.y)
+            settleLayout(view)
+            assertEquals("A single tap opens the file once", 1, navigations)
+
+            val point = link()
+            press(view, point.x, point.y)
+            settleLayout(view, 4)
+            val down = android.os.SystemClock.uptimeMillis()
+            touch(view, down, MotionEvent.ACTION_DOWN, point.x, point.y)
+            settleLayout(view, 2)
+            val inertia = scope.launch(start = CoroutineStart.UNDISPATCHED) { list.animateScrollBy(280f) }
+            assertTrue("A scroll animation is in progress", list.isScrollInProgress)
+            touch(view, down, MotionEvent.ACTION_UP, point.x, point.y)
+            val heights = mutableListOf(height)
+            var bottom = top + height
+            var upper = top
+            repeat(18) {
+                settleLayout(view, 1)
+                assertTrue("Expected both edges to close toward the tap at frame $it",
+                    top >= upper - 2 && top + height <= bottom + 2)
+                assertTrue("The tap escaped the shrinking item at frame $it", point.y in top..(top + height))
+                upper = top
+                bottom = top + height
+                heights.add(height)
+            }
+            assertTrue("Expected multiple distinct animation frames: $heights", heights.distinct().size > 4)
+            assertTrue("The previous scroll must yield to the fold", inertia.isCancelled)
+            assertEquals("Double tapping a link must not open it", 1, navigations)
+            val header = drawerTextNodes(view).getValue(UiText.thinking_label(1))
+            assertTrue("The real message must stay in the viewport after recomposition",
+                list.layoutInfo.visibleItemsInfo.any { it.key == "reasoning" })
+            assertEquals("Heights $heights, top=$top, header=$header", point.y, header.center.y, 3f)
+            press(view, header.center.x, header.center.y)
+            settleLayout(view)
+            assertTrue("Tapping the heading reopens the step", height > 1800)
+            message.value = message.value.copy(status = MessageStatus.DONE, liveThinking = null,
+                events = listOf(StreamEvent("thinking", text)))
+            settleLayout(view)
+            assertTrue("Manual expansion must survive live to completed", height > 1800)
+            val done = link()
+            press(view, done.x, done.y)
+            settleLayout(view, 4)
+            press(view, done.x, done.y)
+            settleLayout(view)
+            assertEquals("height=$height, top=$top", done.y, drawerTextNodes(view).getValue(UiText.thinking_label(1)).center.y, 3f)
+            assertEquals(1, navigations)
+        }) {
+            scope = androidx.compose.runtime.rememberCoroutineScope()
+            val loader = androidx.compose.runtime.remember {
+                ImageLoader(org.robolectric.RuntimeEnvironment.getApplication(), { okhttp3.OkHttpClient() }, { null })
+            }
+            androidx.compose.foundation.lazy.LazyColumn(
+                state = list, reverseLayout = true, contentPadding = PaddingValues(17.dp, 13.dp, 17.dp, 92.dp),
+                verticalArrangement = Arrangement.spacedBy(13.dp, Alignment.Top),
+            ) {
+                items(10) { Spacer(Modifier.height(130.dp)) }
+                item(key = "reasoning") {
+                    androidx.compose.runtime.CompositionLocalProvider(
+                        fogsong.yoke.ui.components.LocalMessageAnchor provides
+                            fogsong.yoke.ui.components.MessageAnchor(list, "reasoning"),
+                    ) {
+                        Box(Modifier.onGloballyPositioned {
+                            top = it.positionInRoot().y
+                            height = it.size.height
+                        }) {
+                            fogsong.yoke.ui.screens.chat.components.AgentMessageCard(
+                                message = message.value, agent = agent, compact = false, imageLoader = loader,
+                                onOpenFile = { navigations++ }, onDownloadUrl = { _, _ -> }, onLoadDetails = {},
+                                onLoadSubagent = {}, onCancelSubagent = {}, onCopied = {},
+                            )
+                        }
+                    }
+                }
+                items(10) { Spacer(Modifier.height(130.dp)) }
+            }
+        }
     }
 
     @Test fun doubleTapTallThinkingReturnsTheHeaderToTheSecondTap() {

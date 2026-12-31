@@ -8,13 +8,8 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.widget.Toast
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.expandVertically
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.Image
@@ -22,11 +17,6 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.calculatePan
-import androidx.compose.foundation.gestures.calculateZoom
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -58,13 +48,13 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -84,12 +74,10 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
-import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalViewConfiguration
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
@@ -105,11 +93,8 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
-import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import fogsong.yoke.data.media.ImageLoader
 import fogsong.yoke.logic.markdown.AlertKind
 import fogsong.yoke.logic.markdown.FileRefMatcher
@@ -125,6 +110,8 @@ import fogsong.yoke.ui.theme.LocalReadingSizeSp
 import fogsong.yoke.ui.theme.LocalSemanticColors
 import java.util.Locale
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 internal val LocalMarkdownImageResolver = compositionLocalOf<((String) -> String?)?> { null }
 
@@ -163,6 +150,34 @@ internal fun resolveImageDownloadName(alt: String, localFileRef: String?, effect
     return urlName
 }
 
+private typealias LinkAction = (() -> Unit) -> Unit
+private val openImmediately: LinkAction = { it() }
+private val LocalLinkAction = compositionLocalOf { openImmediately }
+
+// LinkAnnotation consumes taps before the enclosing fold can see them. A single
+// pending action per expandable body lets double taps cancel navigation.
+@Composable
+private fun rememberLinkAction(fold: (() -> Unit)?): LinkAction {
+    if (fold == null) return openImmediately
+    val scope = rememberCoroutineScope()
+    val timeout = LocalViewConfiguration.current.doubleTapTimeoutMillis
+    return remember(fold, timeout) {
+        var pending: Job? = null
+        val handle: LinkAction = { open ->
+            if (pending?.isActive == true) {
+                pending?.cancel()
+                fold()
+            } else {
+                pending = scope.launch {
+                    delay(timeout)
+                    open()
+                }
+            }
+        }
+        handle
+    }
+}
+
 @Composable
 internal fun MarkdownView(
     markdown: String,
@@ -194,7 +209,9 @@ internal fun MarkdownView(
             }
         }
     }
-    if (selectable) SelectionContainer { content() } else content()
+    CompositionLocalProvider(LocalLinkAction provides rememberLinkAction(onDoubleClick)) {
+        if (selectable) SelectionContainer { content() } else content()
+    }
 }
 
 @Composable
@@ -312,7 +329,8 @@ private fun buildInlineText(
 ): AnnotatedString {
     val bloom = LocalBloomColors.current
     val readingSize = LocalReadingSizeSp.current
-    return remember(inlines, bloom, readingSize, onOpenFile) {
+    val linkAction = LocalLinkAction.current
+    return remember(inlines, bloom, readingSize, onOpenFile, linkAction) {
         buildAnnotatedString {
             appendInlines(
                 inlines = inlines,
@@ -320,8 +338,8 @@ private fun buildInlineText(
                 strong = bloom.strong,
                 muted = bloom.dim,
                 codeFontSp = (readingSize * 0.88f),
-                onOpenFile = onOpenFile,
-                onOpenUrl = { url -> openExternalUrl(context, url) },
+                onOpenFile = onOpenFile?.let { handler -> { path -> linkAction { handler(path) } } },
+                onOpenUrl = { url -> linkAction { openExternalUrl(context, url) } },
             )
         }
     }
@@ -784,7 +802,8 @@ private fun DetailsBlockCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable { open = !open }
+                    .then(fold.header)
+                    .clickable { if (open) fold.collapse() else open = true }
                     .padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -798,11 +817,7 @@ private fun DetailsBlockCard(
                 )
                 BloomArtIcon("expand_more", size = 16.dp, tint = bloom.dim, modifier = Modifier.rotate(rot))
             }
-            AnimatedVisibility(
-                visible = open,
-                enter = expandVertically(tween(240, easing = BloomEase)) + fadeIn(tween(180)),
-                exit = shrinkVertically(tween(160), shrinkTowards = Alignment.Top) + fadeOut(tween(120)),
-            ) {
+            if (open) CompositionLocalProvider(LocalLinkAction provides rememberLinkAction(fold.collapse)) {
                 Column(
                     modifier = Modifier.padding(start = 14.dp, end = 14.dp, bottom = 12.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -1081,69 +1096,6 @@ internal fun MarkdownImageCard(
     }
 }
 
-private fun clampImageOffset(offset: Offset, scale: Float, containerSize: IntSize): Offset {
-    if (scale <= 1.01f || containerSize.width <= 0 || containerSize.height <= 0) return Offset.Zero
-    val maxX = (containerSize.width * (scale - 1f)) / 2f
-    val maxY = (containerSize.height * (scale - 1f)) / 2f
-    return Offset(offset.x.coerceIn(-maxX, maxX), offset.y.coerceIn(-maxY, maxY))
-}
-
-@Composable
-private fun Modifier.imageZoomGestures(
-    scale: Float,
-    offset: Offset,
-    containerSize: IntSize,
-    yieldSingleFingerWhenUnzoomed: Boolean,
-    onTransform: (scale: Float, offset: Offset) -> Unit,
-): Modifier {
-    val latestScale by rememberUpdatedState(scale)
-    val latestOffset by rememberUpdatedState(offset)
-    val latestSize by rememberUpdatedState(containerSize)
-    val latestOnTransform by rememberUpdatedState(onTransform)
-    return this
-        .pointerInput(yieldSingleFingerWhenUnzoomed) {
-            detectTapGestures(
-                onDoubleTap = {
-                    if (latestScale > 1.01f) latestOnTransform(1f, Offset.Zero)
-                    else latestOnTransform(2.5f, Offset.Zero)
-                },
-            )
-        }
-        .pointerInput(yieldSingleFingerWhenUnzoomed) {
-            awaitEachGesture {
-                awaitFirstDown(requireUnconsumed = false)
-                while (true) {
-                    val event = awaitPointerEvent()
-                    val pressedCount = event.changes.count { it.pressed }
-                    if (pressedCount == 0) break
-                    val curScale = latestScale
-                    val curOffset = latestOffset
-                    if (pressedCount >= 2) {
-                        val zoomChange = event.calculateZoom()
-                        val panChange = event.calculatePan()
-                        if (zoomChange != 1f || panChange != Offset.Zero) {
-                            val nextScale = (curScale * zoomChange).coerceIn(1f, 8f)
-                            val nextOffset = if (nextScale > 1.01f) {
-                                clampImageOffset(curOffset + panChange, nextScale, latestSize)
-                            } else {
-                                Offset.Zero
-                            }
-                            latestOnTransform(nextScale, nextOffset)
-                            event.changes.forEach { if (it.positionChanged()) it.consume() }
-                        }
-                    } else if (curScale > 1.01f || !yieldSingleFingerWhenUnzoomed) {
-                        val panChange = event.calculatePan()
-                        if (curScale > 1.01f && panChange != Offset.Zero) {
-                            val nextOffset = clampImageOffset(curOffset + panChange, curScale, latestSize)
-                            latestOnTransform(curScale, nextOffset)
-                            event.changes.forEach { if (it.positionChanged()) it.consume() }
-                        }
-                    }
-                }
-            }
-        }
-}
-
 @Composable
 internal fun StageImageViewer(
     alt: String,
@@ -1157,9 +1109,6 @@ internal fun StageImageViewer(
     var loading by remember(url) { mutableStateOf(true) }
     var attempt by remember(url) { mutableStateOf(0) }
     var zoomed by remember(url) { mutableStateOf(false) }
-    var scale by remember(url) { mutableFloatStateOf(1f) }
-    var offset by remember(url) { mutableStateOf(Offset.Zero) }
-    var containerSize by remember { mutableStateOf(IntSize.Zero) }
     val downloadName = remember(alt, url) { resolveImageDownloadName(alt, null, url) }
 
     LaunchedEffect(url, imageLoader, attempt) {
@@ -1171,8 +1120,7 @@ internal fun StageImageViewer(
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(bloom.bg)
-            .onSizeChanged { containerSize = it },
+            .background(bloom.bg),
         contentAlignment = Alignment.Center,
     ) {
         when {
@@ -1183,22 +1131,7 @@ internal fun StageImageViewer(
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
                         .fillMaxSize()
-                        .graphicsLayer(
-                            scaleX = scale,
-                            scaleY = scale,
-                            translationX = offset.x,
-                            translationY = offset.y,
-                        )
-                        .imageZoomGestures(
-                            scale = scale,
-                            offset = offset,
-                            containerSize = containerSize,
-                            yieldSingleFingerWhenUnzoomed = true,
-                            onTransform = { nextScale, nextOffset ->
-                                scale = nextScale
-                                offset = nextOffset
-                            },
-                        ),
+                        .clickable(onClickLabel = UiText.fullscreen_preview) { zoomed = true },
                 )
                 Row(
                     modifier = Modifier
@@ -1207,26 +1140,6 @@ internal fun StageImageViewer(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    if (scale > 1.01f) {
-                        Surface(
-                            onClick = {
-                                scale = 1f
-                                offset = Offset.Zero
-                            },
-                            shape = CircleShape,
-                            color = bloom.pane.copy(alpha = 0.90f),
-                            shadowElevation = 2.dp,
-                            modifier = Modifier.semantics { contentDescription = UiText.reset_zoom },
-                        ) {
-                            Text(
-                                text = String.format(Locale.ROOT, "%.1f×", scale),
-                                fontSize = 12.sp,
-                                fontWeight = FontWeight.SemiBold,
-                                color = bloom.ink,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
-                            )
-                        }
-                    }
                     Surface(
                         onClick = { zoomed = true },
                         shape = CircleShape,
@@ -1311,92 +1224,8 @@ internal fun StageImageViewer(
             bitmap = bitmap!!,
             title = alt.ifBlank { UiText.image_preview },
             onDownload = onDownloadUrl?.let { dl -> { dl(imageLoader.resolveUrl(url), downloadName) } },
-            imageLoader = imageLoader,
-            sourceUrl = url,
             onDismiss = { zoomed = false },
         )
-    }
-}
-
-@Composable
-internal fun ImageLightboxDialog(
-    bitmap: Bitmap,
-    title: String,
-    onDownload: (() -> Unit)?,
-    imageLoader: ImageLoader? = null,
-    sourceUrl: String? = null,
-    onDismiss: () -> Unit,
-) {
-    var displayBitmap by remember(bitmap, sourceUrl) { mutableStateOf(bitmap) }
-    var scale by remember(sourceUrl) { mutableFloatStateOf(1f) }
-    var offset by remember(sourceUrl) { mutableStateOf(Offset.Zero) }
-    var containerSize by remember { mutableStateOf(IntSize.Zero) }
-
-    if (imageLoader != null && !sourceUrl.isNullOrBlank()) {
-        LaunchedEffect(sourceUrl, imageLoader) {
-            val hd = imageLoader.load(sourceUrl, maxDimPx = 4096)
-            if (hd != null) displayBitmap = hd
-        }
-    }
-
-    Dialog(
-        onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Color.Black.copy(alpha = 0.94f))
-                .onSizeChanged { containerSize = it },
-        ) {
-            Image(
-                bitmap = displayBitmap.asImageBitmap(),
-                contentDescription = title,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .graphicsLayer(
-                        scaleX = scale,
-                        scaleY = scale,
-                        translationX = offset.x,
-                        translationY = offset.y,
-                    )
-                    .imageZoomGestures(
-                        scale = scale,
-                        offset = offset,
-                        containerSize = containerSize,
-                        yieldSingleFingerWhenUnzoomed = false,
-                        onTransform = { nextScale, nextOffset ->
-                            scale = nextScale
-                            offset = nextOffset
-                        },
-                    ),
-            )
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .align(Alignment.TopCenter)
-                    .padding(horizontal = 12.dp, vertical = 20.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                IconButton(onClick = onDismiss) {
-                    BloomArtIcon("close", size = 22.dp, tint = Color.White)
-                }
-                Text(
-                    text = title,
-                    color = Color.White,
-                    style = MaterialTheme.typography.titleMedium,
-                    modifier = Modifier.weight(1f),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (onDownload != null) {
-                    IconButton(onClick = onDownload) {
-                        Icon(Icons.Rounded.Download, contentDescription = UiText.download, tint = Color.White)
-                    }
-                }
-            }
-        }
     }
 }
 
