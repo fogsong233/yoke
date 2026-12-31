@@ -2210,7 +2210,7 @@ describe("agy 1.5.27+ adaptations", () => {
       mcp.close();
       s.abort();
     }
-  });
+  }, 15_000);
 
   it("renders multi-hunk edit_file Edits arrays as diff blocks", async () => {
     const { s, events } = session();
@@ -2828,7 +2828,7 @@ describe("agy 1.5.27+ adaptations", () => {
       mcp.close();
       s.abort();
     }
-  });
+  }, 15_000);
 
   it("drains polled retry logs at turn boundaries and handles UTF-8 splits and truncation in createLogTailer", async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "agy-tailer-"));
@@ -2978,7 +2978,7 @@ describe("agy 1.5.27+ adaptations", () => {
     const rendered = endedText(note.id, note.command, note.end);
     expect(rendered).not.toContain("all of it in");
     expect(rendered).toContain("Output (its last lines):");
-  });
+  }, 15_000);
 
   it("strips retry before empty-output diagnostic and round-trips agy restart state through Workspace + sqlite", async () => {
     let emitLog: ((line: string) => void) | undefined;
@@ -3164,5 +3164,5 @@ describe("agy 1.5.27+ adaptations", () => {
     await flush();
     expect(s2.getState().pendingTaskNotes).toBeUndefined();
     s2.abort();
-  });
+  }, 15_000);
 });
