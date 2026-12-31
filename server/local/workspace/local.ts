@@ -1,8 +1,11 @@
+import type { ProbeTarget, ProbeOutcome } from "yoke-wire/protocol/usage";
+import { probeRemoteSession, UsagePanel } from "../../core/usage/panel";
+import type { Libraries } from "../../core/libraries";
 import { ProjectPlugins } from "../../core/project/plugins";
 import { initializeTask } from "../../core/workspace/tasks";
 import { type TaskModel } from "yoke-wire/protocol/task";
 import type { WorkspaceView } from "yoke-wire/protocol/plugin";
-import { sessionEnvironment } from "yoke-wire/environment";
+import { providerNameForModel, sessionEnvironment } from "yoke-wire/environment";
 import type { RemoteDevice } from "yoke-wire/protocol/device";
 import * as fs from "fs";
 import * as path from "path";
@@ -1600,8 +1603,50 @@ export abstract class LocalWorkspaces {
     }, 1000);
   }
 
+  protected usageAccess() {
+    return {
+      ledger: () => historyOf(this.baseDir).usage(),
+      workspace: (id: string) => this.workspaces.get(id),
+      project: (id: string) => this.projects.get(id),
+      pricing: () => ({
+        overrides: this.config.usagePricing,
+        relayForModel: (model: string) => providerNameForModel(this.config.providers, model),
+      }),
+      probe: (target: ProbeTarget, runId: string, signal: AbortSignal) =>
+        this.probeWorkspace(target, runId, signal),
+    };
+  }
+
+  protected usagePanel(libraries: () => Libraries | undefined) {
+    return new UsagePanel(this.usageAccess(), libraries);
+  }
+
+  private async probeWorkspace(
+    target: ProbeTarget,
+    runId: string,
+    signal: AbortSignal,
+  ): Promise<ProbeOutcome> {
+    const workspace = this.workspaces.get(target.workspaceId);
+    const model = workspace?.agents.get(target.agentId)?.info.model;
+    if (!workspace || workspace.isArchived || !model) return { status: "unsupported" };
+    if (model !== target.expectedModel) return { status: "model-changed" };
+    const remote = this.remote(workspace.hostId);
+    if (remote) return probeRemoteSession(remote, target.agentId, model, runId, signal);
+    const host = this.hostRegistry.get(workspace.hostId);
+    const config = this.config.modelProbes;
+    const endpoint = config && Object.hasOwn(config, model) ? config[model] : undefined;
+    return host?.probeModel && endpoint
+      ? host.probeModel(endpoint, model, signal)
+      : { status: "unsupported" };
+  }
+
   private makeCallbacks(): WorkspaceCallbacks {
     return {
+      onTurnTelemetry: (workspaceId, projectId, agentId, turn, pricing) => {
+        const ledger = historyOf(this.baseDir).usage();
+        if (ledger.record(workspaceId, projectId, agentId, turn, pricing))
+          this.broadcastUI(ledger.update({ ...turn, workspaceId, projectId, agentId }));
+      },
       onSessionActivity: (id) => {
         const w = this.workspaces.get(id);
         return !w || !this.dormantHistories.has(id) || this.ensureLoaded(w);

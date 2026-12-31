@@ -12,6 +12,12 @@ export default fixture({
     },
   ],
   verify(r) {
+    expect(r.telemetry).toHaveLength(1);
+    expect(r.telemetry[0].usage[0]).toMatchObject({
+      inputTokens: null,
+      outputTokens: null,
+      completeness: "unavailable",
+    });
     expect(agentMessages(r)[0].content.trim()).toBe("PONG");
     expect(r.events.some((e) => e.toolName === "mcp__panel__ping")).toBe(true);
     expect(r.events.some((e) => e.kind === "tool_result" && e.content === "PONG")).toBe(true);

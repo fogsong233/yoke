@@ -7,6 +7,8 @@ import { SendReceipts } from "../../core/workspace/receipts";
 import { NodeMessageStore, type PersistNodeMessage } from "../../core/workspace/node-sync";
 import type { ContextUsage } from "yoke-wire/protocol/session";
 import type { Message } from "../../core/workspace/workspace";
+import { UsageLedger } from "../../core/usage/ledger";
+import { UsageOutbox } from "./usage-outbox";
 
 // Every workspace's messages, one row each, the Message as JSON. A save
 // writes only the messages that changed: a long history is tens of
@@ -15,6 +17,18 @@ import type { Message } from "../../core/workspace/workspace";
 // itself.
 export class HistoryDb {
   private db: DatabaseSync;
+  private usageLedger?: UsageLedger;
+  private outbox?: UsageOutbox;
+
+  usageOutbox() {
+    return (this.outbox ??= new UsageOutbox(this.db));
+  }
+
+  usage() {
+    return (this.usageLedger ??= new UsageLedger((query, ...params) =>
+      this.db.prepare(query).all(...params),
+    ));
+  }
   // Per workspace: the hash of each message as last written, and the next
   // position. Filled on first use from the file.
   private written = new Map<string, Map<string, string>>();
@@ -241,6 +255,7 @@ export class HistoryDb {
   }
 
   delete(session: string): void {
+    this.usage().delete(session);
     this.db.prepare("delete from messages where session = ?").run(session);
     this.receipts?.delete(session);
     this.release(session);

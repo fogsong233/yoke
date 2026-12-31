@@ -51,6 +51,16 @@ Node 的 `LocalHost` 通过 `createNativeHost()` 复用同一套原生驱动注�
 
 两个中心共用 [ServerCore](../server/core/center.ts)，负责初始状态、设备资料库合并、断线恢复和远端 Git 扫描。`remote.ts` 代理远端会话，`libraries.ts` 路由设备资料库请求。本地适配器提供 Git、文件监听和 TOML 存储，Cloudflare 适配器保存项目数据并把仓库请求交给目标节点。
 
+### 模型用量与指纹
+
+Avionics 从回合结束帧提取模型用量。账本按回合 ID 去重，保留实际模型、请求模型及完成时的项目归属。普通输入、缓存读取和缓存写入是三个互斥口径。推理 Token 单独展示，已包含在输出口径的推理 Token 不重复计价。零值与缺失值分别保留。agy 的 ACP 响应可能合计多个后台唤醒，账本标记这条记录的范围。Qoder 归档录制里有 credits 但用量全零的回合标为未上报。
+
+本地中心和便携节点的账本放在 `history.db`。Cloudflare 中心管理的会话放在 Durable Object SQLite。执行远程会话的节点先将用量写入所属中心的待同步队列，收到中心写入回执后移除。中心查询便携节点时合并其聚合结果，离线的节点在响应中单列。查询使用 UTC 日历日，今日按小时分桶，近 7 日和近 30 日按天分桶。图表、分模型汇总与最近 100 个回合共用账本。旧会话中没有回合账单的部分无从补录。
+
+[参考单价目录](../server/core/usage/prices.ts)保存版本和来源。金额使用美元和每百万 Token 的标准 API 参考单价，使用短上下文和最短缓存写入期限的档位。订阅会话沿用 API 等价估算。名为 `usage_pricing` 的 TOML 配置支持模型、已配置的中转服务商、驱动和参考目录服务商覆盖。便携会话使用所属设备配置。中心自有的远程会话保留用量上报时的设备覆盖，中心配置中的覆盖优先。未覆盖或未上报的分项在结果中保留缺失状态。
+
+被动指纹来自现有回合的结构证据。主动检测只响应面板所有者的明确请求，在设备上调用 `model_probes` 配置的固定 API 端点。每次发送一条无工具请求，限制 64 个输出 Token 和 10 秒执行时间。取消、断线和设备关闭会撤销请求。检测结果描述所配置 API 返回的模型标识与协议特征，签名仅记录是否存在。Web 通过 `server.usageClient`、`useUsageLedger` 和 `ModelFingerprint` 接入。配置格式见 [config.example.toml](../config.example.toml)。
+
 ## Studio 的状态边界
 
 - [服务端状态](../frontend/webview/src/state/)接收中心快照和增量事件，[控制器](../frontend/webview/src/core/controllers/)组织工作区、会话与资源操作。重连、回合结束或手动刷新时继续展示已有数据。`state/reconcile.ts` 复用未变的记录，`panels/fileResources.ts` 跟踪目录与 Git 刷新。树节点和会话行保持稳定的标识，已有列表的展开、选中与滚动位置随之保留。

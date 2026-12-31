@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { Backend } from "./models";
 import type { HarnessConfig } from "./protocol/harness";
+import type { ProbeEndpoint, UsagePricing } from "./protocol/usage";
 
 // A named Claude account backed by a long-lived OAuth token from
 // `claude setup-token`. The locally logged-in account needs no entry.
@@ -106,6 +107,8 @@ export interface DeviceConfig {
   node: NodeConfig;
   accounts: Record<string, AccountConfig>;
   providers: Record<string, ProviderConfig>;
+  modelProbes?: Record<string, ProbeEndpoint>;
+  usagePricing?: UsagePricing;
   cursor: CursorConfig | null;
   projects: ProjectsConfig;
   browser: BrowserConfig | null;

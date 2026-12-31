@@ -14,6 +14,7 @@ import type { SessionConfig, SessionState } from "yoke-wire/protocol/session";
 import {
   BUILTIN_CAPABILITIES,
   acpCapabilities,
+  probeModel,
   bridgeMcpServers,
   createNativeHost,
   selectProxy,
@@ -24,6 +25,7 @@ import {
   type HarnessLease,
   type ProxyOptions,
 } from "avionics";
+import { probeOutcome, type ProbeEndpoint, type ProbeOutcome } from "yoke-wire/protocol/usage";
 import { panelSessions } from "./panel-sessions";
 
 type LocalSession = HostSessionHandle &
@@ -37,6 +39,9 @@ type LocalSession = HostSessionHandle &
     | "emit"
     | "usesInjectedRuntime"
   >;
+
+let probeRunning = false;
+let nextProbeAt = 0;
 
 // Keep the original key casing on Windows: Node deduplicates Path/PATH on spawn.
 export function pythonPath(env: NodeJS.ProcessEnv) {
@@ -110,6 +115,27 @@ export class LocalHost implements Host {
       ...(this.shares && { shares: this.shares() }),
       ...(this.models && { models: [...this.models()] }),
     };
+  }
+
+  async probeModel(
+    endpoint: ProbeEndpoint,
+    model: string,
+    signal: AbortSignal,
+  ): Promise<ProbeOutcome> {
+    if (signal.aborted) return { status: "cancelled" };
+    if (probeRunning) return { status: "busy" };
+    if (performance.now() < nextProbeAt) return { status: "rate-limited" };
+    const key = endpoint.api_key_env && process.env[endpoint.api_key_env];
+    if (endpoint.api_key_env && !key) return { status: "unsupported" };
+    probeRunning = true;
+    nextProbeAt = performance.now() + 15_000;
+    try {
+      return probeOutcome.parse(
+        await probeModel(endpoint, endpoint.api_model ?? model, key, signal),
+      );
+    } finally {
+      probeRunning = false;
+    }
   }
 
   pluginRequest(scope: PluginScope, request: PluginNodeRequest) {

@@ -6,10 +6,13 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { createHash } from "crypto";
+import { createHash, randomUUID } from "crypto";
 import { DatabaseSync } from "node:sqlite";
+import { createServer } from "node:http";
 import WebSocket from "ws";
 import type { AgentState, Message, WorkspaceState } from "../core/workspace/workspace";
+import { usageClientReply } from "yoke-wire/protocol/usage";
+import type { SDKMessage } from "@anthropic-ai/claude-agent-sdk";
 
 vi.mock("../../node/src/quota", () => ({
   QuotaMonitor: class {
@@ -162,6 +165,22 @@ async function start(base: string, web: string) {
   });
   await until(() => frames.some((f) => f.type === "init"), "init");
   const send = (m: Record<string, unknown>) => ws.send(JSON.stringify(m));
+  const nextFrame = (match: (frame: Record<string, unknown>) => boolean) =>
+    new Promise<Record<string, unknown>>((resolve, reject) => {
+      const receive = (raw: Buffer) => {
+        const frame = JSON.parse(raw.toString()) as Record<string, unknown>;
+        if (!match(frame)) return;
+        ws.off("message", receive);
+        ws.off("close", closed);
+        resolve(frame);
+      };
+      const closed = () => {
+        ws.off("message", receive);
+        reject(Error("Socket closed before the requested frame"));
+      };
+      ws.on("message", receive);
+      ws.once("close", closed);
+    });
   const search = async (query: string) => {
     const seen = frames.length;
     send({ type: "search", query });
@@ -183,7 +202,7 @@ async function start(base: string, web: string) {
     ws.close();
     server.close();
   };
-  return { server, frames, send, search, live, stop };
+  return { server, frames, send, search, live, stop, nextFrame };
 }
 
 // history.db as it is on disk, through a connection of its own.
@@ -204,6 +223,158 @@ function rows(base: string, session: string): Array<Pick<Message, "id" | "status
 }
 
 describe("a real server saving histories", () => {
+  it("calls a configured endpoint only for a manual check and aborts it on cancellation", async () => {
+    const { base, web } = seed([ws("probe", [])]);
+    let started!: (body: string) => void;
+    let stopped!: () => void;
+    const requestBody = new Promise<string>((resolve) => {
+      started = resolve;
+    });
+    const requestClosed = new Promise<void>((resolve) => {
+      stopped = resolve;
+    });
+    let requests = 0;
+    const endpoint = createServer((request, response) => {
+      requests++;
+      response.once("close", stopped);
+      request.setEncoding("utf8");
+      let payload = "";
+      request.on("data", (chunk: string) => {
+        payload += chunk;
+      });
+      request.once("end", () => started(payload));
+    });
+    await new Promise<void>((resolve) => endpoint.listen(0, "127.0.0.1", resolve));
+    const address = endpoint.address();
+    if (!address || typeof address === "string") throw Error("No test endpoint");
+    fs.writeFileSync(
+      path.join(base, "config.toml"),
+      `[model_probes."claude-opus-5-5[1m]"]\nprotocol = "messages"\n` +
+        `url = "http://127.0.0.1:${address.port}/v1/messages"\napi_model = "claude-opus-5-5"\n`,
+    );
+    const { send, nextFrame, stop } = await start(base, web);
+    const target = { workspaceId: "probe", agentId: "a-1" };
+    try {
+      const lookupId = randomUUID();
+      const snapshot = nextFrame((frame) => frame.requestId === lookupId);
+      send({ type: "fingerprint_get", requestId: lookupId, ...target });
+      expect(usageClientReply.parse(await snapshot)).toMatchObject({
+        type: "fingerprint_snapshot",
+        passive: null,
+      });
+      expect(requests).toBe(0);
+      const requestId = randomUUID();
+      const staleId = randomUUID();
+      const stale = nextFrame((frame) => frame.requestId === staleId);
+      send({
+        type: "fingerprint_run",
+        requestId: staleId,
+        ...target,
+        expectedModel: "older-model",
+      });
+      expect(usageClientReply.parse(await stale)).toMatchObject({
+        outcome: { status: "model-changed" },
+      });
+      expect(requests).toBe(0);
+      const result = nextFrame((frame) => frame.requestId === requestId);
+      send({ type: "fingerprint_run", requestId, ...target, expectedModel: "claude-opus-5-5[1m]" });
+      const payload = await Promise.race([
+        requestBody,
+        result.then((frame) => {
+          throw Error("Probe ended early: " + JSON.stringify(frame));
+        }),
+      ]);
+      expect(JSON.parse(payload)).toMatchObject({
+        model: "claude-opus-5-5",
+        max_tokens: 64,
+      });
+      send({ type: "fingerprint_cancel", requestId });
+      await requestClosed;
+      expect(usageClientReply.parse(await result)).toMatchObject({
+        type: "fingerprint_report",
+        outcome: { status: "cancelled" },
+      });
+      expect(requests).toBe(1);
+    } finally {
+      stop();
+      const closed = new Promise<void>((resolve) => endpoint.close(() => resolve()));
+      endpoint.closeAllConnections();
+      await closed;
+    }
+  }, 15_000);
+
+  it("persists recorded per-model usage and serves the same totals over a fresh WebSocket", async () => {
+    const initial = ws("priced", []);
+    initial.state.agents[0].model = "claude-sonnet-5";
+    initial.state.agents[0].session.config.model = "claude-sonnet-5";
+    const { base, web } = seed([initial]);
+    const sdk = ClaudeSession.sdk!;
+    ClaudeSession.sdk = {
+      ...sdk,
+      query: (...args: Parameters<typeof sdk.query>) => ({
+        ...sdk.query(...args),
+        async *[Symbol.asyncIterator]() {
+          const tape = await fs.promises.readFile(
+            path.resolve(__dirname, "../../node/tests/snap/claude/two-turns.jsonl"),
+            "utf8",
+          );
+          for (const line of tape.trim().split("\n")) {
+            const { frame } = JSON.parse(line) as { frame?: SDKMessage };
+            if (frame) yield frame;
+            if (frame?.type === "result") return;
+          }
+        },
+      }),
+    };
+    const first = await start(base, web);
+    try {
+      const passive = first.nextFrame((frame) => frame.type === "fingerprint_passive");
+      first.send({ type: "send_message", workspaceId: "priced", content: "Offline replay" });
+      expect(usageClientReply.parse(await passive)).toMatchObject({
+        type: "fingerprint_passive",
+        evidence: { status: "consistent" },
+      });
+    } finally {
+      first.stop();
+    }
+    const second = await start(base, web);
+    try {
+      const requestId = randomUUID();
+      const reply = second.nextFrame((frame) => frame.requestId === requestId);
+      second.send({
+        type: "usage_query",
+        scope: { kind: "session", workspaceId: "priced" },
+        window: "today",
+        requestId,
+      });
+      const report = usageClientReply.parse(await reply);
+      expect(report).toMatchObject({
+        type: "usage_result",
+        result: {
+          turnCount: 1,
+          totals: {
+            modelRecords: 2,
+            tokens: {
+              inputTokens: { known: 901, reported: 2 },
+              cacheReadTokens: { known: 23796, reported: 2 },
+              cacheCreationTokens: { known: 3265, reported: 2 },
+            },
+          },
+        },
+      });
+      if (report.type !== "usage_result" || typeof report.result === "string")
+        throw Error("Usage query did not return model records");
+      expect(
+        report.result.models.map(({ model, attribution }) => ({ model, attribution })),
+      ).toEqual([
+        { model: "claude-haiku-4-5-20251001", attribution: "observed" },
+        { model: "claude-sonnet-5", attribution: "observed" },
+      ]);
+    } finally {
+      second.stop();
+    }
+  }, 15_000);
+
   it("retries a failed maintenance save before releasing history on a later sweep", async () => {
     const { base, web } = seed([ws("quiet", [msg("first", "old reply", 700)])]);
     vi.useFakeTimers({

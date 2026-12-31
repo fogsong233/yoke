@@ -1,3 +1,4 @@
+import { usageDelivery } from "yoke-wire/protocol/usage";
 import {
   pluginEventEnvelope,
   type PluginNodeRequest,
@@ -153,6 +154,16 @@ export class RemoteHost implements Host, RemoteDevice {
           if (subscribe) this.channel.notify("subscribe_library", { id: libraryId });
           changed();
           return;
+        }
+        if (method === "node_sync_usage") {
+          const { agentId, turn, pricing } = usageDelivery.parse(payload);
+          const session = this.sessions.get(agentId);
+          if (!session) return { id: turn.id, status: "gone" };
+          let stored = false;
+          session.emit("turnTelemetry", turn, pricing, () => {
+            stored = true;
+          });
+          return { id: turn.id, status: stored ? "saved" : "retry" };
         }
         const { id, name, args, status, wake, turn } = payload as {
           id: string;

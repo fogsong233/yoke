@@ -1,3 +1,4 @@
+import { label, reportedTokens, turnTelemetry, uncachedInput, usageFor } from "../../telemetry";
 import { createHash } from "crypto";
 import { EventEmitter } from "events";
 import { emitTool } from "../shared/tool-event";
@@ -387,8 +388,10 @@ export class CursorSession extends EventEmitter {
       const prompt = fresh
         ? `<panel_instructions>\n${fresh}\n</panel_instructions>\n\n${message}`
         : message;
+      const requestedModel = this.config.model;
+      const model = this.model();
       const run = await agent.send(prompt, {
-        model: this.model(),
+        model,
         onDelta: ({ update }) => {
           if (live()) this.handleUpdate(update);
         },
@@ -400,7 +403,39 @@ export class CursorSession extends EventEmitter {
       this.run = run;
       if (fresh) this.config.panelInstructions = given;
       if (!live() || this.interruptRequested) void run.cancel().catch(() => {});
-      terminal = this.resultEvent(await run.wait());
+      const result = await run.wait();
+      const observed = label(obj(result.model).id);
+      const upstream = obj(result.usage);
+      if (live())
+        this.emit(
+          "turnTelemetry",
+          turnTelemetry(
+            "cursor",
+            "cursor-sdk",
+            requestedModel,
+            label(model?.id),
+            [
+              usageFor(
+                observed,
+                reportedTokens({
+                  inputTokens: uncachedInput(
+                    upstream.inputTokens,
+                    upstream.cacheReadTokens,
+                    upstream.cacheWriteTokens,
+                  ),
+                  outputTokens: upstream.outputTokens,
+                  cacheReadTokens: upstream.cacheReadTokens,
+                  cacheCreationTokens: upstream.cacheWriteTokens,
+                  reasoningTokens: upstream.reasoningTokens,
+                }),
+              ),
+            ],
+            [observed],
+            result.status,
+            this.reasoningTokens > 0 ? "reasoning-present" : null,
+          ),
+        );
+      terminal = this.resultEvent(result);
     } catch (e) {
       terminal = errorEvent(e);
     } finally {
@@ -663,9 +698,9 @@ export class CursorSession extends EventEmitter {
       case "turn-ended": {
         const usage = obj(u.usage);
         const n = (k: string) => num(usage[k]);
-        // Input includes what was read from the cache (totalTokens is input
-        // plus output in the recordings, cacheRead apart).
-        this.usage.input_tokens += n("inputTokens") - n("cacheReadTokens");
+        // The SDK's input includes both cache reads and writes.
+        this.usage.input_tokens +=
+          uncachedInput(usage.inputTokens, usage.cacheReadTokens, usage.cacheWriteTokens) ?? 0;
         this.usage.output_tokens += n("outputTokens");
         this.usage.cache_read_tokens += n("cacheReadTokens");
         this.usage.cache_creation_tokens += n("cacheWriteTokens");

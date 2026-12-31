@@ -7,6 +7,7 @@ import type { PrivateFiles } from "./platform/files";
 import type { DeviceRepository } from "./repo/device-file";
 import type { LocalEndpoint } from "./transfer/endpoint";
 import type { HarnessConfig, HarnessStatus } from "yoke-wire/protocol/harness";
+import type { UsageDelivery } from "yoke-wire/protocol/usage";
 
 export interface PortableSource {
   readonly id: string;
@@ -14,6 +15,7 @@ export interface PortableSource {
   close(): void;
   hasLocalAgents(backend: "agy" | "qoder"): boolean;
   setSubscribed(subscribed: boolean): void;
+  usage(message: unknown, signal: AbortSignal): Promise<unknown>;
   snapshot(): {
     workspaces: ReadonlyArray<{
       id: string;
@@ -52,6 +54,12 @@ export interface DeviceServices {
     },
   ): Promise<unknown>;
   system(): { snapshot(): { cpuUsage: number; memUsed: number; memTotal: number } };
+  usageOutbox?: (base: string) => {
+    record(center: string, entry: UsageDelivery): void;
+    first(center: string): UsageDelivery | undefined;
+    confirm(center: string, id: string): void;
+  };
+  closeUsageOutbox?: (base: string) => void;
   openSource?: (
     base: string,
     publish: (frame: Record<string, unknown>) => void,

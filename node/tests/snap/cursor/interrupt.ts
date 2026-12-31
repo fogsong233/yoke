@@ -15,6 +15,13 @@ export default fixture({
     wait("result"),
   ],
   verify(r) {
+    expect(r.telemetry.at(-1)?.usage[0]).toMatchObject({
+      model: "composer-2.5",
+      inputTokens: 4451,
+      cacheReadTokens: 3552,
+      outputTokens: 85,
+      reasoningTokens: null,
+    });
     const [stopped, next] = agentMessages(r);
     expect(stopped.content).toBe("*\\[interrupted\\]*");
     expect(stopped.status).toBe("done");

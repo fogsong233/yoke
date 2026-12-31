@@ -12,6 +12,15 @@ import {
   type PluginClientRequest,
 } from "yoke-wire/protocol/plugin";
 import type { PageCache } from "./cache";
+import {
+  fingerprintUpdate,
+  usageLibraryRequest,
+  usageResult,
+  type FingerprintTarget,
+  type ProbeOutcome,
+  type ProbeTarget,
+} from "yoke-wire/protocol/usage";
+import { parsePassive, requestProbe } from "./usage/panel";
 
 type Frame = Record<string, unknown>;
 const id = z
@@ -246,6 +255,18 @@ export class Libraries {
   }
   private event(o: Owner, frame: Frame) {
     const type = frame.type;
+    if (type === "fingerprint_passive") {
+      const change = fingerprintUpdate.safeParse(frame).data;
+      if (
+        change &&
+        this.owner(change.workspaceId) === o &&
+        o.list.workspaces
+          .find((w) => w.id === change.workspaceId)
+          ?.agents.some((a) => a.id === change.agentId)
+      )
+        this.emit(change);
+      return;
+    }
     if (type === "plugin_changed") {
       const change = pluginChanged.safeParse(frame).data;
       if (!change) return;
@@ -272,6 +293,62 @@ export class Libraries {
       o.host.libraryId === o.library &&
       current?.host === o.host &&
       current.library === o.library
+    );
+  }
+  private async usageRequest(o: Owner, body: ReturnType<typeof usageLibraryRequest.parse>) {
+    if (!this.online(o)) throw new DeviceUnavailable(503);
+    const response = await o.host.request("usage_library", { id: o.library, body });
+    if (!this.online(o)) throw new DeviceUnavailable(503);
+    return response;
+  }
+
+  async usage(
+    body: Extract<ReturnType<typeof usageLibraryRequest.parse>, { type: "usage_query" }>,
+  ) {
+    const { scope } = body;
+    const selected =
+      scope.kind === "all"
+        ? [...this.owners.values()]
+        : [
+            scope.kind === "project"
+              ? this.owner(scope.projectId, true)
+              : this.owner(scope.workspaceId),
+          ].filter((owner) => owner !== undefined);
+    const responses = await Promise.all(
+      selected.map(async (owner) => {
+        try {
+          return { result: usageResult.parse(await this.usageRequest(owner, body)) };
+        } catch {
+          return { unavailable: owner.host.id };
+        }
+      }),
+    );
+    return {
+      results: responses.flatMap(({ result }) => (result ? [result] : [])),
+      unavailable: responses.flatMap(({ unavailable }) => (unavailable ? [unavailable] : [])),
+    };
+  }
+
+  async fingerprint(target: FingerprintTarget) {
+    const owner = this.owner(target.workspaceId);
+    if (!owner) return null;
+    return parsePassive(
+      await this.usageRequest(owner, { type: "fingerprint_get", ...target }),
+      target,
+    );
+  }
+
+  probe(target: ProbeTarget, runId: string, signal: AbortSignal): Promise<ProbeOutcome> {
+    const owner = this.owner(target.workspaceId);
+    if (!owner || !this.online(owner)) return Promise.resolve({ status: "offline" });
+    return requestProbe(
+      () => this.usageRequest(owner, { type: "fingerprint_run", ...target, runId }),
+      () =>
+        owner.host.channel.notify("usage_library", {
+          id: owner.library,
+          body: { type: "fingerprint_cancel", runId },
+        }),
+      signal,
     );
   }
   private async read(

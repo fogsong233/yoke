@@ -1,3 +1,4 @@
+import { UsageClient } from "./usage-client";
 import { t as uiText } from "../i18n/runtime";
 import {
   pluginFetchReply,
@@ -563,6 +564,7 @@ export function useServer() {
   const [delivery] = useState(() => new Delivery(setLastError));
   const wsRef = useRef<WebSocket | null>(null);
   const [surfaceCenter] = useState(createSurfaceCenter);
+  const [usageClient] = useState(() => new UsageClient());
   const demo = useRef<AbortController | null>(null);
   useEffect(() => () => demo.current?.abort(), []);
   const buildIdRef = useRef<string | null>(null);
@@ -855,6 +857,7 @@ export function useServer() {
         }
 
         case "hosts_update":
+          usageClient.hostsChanged(msg.hosts as HostInfo[]);
           setHosts((prev) =>
             (msg.hosts as HostInfo[]).map((host) => {
               const old = prev.find((h) => h.id === host.id);
@@ -1306,7 +1309,7 @@ export function useServer() {
           break;
       }
     },
-    [delivery, flushStreamEvents, scheduleFlush],
+    [delivery, flushStreamEvents, scheduleFlush, usageClient],
   );
 
   useEffect(() => {
@@ -1329,6 +1332,7 @@ export function useServer() {
   }, [connectionGeneration, workspaces]);
 
   const markDisconnected = useCallback(() => {
+    usageClient.disconnect();
     setTaskSearch(null);
     setPermissions(undefined);
     setPermissionsError(undefined);
@@ -1340,9 +1344,10 @@ export function useServer() {
         ? prev.map((h) => (h.metrics ? { ...h, metrics: undefined } : h))
         : prev,
     );
-  }, []);
+  }, [usageClient]);
 
   const connect = useCallback((): WebSocket => {
+    usageClient.disconnect();
     const ws = new WebSocket(resolveWsUrl());
     wsRef.current = ws;
     ready.current = null;
@@ -1386,7 +1391,12 @@ export function useServer() {
       const msg = JSON.parse(e.data as string) as Record<string, unknown>;
       if (msg.type === "init") {
         const config = msg.config as {
-          capabilities?: { sendAck?: boolean; browserVisibility?: boolean; permissions?: boolean };
+          capabilities?: {
+            sendAck?: boolean;
+            browserVisibility?: boolean;
+            permissions?: boolean;
+            usageLedger?: boolean;
+          };
         };
         ready.current = {
           socket: ws,
@@ -1397,6 +1407,12 @@ export function useServer() {
           ws.send(JSON.stringify({ type: "browser_visibility", visible: false }));
         }
         handleServerMessage(msg);
+        if (config.capabilities?.usageLedger === true) {
+          usageClient.connect((request) => {
+            if (ws.readyState !== WebSocket.OPEN) throw Error("Connection closed");
+            ws.send(JSON.stringify(request));
+          });
+        }
         surfaceCenter.up(ws);
         setPermissionsEnabled(config.capabilities?.permissions === true);
         if (config.capabilities?.permissions === true)
@@ -1413,7 +1429,7 @@ export function useServer() {
         return;
       }
       if (msg.type === "send_ack") delivery.acknowledge(msg);
-      else handleServerMessage(msg);
+      else if (!usageClient.receive(msg)) handleServerMessage(msg);
     };
     return ws;
   }, [
@@ -1424,6 +1440,7 @@ export function useServer() {
     markDisconnected,
     settleProbe,
     surfaceCenter,
+    usageClient,
   ]);
 
   // Gives `ws` PROBE_TIMEOUT_MS to show it is alive: any frame, or for an
@@ -1502,10 +1519,20 @@ export function useServer() {
       wsRef.current = null;
       if (ws) surfaceCenter.down(ws);
       delivery.cancel(true);
+      usageClient.disconnect();
       settleProbe();
       ws?.close();
     };
-  }, [connect, delivery, settleProbe, useMock, useReplay, handleServerMessage, surfaceCenter]);
+  }, [
+    connect,
+    delivery,
+    settleProbe,
+    useMock,
+    useReplay,
+    handleServerMessage,
+    surfaceCenter,
+    usageClient,
+  ]);
 
   useEffect(() => {
     if (useMock || useReplay) return;
@@ -1548,6 +1575,7 @@ export function useServer() {
   }, []);
 
   return {
+    usageClient,
     permissions,
     permissionsEnabled,
     permissionsError,

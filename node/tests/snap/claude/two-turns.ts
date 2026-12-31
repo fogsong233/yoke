@@ -10,6 +10,17 @@ export default fixture({
     wait("idle"),
   ],
   verify(r) {
+    expect(r.telemetry).toHaveLength(2);
+    expect(r.telemetry[0].usage).toHaveLength(2);
+    expect(r.telemetry[1].usage).toMatchObject([
+      {
+        model: "claude-sonnet-5",
+        inputTokens: 2,
+        outputTokens: 3,
+        cacheReadTokens: 27061,
+        cacheCreationTokens: 54,
+      },
+    ]);
     const messages = agentMessages(r);
     expect(messages.map((m) => m.content.trim())).toEqual(["one", "two"]);
     expect(messages.every((m) => m.status === "done")).toBe(true);

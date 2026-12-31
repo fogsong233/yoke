@@ -37,7 +37,11 @@ type Handler = (method: string, payload: unknown) => unknown;
 
 function connectionScoped(method: string) {
   return (
-    method.startsWith("surface_") || method.startsWith("node_sync_") || method === "plugin_event"
+    method.startsWith("surface_") ||
+    method.startsWith("node_sync_") ||
+    method === "plugin_event" ||
+    method === "usage_library" ||
+    method === "fingerprint_rpc"
   );
 }
 

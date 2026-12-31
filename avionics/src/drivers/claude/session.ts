@@ -1,3 +1,4 @@
+import { claudeTelemetry, ClaudeUsageTotals } from "./telemetry";
 import {
   backgroundTaskLabel,
   extractToolInput,
@@ -168,6 +169,9 @@ export class ClaudeSession extends EventEmitter {
   // A thinking event was emitted for the API call in flight: its
   // message_delta then reports that block's tokens.
   private thinkingInCall = false;
+  private readonly observedModels = new Set<string>();
+  private readonly modelUsageTotals = new ClaudeUsageTotals();
+  private reasoningStructure: "signature-present" | "reasoning-present" | null = null;
   private turnThinking: ThinkingStats = { tokens: 0, durationMs: 0 };
   // Subagent parent-child tracking: SDK only gives us flat task events, so we
   // reconstruct the hierarchy from tool_use IDs to route nested events correctly.
@@ -681,6 +685,9 @@ export class ClaudeSession extends EventEmitter {
     this.abortController = null;
     this.launched = null;
     this.initModel = undefined;
+    this.observedModels.clear();
+    this.reasoningStructure = null;
+    this.modelUsageTotals.reset();
     this.iterating = false;
     this.processing = false;
     this.restartPending = false;
@@ -1532,11 +1539,13 @@ export class ClaudeSession extends EventEmitter {
       const m = (
         event as unknown as { message?: { model?: string; usage?: Record<string, number> } }
       ).message;
+      if (m?.model && m.model !== "<synthetic>") this.observedModels.add(m.model);
       this.noteCallUsage(m?.usage, m?.model);
     } else if (eventType === "content_block_start") {
       const block = (event as unknown as Record<string, unknown>).content_block as
         Record<string, unknown> | undefined;
       if (block?.type === "thinking") {
+        if (this.reasoningStructure === null) this.reasoningStructure = "reasoning-present";
         this.thinkingStartedAt = Date.now();
         // Opens the live thinking view before the first words arrive, which
         // can take a while on long thinks.
@@ -1557,6 +1566,8 @@ export class ClaudeSession extends EventEmitter {
       if (!delta) return;
 
       const deltaType = delta.type as string;
+      if (deltaType === "signature_delta" && typeof delta.signature === "string" && delta.signature)
+        this.reasoningStructure = "signature-present";
       if (deltaType === "thinking_delta") {
         const text = delta.thinking as string;
         if (text) {
@@ -1573,6 +1584,7 @@ export class ClaudeSession extends EventEmitter {
 
   private handleResult(msg: SDKResultMessage): void {
     const result = msg as Record<string, unknown>;
+    const modelUsage = this.modelUsageTotals.note(result.modelUsage);
     // Resuming a session whose previous process left a background task
     // behind: the CLI queues a task-notification turn ahead of our prompt
     // and closes it with an empty result (num_turns 0, origin set) before
@@ -1581,6 +1593,18 @@ export class ClaudeSession extends EventEmitter {
     if (result.num_turns === 0 && result.origin && this.expectingTurn && this.awaitingFirstOutput) {
       return;
     }
+    this.emit(
+      "turnTelemetry",
+      claudeTelemetry(
+        result,
+        (this.launched ?? this.config).model,
+        this.observedModels,
+        this.reasoningStructure,
+        modelUsage,
+      ),
+    );
+    this.observedModels.clear();
+    this.reasoningStructure = null;
     if (msg.subtype === "success") {
       const usage = result.usage as Record<string, number> | undefined;
       if (usage) {

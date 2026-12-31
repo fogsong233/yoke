@@ -9,6 +9,7 @@ import { toolContent, type NativeToolset } from "../shared/tools";
 import { proxyEnv } from "../../proxy";
 import { sdkMcpServers, type NativeLaunch } from "../shared/launch";
 import type { Daemon } from "@qodercn-ai/qodercn-agent-sdk";
+import { qoderTelemetry } from "./telemetry";
 
 async function startQoderDaemon(launch?: NativeLaunch) {
   if (process.env.VITEST && !launch?.executable) throw new Error("Missing Qoder replay");
@@ -279,6 +280,8 @@ export class QoderSession extends EventEmitter {
     };
     let streamed = false;
     let step = 0;
+    const requestedModel = this.config.model;
+    const observed = new Set<string>();
     try {
       for await (const f of (this.constructor as typeof QoderSession).replay?.() ??
         this.run(message, controller)) {
@@ -297,6 +300,7 @@ export class QoderSession extends EventEmitter {
             send({ kind: "thinking_delta", content: d.thinking });
         }
         if (f.type === "assistant" || f.type === "user") {
+          if (f.type === "assistant" && f.message.model) observed.add(f.message.model);
           const blocks = f.message.content;
           if (!Array.isArray(blocks)) continue;
           for (const b of blocks) {
@@ -336,10 +340,13 @@ export class QoderSession extends EventEmitter {
         }
         if (f.type === "result") {
           this.sessionId = f.session_id;
-          this.usage.input_tokens += f.usage.input_tokens;
-          this.usage.output_tokens += f.usage.output_tokens;
-          this.usage.cache_read_tokens += f.usage.cache_read_input_tokens ?? 0;
-          this.usage.cache_creation_tokens += f.usage.cache_creation_input_tokens ?? 0;
+          const telemetry = qoderTelemetry(f, requestedModel, observed);
+          const [tokens] = telemetry.usage;
+          this.usage.input_tokens += tokens.inputTokens ?? 0;
+          this.usage.output_tokens += tokens.outputTokens ?? 0;
+          this.usage.cache_read_tokens += tokens.cacheReadTokens ?? 0;
+          this.usage.cache_creation_tokens += tokens.cacheCreationTokens ?? 0;
+          this.emit("turnTelemetry", telemetry);
           terminal =
             f.is_error || f.subtype !== "success"
               ? { kind: "error", content: "result" in f ? f.result : f.errors.join("\n") }
