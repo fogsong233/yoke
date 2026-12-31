@@ -91,3 +91,59 @@ it("closes the idle ACP subprocess and resumes its session in a new process", as
     await rm(cwd, { recursive: true, force: true });
   }
 });
+
+it.each([
+  { fixture: "AVIONICS_FIXTURE_LOST", fresh: 2, loads: 0 },
+  { fixture: "AVIONICS_FIXTURE_RESUME_FAILS", fresh: 1, loads: 2 },
+])(
+  "fails one turn when agy lost the idle conversation, then continues ($fixture)",
+  async ({ fixture, fresh, loads }) => {
+    const cwd = await mkdtemp(join(tmpdir(), "avionics-agy-lost-"));
+    const log = join(cwd, "requests.jsonl");
+    const processes: Array<ReturnType<typeof spawnJsonRpc>> = [];
+    AgySession.hooks = {
+      transport: () => {
+        const transport = spawnJsonRpc(process.execPath, [join(__dirname, "fixtures", "acp.mjs")], {
+          cwd,
+          env: {
+            ...process.env,
+            AVIONICS_FIXTURE_LOG: log,
+            ...(processes.length && { [fixture]: "1" }),
+          },
+        });
+        processes.push(transport);
+        return transport;
+      },
+    };
+    const session = new AgySession({ cwd }, undefined, false);
+    const events: Array<{ kind: string; content?: string }> = [];
+    session.on("event", (event: { kind: string; content?: string }) => events.push(event));
+    try {
+      await session.send("one");
+      session.setIdleReapMs(10);
+      await processes[0].exited;
+      session.setIdleReapMs(0);
+
+      events.length = 0;
+      await session.send("two");
+      expect(events.at(-1)).toMatchObject({ kind: "error" });
+      expect(events.at(-1)?.content).toContain("lost this conversation after its idle process");
+
+      events.length = 0;
+      await session.send("three");
+      expect(events.at(-1)).toMatchObject({ kind: "result" });
+      expect(events.some((event) => event.kind === "notice")).toBe(true);
+      const frames = (await readFile(log, "utf8"))
+        .trim()
+        .split("\n")
+        .map((line) => JSON.parse(line) as RpcMessage);
+      expect(frames.filter((frame) => frame.method === "session/new")).toHaveLength(fresh);
+      expect(frames.filter((frame) => frame.method === "session/load")).toHaveLength(loads);
+    } finally {
+      AgySession.hooks = null;
+      session.abort();
+      await Promise.all(processes.map((transport) => transport.exited));
+      await rm(cwd, { recursive: true, force: true });
+    }
+  },
+);

@@ -37,6 +37,9 @@ function stream(event: AvionicsEvent): StreamEvent | undefined {
     case "text":
     case "thinking":
       return event.streamed && event.kind === "text" ? undefined : event;
+    case "error":
+      // The host wire format carries the message only.
+      return { kind: event.kind, content: event.content };
     default:
       return event;
   }

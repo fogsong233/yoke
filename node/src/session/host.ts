@@ -8,16 +8,21 @@ import { isDeepStrictEqual } from "node:util";
 import { existsSync, mkdirSync, lstatSync, chmodSync } from "node:fs";
 import { delimiter, isAbsolute, join } from "node:path";
 import { taskConfig } from "yoke-wire/protocol/task";
-import type { Host, HostInfo, HostSessionHandle } from "yoke-wire/protocol/host";
+import type { Host, HostInfo, HostProbeRequest, HostSessionHandle } from "yoke-wire/protocol/host";
 import type { ModelOption } from "yoke-wire/presets";
 import type { SessionConfig, SessionState } from "yoke-wire/protocol/session";
 import {
   BUILTIN_CAPABILITIES,
+  DubiasDetectorStore,
   acpCapabilities,
+  createBuiltinDrivers,
+  probeHarnessModel,
   probeModel,
   bridgeMcpServers,
   createNativeHost,
   selectProxy,
+  type Driver,
+  type DriverId,
   type McpBridge,
   type NativeHostSession,
   type DriverLaunchOptions,
@@ -25,7 +30,12 @@ import {
   type HarnessLease,
   type ProxyOptions,
 } from "avionics";
-import { probeOutcome, type ProbeEndpoint, type ProbeOutcome } from "yoke-wire/protocol/usage";
+import {
+  fingerprintSyncOutcome,
+  probeOutcome,
+  type FingerprintSyncOutcome,
+  type ProbeOutcome,
+} from "yoke-wire/protocol/usage";
 import { panelSessions } from "./panel-sessions";
 
 type LocalSession = HostSessionHandle &
@@ -39,9 +49,6 @@ type LocalSession = HostSessionHandle &
     | "emit"
     | "usesInjectedRuntime"
   >;
-
-let probeRunning = false;
-let nextProbeAt = 0;
 
 // Keep the original key casing on Windows: Node deduplicates Path/PATH on spawn.
 export function pythonPath(env: NodeJS.ProcessEnv) {
@@ -63,6 +70,10 @@ export function pythonPath(env: NodeJS.ProcessEnv) {
 
 export class LocalHost implements Host {
   private readonly runtime: ReturnType<typeof createNativeHost>;
+  private readonly dubiasStore?: DubiasDetectorStore;
+  private probeRunning = false;
+  private syncRunning = false;
+  private nextProbeAt = 0;
   private idleReapMs = 0;
   readonly id: string;
   readonly label: string;
@@ -85,6 +96,7 @@ export class LocalHost implements Host {
     private readonly pluginProxy?: () => PluginProxyConfig | undefined,
     private readonly envAllowlist?: () => readonly string[] | undefined,
     private readonly harnesses?: HarnessRuntime,
+    fingerprintStore?: DubiasDetectorStore,
   ) {
     this.runtime = createNativeHost({
       models,
@@ -92,6 +104,13 @@ export class LocalHost implements Host {
       hostTasks: true,
       harnesses,
     });
+    this.dubiasStore =
+      fingerprintStore ??
+      (base
+        ? new DubiasDetectorStore({
+            cachePath: statePath(base, "fingerprints", "lmfpd-data.bin"),
+          })
+        : undefined);
     this.plugins = base
       ? new Plugins(
           base,
@@ -117,24 +136,118 @@ export class LocalHost implements Host {
     };
   }
 
-  async probeModel(
-    endpoint: ProbeEndpoint,
-    model: string,
+  async syncFingerprintData(
+    options: { force?: boolean },
     signal: AbortSignal,
-  ): Promise<ProbeOutcome> {
+  ): Promise<FingerprintSyncOutcome> {
     if (signal.aborted) return { status: "cancelled" };
-    if (probeRunning) return { status: "busy" };
-    if (performance.now() < nextProbeAt) return { status: "rate-limited" };
-    const key = endpoint.api_key_env && process.env[endpoint.api_key_env];
-    if (endpoint.api_key_env && !key) return { status: "unsupported" };
-    probeRunning = true;
-    nextProbeAt = performance.now() + 15_000;
+    if (!this.dubiasStore) return { status: "unsupported" };
+    if (this.syncRunning) return { status: "busy" };
+    this.syncRunning = true;
+    const deadline = AbortSignal.timeout(115_000);
+    const scope = AbortSignal.any([signal, deadline]);
     try {
-      return probeOutcome.parse(
-        await probeModel(endpoint, endpoint.api_model ?? model, key, signal),
-      );
+      const result = await this.dubiasStore.sync({ force: options.force, signal: scope });
+      return fingerprintSyncOutcome.parse({ status: "synced", ...result });
+    } catch {
+      return {
+        status: signal.aborted ? "cancelled" : deadline.aborted ? "timeout" : "failed",
+      };
     } finally {
-      probeRunning = false;
+      this.syncRunning = false;
+    }
+  }
+
+  async probeModel(request: HostProbeRequest, signal: AbortSignal): Promise<ProbeOutcome> {
+    if (signal.aborted) return { status: "cancelled" };
+    if (this.probeRunning) return { status: "busy" };
+    if (performance.now() < this.nextProbeAt) return { status: "rate-limited" };
+    if (request.endpoint) {
+      const { endpoint } = request;
+      const key = endpoint.api_key_env && process.env[endpoint.api_key_env];
+      if (endpoint.api_key_env && !key) return { status: "unsupported" };
+      const targetModel = endpoint.api_model ?? request.model;
+      this.probeRunning = true;
+      this.nextProbeAt = performance.now() + 15_000;
+      try {
+        const result = await probeModel(endpoint, targetModel, key, signal);
+        return probeOutcome.parse(result);
+      } catch {
+        return { status: signal.aborted ? "cancelled" : "failed" };
+      } finally {
+        this.probeRunning = false;
+      }
+    }
+    const sessionConfig = request.agentId
+      ? this.sessions.get(request.agentId)?.getState().config
+      : undefined;
+    const backend = sessionConfig ? (sessionConfig.backend ?? "claude") : request.backend;
+    if (!backend) return { status: "unsupported" };
+    let driver: Driver | undefined;
+    let driverId: DriverId;
+    let sessionModel: string | null | undefined;
+    if (backend === "acp") {
+      const route = this.harnesses?.customModels().find((item) => item.id === request.model);
+      if (!route || !this.harnesses?.status(route.driver).available) {
+        return { status: "unsupported" };
+      }
+      driver = this.harnesses.acp(route.driver);
+      driverId = route.driver;
+      sessionModel = route.model ?? null;
+    } else {
+      driver = createBuiltinDrivers(this.harnesses, this.models).find(
+        (item) => item.id === backend,
+      );
+      driverId = backend;
+    }
+    if (!driver) return { status: "unsupported" };
+    const options = this.proxyOptions?.();
+    const runtimeEnv = pythonPath(process.env);
+    this.probeRunning = true;
+    let lease: HarnessLease | undefined;
+    let startedProbe = false;
+    try {
+      let selected: DriverLaunchOptions | undefined;
+      if (this.harnesses && backend !== "acp") {
+        try {
+          selected = await this.harnesses.launchForTurn(driverId);
+        } catch {
+          return { status: "unsupported" };
+        }
+        lease = this.harnesses.retain(driverId, selected, () => false);
+      }
+      const proxy = selected
+        ? selected.proxy
+        : !this.harnesses && options
+          ? selectProxy(options, driverId)
+          : undefined;
+      const mergedEnv =
+        runtimeEnv || selected?.runtimeEnv ? { ...runtimeEnv, ...selected?.runtimeEnv } : undefined;
+      const launch: DriverLaunchOptions | undefined =
+        selected || mergedEnv ? { ...selected, runtimeEnv: mergedEnv } : undefined;
+      startedProbe = true;
+      const result = await probeHarnessModel({
+        driver,
+        driverId,
+        model: request.model,
+        ...(sessionModel !== undefined && { sessionModel }),
+        effort: request.effort ?? sessionConfig?.effort,
+        fast: request.fast ?? sessionConfig?.fast,
+        env: request.providerEnv ?? sessionConfig?.providerEnv,
+        proxy,
+        launch,
+        store: this.dubiasStore,
+        ...(request.count !== undefined && { count: request.count }),
+        ...(request.strict !== undefined && { strict: request.strict }),
+        signal,
+      });
+      return probeOutcome.parse(result);
+    } catch {
+      return { status: signal.aborted ? "cancelled" : "failed" };
+    } finally {
+      if (startedProbe) this.nextProbeAt = performance.now() + 15_000;
+      await lease?.release().catch(() => {});
+      this.probeRunning = false;
     }
   }
 

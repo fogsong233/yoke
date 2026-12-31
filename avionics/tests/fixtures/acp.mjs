@@ -51,6 +51,14 @@ readline.createInterface({ input: process.stdin }).on("line", (line) => {
       reply(request, {});
       return;
     case "session/resume":
+      if (process.env.AVIONICS_FIXTURE_LOST) {
+        write({ id: request.id, error: { code: -32002, message: "Session not found" } });
+        return;
+      }
+      if (process.env.AVIONICS_FIXTURE_RESUME_FAILS) {
+        write({ id: request.id, error: { code: -32603, message: "failed to read session" } });
+        return;
+      }
       reply(request, { sessionId: id });
       return;
     case "session/new":

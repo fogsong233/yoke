@@ -156,6 +156,8 @@ export interface SessionConfig {
   // was last given, so a restart does not give them again.
   panelInstructions?: string;
   providerEnv?: Record<string, string>;
+  // Isolated probe session: omits built-in tools, user settings and heavy system prompt presets.
+  probeMode?: boolean;
 }
 
 export interface PendingTaskNote {

@@ -126,5 +126,5 @@ export interface RemoteDevice {
   readonly settings: DeviceSettings;
   readonly channel: Pick<Channel, "notify">;
   commands: CommandInfo[];
-  request<T>(method: string, payload: unknown): Promise<T>;
+  request<T>(method: string, payload: unknown, timeoutMs?: number): Promise<T>;
 }

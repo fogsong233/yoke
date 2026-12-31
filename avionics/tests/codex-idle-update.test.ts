@@ -87,3 +87,71 @@ it("keeps Codex alive until work outliving its foreground turn has finished", as
     await team.dispose();
   }
 });
+
+it("fails one turn when the idle Codex thread is gone, then starts a fresh thread", async () => {
+  const methods: string[][] = [];
+  const closes: Array<ReturnType<typeof vi.fn>> = [];
+  CodexSession.hooks = {
+    transport: () => {
+      const seen: string[] = [];
+      const lost = methods.length > 0;
+      methods.push(seen);
+      const close = vi.fn();
+      closes.push(close);
+      let receive: (message: RpcMessage) => void;
+      return {
+        onMessage(listener) {
+          receive = listener;
+        },
+        onClose() {},
+        close,
+        write({ id, method }) {
+          if (id === undefined || !method) return;
+          seen.push(method);
+          queueMicrotask(() => {
+            if (method === "thread/resume" && lost) {
+              receive({
+                id,
+                error: { code: -32600, message: "no rollout found for thread id main" },
+              });
+              return;
+            }
+            if (method !== "turn/start") {
+              receive({ id, result: { thread: { id: "main" } } });
+              return;
+            }
+            receive({ id, result: { turn: { id: "turn", status: "inProgress" } } });
+            receive({
+              method: "turn/completed",
+              params: { threadId: "main", turn: { id: "turn", status: "completed" } },
+            });
+          });
+        },
+      };
+    },
+  };
+  const session = new CodexSession({ cwd: process.cwd() });
+  const events: Array<{ kind: string; content?: string }> = [];
+  session.on("event", (event: { kind: string; content?: string }) => events.push(event));
+  try {
+    await session.send("one");
+    expect(session.sessionId).toBe("main");
+    session.setIdleReapMs(10);
+    await vi.waitFor(() => expect(closes[0]).toHaveBeenCalled());
+    session.setIdleReapMs(0);
+
+    events.length = 0;
+    await session.send("two");
+    expect(events.at(-1)).toMatchObject({ kind: "error" });
+    expect(events.at(-1)?.content).toContain("lost after its idle app-server stopped");
+
+    events.length = 0;
+    await session.send("three");
+    expect(events.at(-1)).toMatchObject({ kind: "result" });
+    expect(methods[2]).toEqual(
+      expect.arrayContaining(["thread/resume", "thread/start", "turn/start"]),
+    );
+  } finally {
+    session.abort();
+  }
+});

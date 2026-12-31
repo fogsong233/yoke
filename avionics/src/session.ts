@@ -61,7 +61,14 @@ export interface DriverLaunchOptions {
   readonly sdkEntrypoint?: string;
   readonly mcpServers?: Readonly<Record<string, McpServerSpec>>;
   readonly proxy?: ProxySetting;
+  /**
+   * Stop a turn that shows no events for this long while no tool or subagent is running.
+   * Defaults to DEFAULT_TURN_IDLE_TIMEOUT_MS; 0 disables the watchdog.
+   */
+  readonly turnIdleTimeoutMs?: number;
 }
+
+export const DEFAULT_TURN_IDLE_TIMEOUT_MS = 15 * 60_000;
 
 export interface Driver {
   readonly id: DriverId;
@@ -85,6 +92,12 @@ export class BaseTurnHandle implements TurnHandle {
   private readonly activity = new TurnActivity();
   private resolveResult!: (res: TurnResult) => void;
   private textParts: string[] = [];
+  private watchdog?: {
+    readonly idleMs: number;
+    readonly onStall: () => void;
+    readonly busy?: () => boolean;
+    timer?: NodeJS.Timeout;
+  };
 
   constructor(id: string) {
     this.id = id;
@@ -103,6 +116,34 @@ export class BaseTurnHandle implements TurnHandle {
 
   tool(toolUseId: string): ToolCall | undefined {
     return this.activity.tool(toolUseId);
+  }
+
+  /**
+   * Calls onStall once no event arrives for idleMs while no tool or subagent is running and
+   * busy, such as a pending approval, does not hold. Each event restarts the wait. The
+   * watchdog fires at most once. A non-positive idleMs leaves the turn unwatched.
+   */
+  watch(idleMs: number, onStall: () => void, busy?: () => boolean): void {
+    if (!(idleMs > 0) || this.activity.done) return;
+    clearTimeout(this.watchdog?.timer);
+    this.watchdog = { idleMs, onStall, busy };
+    this.arm();
+  }
+
+  private arm(): void {
+    const watchdog = this.watchdog;
+    if (!watchdog) return;
+    clearTimeout(watchdog.timer);
+    watchdog.timer = setTimeout(() => {
+      if (this.watchdog !== watchdog || this.activity.done) return;
+      if (this.activity.busy() || watchdog.busy?.()) {
+        this.arm();
+        return;
+      }
+      this.watchdog = undefined;
+      watchdog.onStall();
+    }, watchdog.idleMs);
+    watchdog.timer.unref?.();
   }
 
   on(listener: (event: AvionicsEvent) => void) {
@@ -127,6 +168,7 @@ export class BaseTurnHandle implements TurnHandle {
     }
     if (isText) this.textParts.push(event.content);
     this.buffer.push(event);
+    this.arm();
     this.wakeAll();
     const listeners = this.listeners;
     if (event.kind === "result") {
@@ -142,6 +184,7 @@ export class BaseTurnHandle implements TurnHandle {
         content: this.textParts.join(""),
         interrupted: false,
         error: event.content,
+        ...(event.code && { errorCode: event.code }),
       });
     }
     if (listeners) {
@@ -152,6 +195,8 @@ export class BaseTurnHandle implements TurnHandle {
   finish(result: TurnResult): void {
     if (this.activity.done) return;
     this.activity.finish(result);
+    clearTimeout(this.watchdog?.timer);
+    this.watchdog = undefined;
     this.listeners = undefined;
     this.times.durationMs = performance.now() - this.startedAt;
     this.textParts.length = 0;

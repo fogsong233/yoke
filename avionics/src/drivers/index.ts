@@ -9,7 +9,7 @@ import type {
 import { HarnessRuntime } from "../harness/runtime";
 import { readCodexRateLimits } from "./codex/session";
 import { readQoderUsage } from "./qoder/session";
-import { MODEL_OPTIONS } from "../models";
+import { MODEL_OPTIONS, type ModelOption } from "../models";
 import { NativeSession } from "./shared/session";
 import { restoreNativeSession } from "./host";
 import type { RateLimitWindow, SessionState } from "./shared/session-state";
@@ -64,13 +64,14 @@ function driver(
   runtime?: HarnessRuntime,
   quota: (launch: DriverLaunchOptions) => Promise<readonly QuotaSnapshot[]> = () =>
     Promise.resolve([]),
+  models?: () => readonly ModelOption[],
 ): Driver {
   const harnesses = runtime ?? new HarnessRuntime();
   const capabilities = BUILTIN_CAPABILITIES[id];
   const commandLists = new Map<string, readonly CommandDescriptor[]>();
   const definition = {
     capabilities,
-    restore: (state: SessionState) => restoreNativeSession(id, state),
+    restore: (state: SessionState) => restoreNativeSession(id, state, { models }),
     commands: (cwd: string, list: readonly CommandDescriptor[]) => {
       commandLists.set(cwd, list);
     },
@@ -119,66 +120,94 @@ function driver(
   };
 }
 
-export function createClaudeDriver(runtime?: HarnessRuntime): Driver {
-  return driver("claude", runtime);
+export function createClaudeDriver(
+  runtime?: HarnessRuntime,
+  models?: () => readonly ModelOption[],
+): Driver {
+  return driver("claude", runtime, undefined, models);
 }
 
 function quotaWindow(window: RateLimitWindow | null) {
   return window && { usedPercent: window.usedPercent, resetsAt: window.resetsAt ?? undefined };
 }
 
-export function createCodexDriver(runtime?: HarnessRuntime): Driver {
-  return driver("codex", runtime, async (launch) => {
-    const limits = await readCodexRateLimits(process.env, launch);
-    if (!limits) return [];
-    const windows = [limits.primary, limits.secondary].filter((window) => Boolean(window));
-    return [
-      {
-        driver: "codex",
-        label: limits.planType ?? "Codex",
-        fiveHour:
-          quotaWindow(
-            windows.find((window) => (window?.windowDurationMins ?? 0) <= 24 * 60) ?? null,
-          ) ?? undefined,
-        sevenDay:
-          quotaWindow(
-            windows.find((window) => (window?.windowDurationMins ?? 0) > 24 * 60) ?? null,
-          ) ?? undefined,
-      },
-    ];
-  });
+export function createCodexDriver(
+  runtime?: HarnessRuntime,
+  models?: () => readonly ModelOption[],
+): Driver {
+  return driver(
+    "codex",
+    runtime,
+    async (launch) => {
+      const limits = await readCodexRateLimits(process.env, launch);
+      if (!limits) return [];
+      const windows = [limits.primary, limits.secondary].filter((window) => Boolean(window));
+      return [
+        {
+          driver: "codex",
+          label: limits.planType ?? "Codex",
+          fiveHour:
+            quotaWindow(
+              windows.find((window) => (window?.windowDurationMins ?? 0) <= 24 * 60) ?? null,
+            ) ?? undefined,
+          sevenDay:
+            quotaWindow(
+              windows.find((window) => (window?.windowDurationMins ?? 0) > 24 * 60) ?? null,
+            ) ?? undefined,
+        },
+      ];
+    },
+    models,
+  );
 }
 
-export function createCursorDriver(runtime?: HarnessRuntime): Driver {
-  return driver("cursor", runtime);
+export function createCursorDriver(
+  runtime?: HarnessRuntime,
+  models?: () => readonly ModelOption[],
+): Driver {
+  return driver("cursor", runtime, undefined, models);
 }
 
-export function createAgyDriver(runtime?: HarnessRuntime): Driver {
-  return driver("agy", runtime);
+export function createAgyDriver(
+  runtime?: HarnessRuntime,
+  models?: () => readonly ModelOption[],
+): Driver {
+  return driver("agy", runtime, undefined, models);
 }
 
-export function createQoderDriver(runtime?: HarnessRuntime): Driver {
-  return driver("qoder", runtime, async (launch) => {
-    const info = await readQoderUsage(launch);
-    const credits = info?.userQuota;
-    return credits?.remaining !== undefined && credits.total !== undefined
-      ? [
-          {
-            driver: "qoder",
-            label: "Qoder CN",
-            credits: { remaining: credits.remaining, total: credits.total },
-          },
-        ]
-      : [];
-  });
+export function createQoderDriver(
+  runtime?: HarnessRuntime,
+  models?: () => readonly ModelOption[],
+): Driver {
+  return driver(
+    "qoder",
+    runtime,
+    async (launch) => {
+      const info = await readQoderUsage(launch);
+      const credits = info?.userQuota;
+      return credits?.remaining !== undefined && credits.total !== undefined
+        ? [
+            {
+              driver: "qoder",
+              label: "Qoder CN",
+              credits: { remaining: credits.remaining, total: credits.total },
+            },
+          ]
+        : [];
+    },
+    models,
+  );
 }
 
-export function createBuiltinDrivers(runtime?: HarnessRuntime): readonly Driver[] {
+export function createBuiltinDrivers(
+  runtime?: HarnessRuntime,
+  models?: () => readonly ModelOption[],
+): readonly Driver[] {
   return [
-    createClaudeDriver(runtime),
-    createCodexDriver(runtime),
-    createCursorDriver(runtime),
-    createAgyDriver(runtime),
-    createQoderDriver(runtime),
+    createClaudeDriver(runtime, models),
+    createCodexDriver(runtime, models),
+    createCursorDriver(runtime, models),
+    createAgyDriver(runtime, models),
+    createQoderDriver(runtime, models),
   ];
 }

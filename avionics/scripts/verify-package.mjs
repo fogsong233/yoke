@@ -30,7 +30,14 @@ try {
     ),
   );
   const files = new Set(pkg.files.map(({ path }) => path));
-  for (const path of ["package.json", "README.md", "README.en.md", "LICENSE"]) {
+  for (const path of [
+    "package.json",
+    "README.md",
+    "README.en.md",
+    "LICENSE",
+    "dist/harness/npm-releases.json",
+    "dist/fingerprint/lmfpd-bridge.mjs",
+  ]) {
     assert.ok(files.has(path), path);
     files.delete(path);
   }

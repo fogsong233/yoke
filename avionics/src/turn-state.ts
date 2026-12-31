@@ -136,6 +136,14 @@ class Scope {
     for (const { scope } of this.agents.values()) scope.closeTools(cancelled);
   }
 
+  /** A tool or subagent is still running, so silence may be legitimate work. */
+  busy(): boolean {
+    for (const call of this.tools.values()) if (isToolActive(call)) return true;
+    for (const { info, scope } of this.agents.values())
+      if (info.status === "running" || scope.busy()) return true;
+    return false;
+  }
+
   activity(): Activity {
     return {
       tools: [...this.tools.values()],

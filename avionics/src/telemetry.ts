@@ -1,4 +1,7 @@
 import { randomUUID } from "node:crypto";
+import type { FingerprintAnomaly, FingerprintRoute } from "./fingerprint/route";
+
+export type { FingerprintAnomaly, FingerprintRoute } from "./fingerprint/route";
 
 export const tokenFields = [
   "inputTokens",
@@ -25,6 +28,13 @@ export interface FingerprintEvidence {
   usageFields: TokenField[];
   reasoning: "signature-present" | "reasoning-present" | null;
   stopReason: string | null;
+  route?: FingerprintRoute;
+  anomalies?: FingerprintAnomaly[];
+}
+
+export interface FingerprintExtra {
+  route?: FingerprintRoute;
+  anomalies?: readonly FingerprintAnomaly[];
 }
 
 export interface TurnTelemetry {
@@ -89,6 +99,16 @@ export function usageFor(model: unknown, tokens: Tokens): ModelUsage {
   };
 }
 
+export function effectiveInputTokens(usage: readonly Tokens[]): number | null {
+  if (!usage.length) return null;
+  let total = 0;
+  for (const row of usage) {
+    if (row.inputTokens === null) return null;
+    total += row.inputTokens + (row.cacheReadTokens ?? 0) + (row.cacheCreationTokens ?? 0);
+  }
+  return count(total);
+}
+
 export function matchingModel(expected: string, observed: string): boolean {
   return (
     expected === observed ||
@@ -104,6 +124,7 @@ export function fingerprint(
   usage: readonly Tokens[],
   stop: unknown,
   reasoning: FingerprintEvidence["reasoning"] = null,
+  extra?: FingerprintExtra,
 ): FingerprintEvidence {
   const observedModels = [...new Set(Array.from(observed, label).filter((m) => m !== null))].slice(
     0,
@@ -112,15 +133,32 @@ export function fingerprint(
   const usageFields = tokenFields.filter((field) => usage.some((model) => model[field] !== null));
   const stopReason = label(stop);
   const comparable = expected && observedModels.length > 0;
-  const status =
-    comparable && observedModels.some((model) => !matchingModel(expected, model))
-      ? "mismatch"
-      : comparable && (usageFields.length > 0 || reasoning !== null) && stopReason
-        ? "consistent"
-        : observedModels.length || usageFields.length || stopReason || reasoning
-          ? "inconclusive"
-          : "unchecked";
-  return { status, protocol, observedModels, usageFields, reasoning, stopReason };
+  const mismatchModel =
+    comparable && observedModels.some((model) => !matchingModel(expected, model));
+  const anomalySet = new Set<FingerprintAnomaly>(extra?.anomalies);
+  if (mismatchModel) anomalySet.add("model-id-mismatch");
+  const anomalies = [...anomalySet];
+  const contradicted =
+    mismatchModel ||
+    anomalySet.has("inline-think-markup") ||
+    anomalySet.has("missing-thinking-signature");
+  const status = contradicted
+    ? "mismatch"
+    : comparable && (usageFields.length > 0 || reasoning !== null) && stopReason
+      ? "consistent"
+      : observedModels.length || usageFields.length || stopReason || reasoning
+        ? "inconclusive"
+        : "unchecked";
+  return {
+    status,
+    protocol,
+    observedModels,
+    usageFields,
+    reasoning,
+    stopReason,
+    ...(extra?.route && { route: extra.route }),
+    ...(anomalies.length > 0 && { anomalies }),
+  };
 }
 
 export function turnTelemetry(
@@ -133,6 +171,7 @@ export function turnTelemetry(
   stop: unknown,
   reasoning?: FingerprintEvidence["reasoning"],
   granularity: TurnTelemetry["granularity"] = "turn",
+  extra?: FingerprintExtra,
 ): TurnTelemetry {
   return {
     id: randomUUID(),
@@ -141,6 +180,6 @@ export function turnTelemetry(
     requestedModel: label(requested),
     granularity,
     usage,
-    fingerprint: fingerprint(protocol, expected, observed, usage, stop, reasoning),
+    fingerprint: fingerprint(protocol, expected, observed, usage, stop, reasoning, extra),
   };
 }

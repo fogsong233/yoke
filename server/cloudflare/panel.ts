@@ -1,4 +1,5 @@
-import { probeRemoteSession, UsagePanel } from "../core/usage/panel";
+import { backendForModel } from "yoke-wire/presets";
+import { probeRemoteSession, syncRemoteFingerprint, UsagePanel } from "../core/usage/panel";
 import { PanelClients } from "../core/panel-clients";
 import type { GitInfo } from "yoke-wire/protocol/git";
 import { PluginStore, ProjectPlugins } from "../core/project/plugins";
@@ -136,11 +137,27 @@ export class Panel {
           project: (id) => this.projects.get(id),
           probe: (target, runId, signal) => {
             const w = this.workspaces.get(target.workspaceId);
-            const model = w?.agents.get(target.agentId)?.info.model;
+            const entry = w?.agents.get(target.agentId);
+            const model = entry?.info.model;
             const host = w && this.hosts.get(w.hostId);
-            if (!model || !host || w.isArchived) return Promise.resolve({ status: "unsupported" });
+            if (!model || !entry || !host || w.isArchived)
+              return Promise.resolve({ status: "unsupported" });
             if (model !== target.expectedModel) return Promise.resolve({ status: "model-changed" });
-            return probeRemoteSession(host, target.agentId, model, runId, signal);
+            const config = entry.session.getState().config;
+            return probeRemoteSession(host, target.agentId, model, runId, signal, {
+              ...(target.count !== undefined && { count: target.count }),
+              ...(target.strict !== undefined && { strict: target.strict }),
+              backend: config.backend ?? backendForModel(model, host.settings.models),
+              effort: config.effort,
+              fast: config.fast,
+            });
+          },
+          syncFingerprint: (target, force, runId, signal) => {
+            const w = this.workspaces.get(target.workspaceId);
+            const host = w && this.hosts.get(w.hostId);
+            if (!w || !host || w.isArchived)
+              return Promise.resolve({ status: "unsupported" as const });
+            return syncRemoteFingerprint(host, force, runId, signal);
           },
         },
         () => this.libraries,

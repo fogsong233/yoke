@@ -1,4 +1,5 @@
 import { label, reportedTokens, turnTelemetry, uncachedInput, usageFor } from "../../telemetry";
+import { hasInlineThinkMarkup, inspectRoute } from "../../fingerprint/route";
 import { createHash } from "crypto";
 import { EventEmitter } from "events";
 import { emitTool } from "../shared/tool-event";
@@ -134,6 +135,7 @@ export class CursorSession extends EventEmitter {
   private run: CursorRun | null = null;
   private launch?: NativeLaunch;
   private disposal?: Promise<void>;
+  private activeRun?: Promise<void>;
   private openingWorker?: AbortController;
   private busy = false;
   // The send whose updates and end still count; abort() clears it, and a
@@ -150,6 +152,9 @@ export class CursorSession extends EventEmitter {
   private thinking = "";
   private thinkingMs = 0;
   private reasoningTokens = 0;
+  private thinkingObserved = false;
+  private replySample = "";
+  private inlineThinkMarkup = false;
   private textEmitted = false;
   private afterText = false;
   // Calls the SDK leaves out: each step's tool-requests-listed counts them
@@ -174,7 +179,7 @@ export class CursorSession extends EventEmitter {
   }
 
   stopped(): Promise<void> | undefined {
-    return this.disposal;
+    return this.activeRun ? this.activeRun.then(() => this.disposal) : this.disposal;
   }
 
   get isRunning(): boolean {
@@ -281,6 +286,20 @@ export class CursorSession extends EventEmitter {
       this.config.providerEnv?.CURSOR_API_KEY ??
       process.env.CURSOR_API_KEY;
     if (!apiKey) throw new Error("No Cursor API key: set [cursor] api_key in config.toml.");
+    const probe = Boolean(this.config.probeMode);
+    if (probe) {
+      return {
+        apiKey,
+        model: this.model(),
+        tools: [],
+        local: {
+          cwd: this.config.cwd,
+          settingSources: [],
+          sandboxOptions: { enabled: true },
+          autoReview: false,
+        },
+      };
+    }
     return {
       ...AGENT_DEFAULTS,
       apiKey,
@@ -356,6 +375,11 @@ export class CursorSession extends EventEmitter {
 
   async send(message: string): Promise<void> {
     if (this.busy) throw new Error("Session is busy");
+    let finishRun!: () => void;
+    const runDone = new Promise<void>((resolve) => {
+      finishRun = resolve;
+    });
+    this.activeRun = runDone;
     this.busy = true;
     const turn = {};
     this.turn = turn;
@@ -367,6 +391,9 @@ export class CursorSession extends EventEmitter {
     this.thinking = "";
     this.thinkingMs = 0;
     this.reasoningTokens = 0;
+    this.thinkingObserved = false;
+    this.replySample = "";
+    this.inlineThinkMarkup = false;
     this.textEmitted = false;
     this.afterText = false;
     this.callsListed = 0;
@@ -380,7 +407,7 @@ export class CursorSession extends EventEmitter {
         terminal = { kind: "result", content: "", interrupted: true };
         return;
       }
-      const instructions = this.panelTools?.instructions;
+      const instructions = this.config.probeMode ? undefined : this.panelTools?.instructions;
       const given = instructions && `${agent.agentId} ${hash(instructions)}`;
       const fresh = given && given !== this.config.panelInstructions ? instructions : undefined;
       // Cursor's custom tools carry no instructions of their own: they go
@@ -398,7 +425,10 @@ export class CursorSession extends EventEmitter {
         // force expires a run a previous server process left active in the
         // store (it went down mid-turn), which fails every send until then;
         // a run of ours is never active here, as one send runs at a time.
-        local: { customTools: this.customTools(), force: true },
+        local: {
+          customTools: this.config.probeMode ? undefined : this.customTools(),
+          force: true,
+        },
       });
       this.run = run;
       if (fresh) this.config.panelInstructions = given;
@@ -406,7 +436,15 @@ export class CursorSession extends EventEmitter {
       const result = await run.wait();
       const observed = label(obj(result.model).id);
       const upstream = obj(result.usage);
-      if (live())
+      if (live()) {
+        const reasoning =
+          this.reasoningTokens > 0 || this.thinkingObserved ? ("reasoning-present" as const) : null;
+        const route = inspectRoute({
+          env: { ...process.env, ...this.launch?.runtimeEnv, ...this.config.providerEnv },
+          proxy: this.launch?.proxy,
+        });
+        const anomalies =
+          this.inlineThinkMarkup && !reasoning ? (["inline-think-markup"] as const) : undefined;
         this.emit(
           "turnTelemetry",
           turnTelemetry(
@@ -432,9 +470,12 @@ export class CursorSession extends EventEmitter {
             ],
             [observed],
             result.status,
-            this.reasoningTokens > 0 ? "reasoning-present" : null,
+            reasoning,
+            "turn",
+            { route, ...(anomalies && { anomalies }) },
           ),
         );
+      }
       terminal = this.resultEvent(result);
     } catch (e) {
       terminal = errorEvent(e);
@@ -449,6 +490,8 @@ export class CursorSession extends EventEmitter {
         this.closePending = false;
         this.closeAgent();
       }
+      if (this.activeRun === runDone) this.activeRun = undefined;
+      finishRun();
       if (live()) {
         this.turn = null;
         this.closeOpenCalls();
@@ -611,6 +654,10 @@ export class CursorSession extends EventEmitter {
       case "text-delta": {
         let content = text(u.text);
         if (!content) break;
+        if (!this.inlineThinkMarkup && this.replySample.length < 4096) {
+          this.replySample += content.slice(0, 4096 - this.replySample.length);
+          if (hasInlineThinkMarkup(this.replySample)) this.inlineThinkMarkup = true;
+        }
         // Text after a tool call or thought is a new paragraph; deltas within
         // one are concatenated verbatim.
         if (this.textEmitted && !this.afterText) content = "\n\n" + content.trimStart();
@@ -622,6 +669,7 @@ export class CursorSession extends EventEmitter {
       case "thinking-delta": {
         const delta = text(u.text);
         if (!delta) break;
+        this.thinkingObserved = true;
         this.thinking += delta;
         this.afterText = false;
         this.emit("event", { kind: "thinking_delta", content: delta });

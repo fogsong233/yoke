@@ -35,7 +35,7 @@ try {
 
 `createAvionics()` 默认注册内置驱动。显式传入 `drivers` 可只启用需要的驱动或接入自定义驱动。`open({ model, cwd })` 按完整名称查找已注册后端的内置模型，自定义 `routes` 优先。找不到时直接报错。显式传入 `driver` 可以使用驱动自己的模型标识，跳过别名解析。快照保存解析后的驱动和模型，别名改动不会把旧会话转到其他驱动。快照可能包含环境变量，须按敏感数据保管。
 
-同一会话调用 `configure` 时使用驱动实际模型名。更换驱动需新开会话。可通过 `app.driver(id).capabilities` 和 `await app.driver(id).models()` 查询驱动能力与声明的模型。
+同一会话调用 `configure` 时使用驱动实际模型名。驱动支持时，内置驱动直接在运行中的进程上应用模型、思考强度和快速模式；目标、环境变量和系统提示改动会在下一轮前重启驱动进程。更换驱动需新开会话。可通过 `app.driver(id).capabilities` 和 `await app.driver(id).models()` 查询驱动能力与声明的模型。
 
 ## 工具、回合和会话
 
@@ -68,11 +68,12 @@ await session.setMcpServers({ project: { transport: "in_process", tools: [lookup
 
 `turn.metrics` 提供从创建回合句柄到首事件、首段非空文本、首次工具调用及完成的毫秒数，尚未发生的指标留空。排队发生在句柄创建之前，调用方可单独记录等待调度的时间。`session.state().usage` 是会话累计用量，可按回合前后差值分别观察输入、缓存读取、缓存写入和输出。没有驱动报告的数据无法用于推算实际账单。
 
-原生驱动和 ACP 驱动重复应用相同配置时复用进程。通过兼容层启用 agy 宿主后台任务时，成功通知在完整日志可用的情况下最多附带 512 字节 UTF-8 输出。主动查询、失败和停止通知依然提供原有的输出尾部。
+原生驱动和 ACP 驱动重复应用相同配置时复用进程。Qoder 跨回合及用量查询复用同一个常驻 daemon，直到会话关闭、中止或空闲回收。Codex 或 agy 空闲回收后若恢复时会话已丢失，当轮报错，下一轮自动开启新对话。通过兼容层启用 agy 宿主后台任务时，成功通知在完整日志可用的情况下最多附带 512 字节 UTF-8 输出。主动查询、失败和停止通知依然提供原有的输出尾部。
 
 ## 目录
 
 - `src/drivers/` 按 Harness 存放 SDK 或 CLI 适配、会话和续传实现，通用的工具事件格式及会话转换放在 `drivers/shared/`。
+- `src/fingerprint/` 提供被动路由/异常检测（`route`、`anomalies`）、基于 `Ikaleio/dubias`（`lmfpd-sdk`）的参考库同步与缓存 `DubiasDetectorStore`、以及隔离无工具会话探针 `probeHarnessModel`。
 - `src/scheduler.ts` 在同一 Avionics 实例内分配运行名额，协调多个驱动和会话的排队与取消。
 - `src/turn-state.ts` 在收到事件时更新工具和子 Agent 状态。会话状态由驱动和调度器提供。
 - `src/acp/` 实现 ACP 握手、通用驱动、审批和服务端适配。JSON-RPC 请求管理位于 `src/transport/`。
@@ -138,6 +139,8 @@ try {
 
 调用 `stop.abort()` 只影响传入该信号的请求。排队时取消会拒绝对应的 `dispatch`，已经开始时会中止该轮并等待驱动清理。调用 `session.abort()` 或 `session.close()` 也会取消该会话的等待项。`team.dispose()` 关闭实例跟踪的全部会话。队列仅存于内存，实际执行时沿用目标会话的工具和权限配置。
 
+内置驱动和 ACP 驱动的回合如果超过 `turnIdleTimeoutMs` 没有任何事件，且没有工具、子 Agent 或待处理的审批，就会被停止。默认 15 分钟，设为 `0` 关闭。可在 `createAvionics()` 或 `open`、`resume` 的启动选项中设置。被停止的回合返回 `result.errorCode === "timeout"`，会话可以继续接收下一轮。
+
 ## ACP 与 MCP
 
 `session.capabilities.approval === "prompt"` 表示驱动可转交交互审批。通用 ACP 和独立 agy 使用同一套审批接口。在 `createAvionics({ approve })` 配置默认处理器，或在 `open`、`resume` 的第二个参数中单独提供。处理器接收 `(request, signal)`，从 `request.options` 选择并返回一个选项，或返回 `null` 取消。未配置、选项无效、回调出错、工具结束、参数变化或回合取消都会取消审批。界面应在信号中止时关闭提示。审批只覆盖驱动主动提出的请求，文件、网络和命令隔离仍由宿主和驱动负责。
@@ -163,6 +166,10 @@ await session.setMcpServers({
 ```
 
 `SessionSpec.mcpServers` 是按名称索引的服务表。每个服务可以是 `in_process` 回调、`stdio` 程序或 Streamable HTTP 地址。驱动按能力选择传输。比如 Codex 和 agy 通过 stdio 接入，Claude、Cursor、Qoder 也可使用 HTTP。桥接为各 MCP 服务生成独立凭据。网络入口绑定 IPv4 loopback，校验 Host，拒绝携带 Origin 的请求。stdio 桥接在 Linux 使用私有 Unix socket，在 Windows 使用具名管道。调用超时、取消和连接关闭会通知本地工具或向上游传播中断。 [MCP Streamable HTTP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
+
+## 模型指纹
+
+被动回合遥测会附带 `route`（仅保留 origin 的端点地址、代理标记与上游上报的 provider）和 `anomalies`（`model-id-mismatch`、`inline-think-markup`、`missing-thinking-signature`），不产生额外请求。主动检测直接集成 [Ikaleio/dubias](https://github.com/Ikaleio/dubias)（`lmfpd-sdk@0.4.0`）：在 `createAvionics({ fingerprintCachePath, fingerprintDataUrls, fingerprintTtlSeconds })` 中配置缓存路径与上游源（`fingerprintDataUrls` 默认先尝试 `https://lm.ikale.io/data/`，再回退到中国镜像 `https://cdn.jsdmirror.com/npm/lmfpd-data@latest/`，也可传入单个本地目录用于离线加载）。`DubiasDetectorStore` 在 `getDetector()` 时按 TTL（默认 24 小时）懒触发后台刷新：校验 `bundle.json` 中的 `shared_detector.bin` SHA-256 并通过原子替换更新缓存；也可调用 `app.syncFingerprintData({ force, signal })` 手动同步。调用 `app.probeModel({ driver, model, effort }, { signal })` 或 `probeHarnessModel(...)` 会按 Dubias 协议打开 3 个相互独立的 `probeMode: true` 隔离临时目录会话（关闭内置工具、用户设置、审批与面板 MCP，不附带自定义系统提示词；Cursor 同时开启沙箱，agy 跳过 `--dangerously-skip-permissions`），分别发送多语言 1–355 随机整数挑战（每次 292–332 个整数），再由 `detector.analyze` 计算闭集排名、置信概率与非模型序列判定（`replay` 字段为新版上游兼容预留）。对于直连 HTTP API，`probeEndpointFingerprint(...)` 复用同一 Dubias 协议，并在 Anthropic `messages` 响应含签名思考块时发送合法 Base64 篡改签名校验上游是否返回与签名相关的 `400`/`422` 拒绝。
 
 ## 静默更新
 

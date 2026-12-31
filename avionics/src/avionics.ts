@@ -17,6 +17,16 @@ import type { ApprovalHandler, ApprovalRequest } from "./acp/permissions";
 import type { TurnState } from "./turn-state";
 import { HarnessRuntime } from "./harness/runtime";
 import type { HarnessConfigs } from "./harness/config";
+import {
+  DubiasDetectorStore,
+  defaultDubiasCachePath,
+  type DubiasSyncResult,
+} from "./fingerprint/dubias";
+import {
+  probeHarnessModel,
+  type FingerprintProbeOutcome,
+  type HarnessProbeOptions,
+} from "./fingerprint/harness-probe";
 
 export type { DispatchOptions, SchedulingOptions } from "./scheduler";
 
@@ -48,6 +58,24 @@ export interface Avionics {
   open(spec: OpenSpec, launch?: DriverLaunchOptions): AvionicsSession;
   resume(snapshot: SessionSnapshot, launch?: DriverLaunchOptions): AvionicsSession;
   dispatch(session: Session, input: TurnInput, options?: DispatchOptions): Promise<TurnHandle>;
+  probeModel(
+    target: {
+      readonly driver?: DriverId;
+      readonly model: string;
+      readonly effort?: string;
+      readonly fast?: boolean;
+      readonly env?: Readonly<Record<string, string>>;
+      readonly proxy?: ProxyOptions["proxy"];
+    },
+    options: Omit<
+      HarnessProbeOptions,
+      "driver" | "driverId" | "model" | "effort" | "fast" | "env" | "proxy" | "launch"
+    >,
+  ): Promise<FingerprintProbeOutcome>;
+  syncFingerprintData(options?: {
+    readonly force?: boolean;
+    readonly signal?: AbortSignal;
+  }): Promise<DubiasSyncResult>;
   readonly updater: HarnessUpdater;
   dispose(): Promise<void>;
 }
@@ -61,6 +89,14 @@ export interface AvionicsOptions extends ProxyOptions {
   readonly scheduling?: SchedulingOptions;
   readonly harnesses?: HarnessConfigs;
   readonly harnessDirectory?: string;
+  /** Default idle watchdog for every session; see DriverLaunchOptions.turnIdleTimeoutMs. */
+  readonly turnIdleTimeoutMs?: number;
+  /** Cache file path for the upstream Dubias (`lmfpd-data`) reference detector. */
+  readonly fingerprintCachePath?: string;
+  /** Upstream Dubias data URLs (or a single local directory holding unified_bank.json and shared_detector.bin). */
+  readonly fingerprintDataUrls?: string | readonly string[];
+  /** Refresh interval in seconds for cached Dubias reference data (default 86400). */
+  readonly fingerprintTtlSeconds?: number;
 }
 
 export function createAvionics(options: AvionicsOptions = {}): Avionics {
@@ -87,7 +123,14 @@ export function createAvionics(options: AvionicsOptions = {}): Avionics {
 
   const scheduler = new TurnScheduler(options.scheduling);
   const active = new Map<Session, ReturnType<TurnScheduler["attach"]>>();
+  const activeProbes = new Set<Promise<unknown>>();
+  const disposeController = new AbortController();
   const updater = options.updater ?? new NoopUpdater([...registry.keys()]);
+  const dubiasStore = new DubiasDetectorStore({
+    cachePath: options.fingerprintCachePath ?? defaultDubiasCachePath(),
+    sources: options.fingerprintDataUrls,
+    ttlSeconds: options.fingerprintTtlSeconds,
+  });
 
   const getDriver = (id: DriverId): Driver => {
     const drv = registry.get(id);
@@ -171,6 +214,7 @@ export function createAvionics(options: AvionicsOptions = {}): Avionics {
       ...optionsForLaunch,
       approve: optionsForLaunch?.approve ?? options.approve,
       proxy: optionsForLaunch?.proxy ?? selectProxy(options, spec.driver),
+      turnIdleTimeoutMs: optionsForLaunch?.turnIdleTimeoutMs ?? options.turnIdleTimeoutMs,
     };
     const inner =
       updater instanceof BackgroundUpdater &&
@@ -195,11 +239,52 @@ export function createAvionics(options: AvionicsOptions = {}): Avionics {
     dispatch: (session, input, options) =>
       active.get(session)?.dispatch(input, options) ??
       Promise.reject(new Error("Session is closed or belongs to another Avionics instance")),
+    probeModel: (target, probeOptions) => {
+      const resolved = resolve({
+        cwd: process.cwd(),
+        ...(target.driver !== undefined
+          ? { driver: target.driver, model: target.model }
+          : { model: target.model }),
+      });
+      const drv = getDriver(resolved.driver);
+      const signal = AbortSignal.any([probeOptions.signal, disposeController.signal]);
+      const proxy = target.proxy ?? selectProxy(options, resolved.driver);
+      const run = probeHarnessModel({
+        ...probeOptions,
+        signal,
+        driver: drv,
+        driverId: resolved.driver,
+        model: target.driver === undefined ? target.model : (resolved.model ?? target.model),
+        ...(target.driver === undefined && { sessionModel: resolved.model ?? null }),
+        effort: target.effort,
+        fast: target.fast,
+        env: target.env,
+        proxy,
+        store: probeOptions.store ?? dubiasStore,
+        launch: {
+          proxy,
+          turnIdleTimeoutMs: options.turnIdleTimeoutMs,
+        },
+      });
+      activeProbes.add(run);
+      void run.finally(() => activeProbes.delete(run));
+      return run;
+    },
+    syncFingerprintData: (syncOptions) => {
+      const signal = syncOptions?.signal
+        ? AbortSignal.any([syncOptions.signal, disposeController.signal])
+        : disposeController.signal;
+      const run = dubiasStore.sync({ force: syncOptions?.force, signal });
+      activeProbes.add(run);
+      void run.finally(() => activeProbes.delete(run)).catch(() => {});
+      return run;
+    },
     updater,
     dispose: async () => {
+      disposeController.abort(new Error("Avionics disposed"));
       const sessions = [...active.keys()];
       active.clear();
-      await Promise.allSettled(sessions.map((s) => s.close()));
+      await Promise.allSettled([...sessions.map((s) => s.close()), ...activeProbes]);
       await runtime?.close();
     },
   };

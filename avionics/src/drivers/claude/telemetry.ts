@@ -5,7 +5,9 @@ import {
   tokenFields,
   turnTelemetry,
   usageFor,
+  type FingerprintAnomaly,
   type FingerprintEvidence,
+  type FingerprintRoute,
   type Tokens,
 } from "../../telemetry";
 
@@ -65,6 +67,7 @@ export function claudeTelemetry(
   observed: Set<string>,
   reasoning: FingerprintEvidence["reasoning"],
   groups: ReturnType<ClaudeUsageTotals["note"]>,
+  extra?: { route?: FingerprintRoute; inlineThinkMarkup?: boolean },
 ) {
   const actual = resultUsage.safeParse(result.usage).data;
   const model = observed.size === 1 ? [...observed][0] : null;
@@ -90,6 +93,9 @@ export function claudeTelemetry(
     usage.push(usageFor(model, main));
   }
   const expected = label(requested?.split("[", 1)[0]);
+  const anomalies: FingerprintAnomaly[] = [];
+  if (reasoning === "reasoning-present") anomalies.push("missing-thinking-signature");
+  if (extra?.inlineThinkMarkup && !reasoning) anomalies.push("inline-think-markup");
   const telemetry = turnTelemetry(
     "claude",
     "agent-sdk",
@@ -99,6 +105,11 @@ export function claudeTelemetry(
     observed,
     result.stop_reason,
     reasoning,
+    "turn",
+    {
+      ...(extra?.route && { route: extra.route }),
+      ...(anomalies.length > 0 && { anomalies }),
+    },
   );
   return { ...telemetry, id: z.uuid().safeParse(result.uuid).data ?? telemetry.id };
 }

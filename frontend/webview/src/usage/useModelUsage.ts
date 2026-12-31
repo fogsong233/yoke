@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type {
+  FingerprintSyncOutcome,
   FingerprintTarget,
   FingerprintUpdate,
   ProbeOutcome,
@@ -75,8 +76,14 @@ export function useModelFingerprint(
   const key = JSON.stringify([workspaceId, agentId, model]);
   const [passive, setPassive] = useState<{ key: string; update: FingerprintUpdate }>();
   const [probe, setProbe] = useState<{ key: string; outcome: ProbeOutcome | "running" }>();
+  const [syncState, setSyncState] = useState<{
+    key: string;
+    outcome: FingerprintSyncOutcome | "syncing";
+  }>();
   const active = useRef<AbortController | null>(null);
+  const activeSync = useRef<AbortController | null>(null);
   const cancel = useCallback(() => active.current?.abort(), []);
+  const cancelSync = useCallback(() => activeSync.current?.abort(), []);
   useEffect(() => {
     if (!available || !workspaceId || !agentId || !model) return;
     const controller = new AbortController();
@@ -101,9 +108,20 @@ export function useModelFingerprint(
     return () => {
       unsubscribe();
       controller.abort();
-      cancel();
+      const running = active.current;
+      active.current = null;
+      running?.abort();
+      const syncing = activeSync.current;
+      activeSync.current = null;
+      syncing?.abort();
+      setProbe((previous) =>
+        previous?.key === key && previous.outcome === "running" ? undefined : previous,
+      );
+      setSyncState((previous) =>
+        previous?.key === key && previous.outcome === "syncing" ? undefined : previous,
+      );
     };
-  }, [client, available, workspaceId, agentId, model, key, cancel]);
+  }, [client, available, workspaceId, agentId, model, key]);
   const detect = useCallback(() => {
     if (!available || !workspaceId || !agentId || !model || active.current) return;
     const controller = new AbortController();
@@ -117,11 +135,25 @@ export function useModelFingerprint(
         setProbe({ key, outcome });
       });
   }, [client, available, workspaceId, agentId, model, key]);
+  const syncBank = useCallback(() => {
+    if (!available || !workspaceId || !agentId || !model || activeSync.current) return;
+    const controller = new AbortController();
+    activeSync.current = controller;
+    setSyncState({ key, outcome: "syncing" });
+    void client.syncFingerprint({ workspaceId, agentId }, controller.signal).then((outcome) => {
+      if (activeSync.current !== controller) return;
+      activeSync.current = null;
+      setSyncState({ key, outcome });
+    });
+  }, [client, available, workspaceId, agentId, model, key]);
   return {
     available,
     passive: passive?.key === key ? passive.update : undefined,
     probe: probe?.key === key ? probe.outcome : undefined,
+    syncState: syncState?.key === key ? syncState.outcome : undefined,
     detect,
+    syncBank,
     cancel,
+    cancelSync,
   };
 }

@@ -1,5 +1,10 @@
-import type { ProbeTarget, ProbeOutcome } from "yoke-wire/protocol/usage";
-import { probeRemoteSession, UsagePanel } from "../../core/usage/panel";
+import type {
+  FingerprintSyncOutcome,
+  FingerprintTarget,
+  ProbeOutcome,
+  ProbeTarget,
+} from "yoke-wire/protocol/usage";
+import { probeRemoteSession, syncRemoteFingerprint, UsagePanel } from "../../core/usage/panel";
 import type { Libraries } from "../../core/libraries";
 import { ProjectPlugins } from "../../core/project/plugins";
 import { initializeTask } from "../../core/workspace/tasks";
@@ -46,7 +51,7 @@ import {
   effortLevelsForModel,
   type ModelOption,
 } from "yoke-wire/presets";
-import type { CommandInfo, StreamEvent } from "yoke-wire/protocol/session";
+import type { CommandInfo, SessionConfig, StreamEvent } from "yoke-wire/protocol/session";
 import type { GitInfo } from "yoke-wire/protocol/git";
 import { Host, HostRegistry } from "yoke-wire/protocol/host";
 import { resolveWorkspacePath } from "../repo/dirs";
@@ -854,8 +859,8 @@ export abstract class LocalWorkspaces {
   // Long-lived OAuth token (from `claude setup-token`) for a named account;
   // the env var takes precedence over the locally logged-in credentials in
   // the spawned session, which is exactly the multi-account switch we want.
-  private sessionEnv(model: string, account?: string) {
-    return sessionEnvironment(this.config, this.defaultAccount, model, account);
+  private sessionEnv(model: string, account?: string, backend?: SessionConfig["backend"]) {
+    return sessionEnvironment(this.config, this.defaultAccount, model, account, backend);
   }
   // Re-resolve credentials for every live session (after a config reload or a
   // default-account switch). Idle Claude sessions restart their query on the
@@ -1625,11 +1630,34 @@ export abstract class LocalWorkspaces {
       }),
       probe: (target: ProbeTarget, runId: string, signal: AbortSignal) =>
         this.probeWorkspace(target, runId, signal),
+      syncFingerprint: (
+        target: FingerprintTarget,
+        force: boolean | undefined,
+        runId: string,
+        signal: AbortSignal,
+      ) => this.syncWorkspaceFingerprint(target, force, runId, signal),
     };
   }
 
   protected usagePanel(libraries: () => Libraries | undefined) {
     return new UsagePanel(this.usageAccess(), libraries);
+  }
+
+  private async syncWorkspaceFingerprint(
+    target: FingerprintTarget,
+    force: boolean | undefined,
+    runId: string,
+    signal: AbortSignal,
+  ): Promise<FingerprintSyncOutcome> {
+    const workspace = this.workspaces.get(target.workspaceId);
+    if (!workspace || workspace.isArchived) return { status: "unsupported" };
+    const remote = this.remote(workspace.hostId);
+    if (remote) {
+      return syncRemoteFingerprint(remote, force, runId, signal);
+    }
+    const host = this.hostRegistry.get(workspace.hostId);
+    if (!host?.syncFingerprintData) return { status: "unsupported" };
+    return host.syncFingerprintData({ force }, signal);
   }
 
   private async probeWorkspace(
@@ -1638,17 +1666,42 @@ export abstract class LocalWorkspaces {
     signal: AbortSignal,
   ): Promise<ProbeOutcome> {
     const workspace = this.workspaces.get(target.workspaceId);
-    const model = workspace?.agents.get(target.agentId)?.info.model;
-    if (!workspace || workspace.isArchived || !model) return { status: "unsupported" };
+    const entry = workspace?.agents.get(target.agentId);
+    const model = entry?.info.model;
+    if (!workspace || workspace.isArchived || !entry || !model) return { status: "unsupported" };
     if (model !== target.expectedModel) return { status: "model-changed" };
+    const config = entry.session.getState().config;
+    const backend = config.backend ?? backendForModel(model, this.modelsForHost(workspace.hostId));
+    const effort = config.effort;
+    const fast = config.fast;
     const remote = this.remote(workspace.hostId);
-    if (remote) return probeRemoteSession(remote, target.agentId, model, runId, signal);
+    if (remote) {
+      return probeRemoteSession(remote, target.agentId, model, runId, signal, {
+        ...(target.count !== undefined && { count: target.count }),
+        ...(target.strict !== undefined && { strict: target.strict }),
+        backend,
+        effort,
+        fast,
+      });
+    }
     const host = this.hostRegistry.get(workspace.hostId);
-    const config = this.config.modelProbes;
-    const endpoint = config && Object.hasOwn(config, model) ? config[model] : undefined;
-    return host?.probeModel && endpoint
-      ? host.probeModel(endpoint, model, signal)
-      : { status: "unsupported" };
+    if (!host?.probeModel) return { status: "unsupported" };
+    const probes = this.config.modelProbes;
+    const endpoint = probes && Object.hasOwn(probes, model) ? probes[model] : undefined;
+    return host.probeModel(
+      {
+        agentId: target.agentId,
+        backend,
+        model,
+        effort,
+        fast,
+        providerEnv: this.sessionEnv(model, entry.info.account, backend),
+        endpoint,
+        ...(target.count !== undefined && { count: target.count }),
+        ...(target.strict !== undefined && { strict: target.strict }),
+      },
+      signal,
+    );
   }
 
   private makeCallbacks(): WorkspaceCallbacks {

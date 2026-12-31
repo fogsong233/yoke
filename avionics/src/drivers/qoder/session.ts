@@ -10,6 +10,8 @@ import { proxyEnv } from "../../proxy";
 import { sdkMcpServers, type NativeLaunch } from "../shared/launch";
 import type { Daemon } from "@qodercn-ai/qodercn-agent-sdk";
 import { qoderTelemetry } from "./telemetry";
+import { hasInlineThinkMarkup, inspectRoute } from "../../fingerprint/route";
+import { withTimeout } from "../../lifetime";
 
 async function startQoderDaemon(launch?: NativeLaunch) {
   if (process.env.VITEST && !launch?.executable) throw new Error("Missing Qoder replay");
@@ -54,10 +56,13 @@ async function startQoderDaemon(launch?: NativeLaunch) {
   );
 }
 
+const USAGE_TIMEOUT_MS = 30_000;
+const USAGE_TIMEOUT = "Qoder CN did not report usage in time";
+
 export async function readQoderUsage(launch?: NativeLaunch) {
   const daemon = await startQoderDaemon(launch);
   try {
-    return await daemon.getUsageInfo();
+    return await withTimeout(daemon.getUsageInfo(), USAGE_TIMEOUT_MS, USAGE_TIMEOUT);
   } finally {
     await daemon.stop();
   }
@@ -112,8 +117,12 @@ export class QoderSession extends EventEmitter {
   setLaunch(launch: NativeLaunch) {
     this.launch = launch;
   }
-  async ready() {
+  async ready(): Promise<void> {
     if ((this.constructor as typeof QoderSession).replay) return;
+    await this.acquire();
+  }
+  // Turns share one daemon until close, restart or the idle reaper retires it.
+  private async acquire(): Promise<Daemon> {
     const generation = this.daemonGeneration;
     const check = () => {
       if (generation !== this.daemonGeneration) throw new Error("Qoder startup was stopped");
@@ -122,7 +131,7 @@ export class QoderSession extends EventEmitter {
     if (previous) {
       const instance = await previous.catch(() => undefined);
       check();
-      if (instance?.state === "ready") return;
+      if (instance?.state === "ready") return instance;
       if (this.daemon === previous) {
         this.daemon = undefined;
         await instance?.stop().catch(() => {});
@@ -142,18 +151,30 @@ export class QoderSession extends EventEmitter {
         this.starts++;
       }
       this.reaper.refresh();
+      return instance;
     } catch (error) {
       if (this.daemon === next) await this.stopped().catch(() => {});
       throw error;
     }
   }
-  async stopped() {
+  private stopping?: Promise<void>;
+
+  async stopped(): Promise<void> {
     this.daemonGeneration++;
     this.verified = undefined;
     const daemon = this.daemon;
     this.daemon = undefined;
-    const instance = await daemon?.catch(() => undefined);
-    await instance?.stop();
+    if (!daemon) return this.stopping ?? Promise.resolve();
+    const stop = (async () => {
+      const instance = await daemon.catch(() => undefined);
+      await instance?.stop();
+    })();
+    this.stopping = stop;
+    try {
+      await stop;
+    } finally {
+      if (this.stopping === stop) this.stopping = undefined;
+    }
   }
   setModel(model: string) {
     this.config = { ...this.config, model };
@@ -170,16 +191,22 @@ export class QoderSession extends EventEmitter {
     s.usage = { ...state.usage };
     return s;
   }
+  // Like the other harnesses, abort ends the process too: hosts tear sessions down with it.
   abort() {
     this.active?.abort();
+    void this.stopped().catch(() => {});
   }
+  // An interrupt stops the turn and keeps the warm daemon for the next one.
   interrupt() {
     const running = this.isRunning;
-    this.abort();
+    this.active?.abort();
     return Promise.resolve(running);
   }
   async getUsageInfo() {
-    const info = await readQoderUsage(this.launch);
+    const warm = this.verified?.state === "ready" ? this.verified : undefined;
+    const info = warm
+      ? await withTimeout(warm.getUsageInfo(), USAGE_TIMEOUT_MS, USAGE_TIMEOUT)
+      : await readQoderUsage(this.launch);
     if (!info) return null;
     return {
       subscription_type: ["Qoder CN", info.userType].filter(Boolean).join(" "),
@@ -190,8 +217,8 @@ export class QoderSession extends EventEmitter {
 
   private async *run(prompt: string, abortController: AbortController) {
     const { query, tool, createSdkMcpServer } = await import("@qodercn-ai/qodercn-agent-sdk");
-    const { cwd, systemPrompt, model } = this.config;
-    const panel = this.panel;
+    const { cwd, systemPrompt, model, probeMode } = this.config;
+    const panel = probeMode ? null : this.panel;
     const tools = panel?.tools.map((t) =>
       tool(t.name, t.description, t.shape, async (args: Record<string, unknown>) => {
         try {
@@ -203,49 +230,56 @@ export class QoderSession extends EventEmitter {
     );
 
     if (abortController.signal.aborted) return;
-    if (this.daemon) await this.ready();
+    const daemon = await this.acquire();
     if (abortController.signal.aborted) return;
-    const retained = this.daemon;
-    const daemon = await (retained ??
-      this.reaper.start(
-        () => startQoderDaemon(this.launch),
-        () => !abortController.signal.aborted,
-      ));
-    try {
-      if (abortController.signal.aborted) return;
-      const q = query({
-        prompt,
-        options: {
-          daemon,
-          cwd,
-          abortController,
-          permissionMode: "bypassPermissions",
-          allowDangerouslySkipPermissions: true,
-          model: model?.slice("qoder/".length),
-          resume: this.sessionId ?? undefined,
-          includePartialMessages: true,
-          systemPrompt: {
-            type: "preset",
-            preset: "qodercli",
-            append: [systemPrompt, panel?.instructions].filter(Boolean).join("\n\n"),
-          },
-          mcpServers: tools
+    const q = query({
+      prompt,
+      options: {
+        daemon,
+        cwd,
+        abortController,
+        permissionMode: "bypassPermissions",
+        allowDangerouslySkipPermissions: true,
+        model: model?.startsWith("qoder/") ? model.slice("qoder/".length) : model,
+        resume: this.sessionId ?? undefined,
+        includePartialMessages: true,
+        systemPrompt: {
+          type: "preset",
+          preset: "qodercli",
+          append: [systemPrompt, panel?.instructions].filter(Boolean).join("\n\n"),
+        },
+        mcpServers: probeMode
+          ? undefined
+          : tools
             ? {
                 ...sdkMcpServers(this.launch?.mcpServers),
                 panel: createSdkMcpServer({ name: "panel", tools }),
               }
             : sdkMcpServers(this.launch?.mcpServers),
-          allowedTools: panel?.tools.map((t) => "mcp__panel__" + t.name),
-          disallowedTools: panel?.tools.some((t) => t.subagentRefusal) ? ["Agent"] : undefined,
-        },
-      });
-      try {
-        yield* q;
-      } finally {
-        await q.close();
-      }
+        allowedTools: probeMode ? [] : panel?.tools.map((t) => "mcp__panel__" + t.name),
+        disallowedTools: probeMode
+          ? [
+              "Agent",
+              "Bash",
+              "Edit",
+              "Write",
+              "MultiEdit",
+              "NotebookEdit",
+              "Read",
+              "Glob",
+              "Grep",
+              "WebFetch",
+              "WebSearch",
+            ]
+          : panel?.tools.some((t) => t.subagentRefusal)
+            ? ["Agent"]
+            : undefined,
+      },
+    });
+    try {
+      yield* q;
     } finally {
-      if (!retained) await daemon.stop();
+      await q.close();
     }
   }
   async send(message: string) {
@@ -282,6 +316,14 @@ export class QoderSession extends EventEmitter {
     let step = 0;
     const requestedModel = this.config.model;
     const observed = new Set<string>();
+    let reasoningObserved = false;
+    let replySample = "";
+    let inlineThinkMarkup = false;
+    const noteReply = (chunk: string) => {
+      if (inlineThinkMarkup || replySample.length >= 4096) return;
+      replySample += chunk.slice(0, 4096 - replySample.length);
+      if (hasInlineThinkMarkup(replySample)) inlineThinkMarkup = true;
+    };
     try {
       for await (const f of (this.constructor as typeof QoderSession).replay?.() ??
         this.run(message, controller)) {
@@ -294,20 +336,28 @@ export class QoderSession extends EventEmitter {
             { type?: string; text?: string; thinking?: string } | undefined;
           if (d?.type === "text_delta" && d.text) {
             streamed = true;
+            noteReply(d.text);
             send({ kind: "text_delta", content: d.text });
           }
-          if (d?.type === "thinking_delta" && d.thinking)
+          if (d?.type === "thinking_delta" && d.thinking) {
+            reasoningObserved = true;
             send({ kind: "thinking_delta", content: d.thinking });
+          }
         }
         if (f.type === "assistant" || f.type === "user") {
           if (f.type === "assistant" && f.message.model) observed.add(f.message.model);
           const blocks = f.message.content;
           if (!Array.isArray(blocks)) continue;
           for (const b of blocks) {
-            if (b.type === "thinking" && typeof b.thinking === "string")
+            if (b.type === "thinking" && typeof b.thinking === "string") {
+              reasoningObserved = true;
               send({ kind: "thinking", content: b.thinking });
+            }
             if (b.type === "text" && f.type === "assistant") {
-              if (!streamed) send({ kind: "text_delta", content: b.text ?? "" });
+              if (!streamed) {
+                noteReply(b.text ?? "");
+                send({ kind: "text_delta", content: b.text ?? "" });
+              }
               streamed = false;
             }
             if (b.type === "tool_use") {
@@ -340,7 +390,15 @@ export class QoderSession extends EventEmitter {
         }
         if (f.type === "result") {
           this.sessionId = f.session_id;
-          const telemetry = qoderTelemetry(f, requestedModel, observed);
+          const route = inspectRoute({
+            env: { ...process.env, ...this.launch?.runtimeEnv, ...this.config.providerEnv },
+            proxy: this.launch?.proxy,
+          });
+          const telemetry = qoderTelemetry(f, requestedModel, observed, {
+            route,
+            reasoning: reasoningObserved ? "reasoning-present" : null,
+            inlineThinkMarkup,
+          });
           const [tokens] = telemetry.usage;
           this.usage.input_tokens += tokens.inputTokens ?? 0;
           this.usage.output_tokens += tokens.outputTokens ?? 0;

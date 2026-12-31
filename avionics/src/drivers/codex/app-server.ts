@@ -49,6 +49,14 @@ export interface UserInput {
 
 export interface CodexThread {
   id: string;
+  model?: string;
+  modelProvider?: string;
+}
+
+export interface CodexThreadResponse {
+  thread: CodexThread;
+  model?: string;
+  modelProvider?: string;
 }
 
 export interface CodexTurn {

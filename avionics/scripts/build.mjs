@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { lstatSync, realpathSync, rmSync } from "node:fs";
+import { copyFileSync, lstatSync, mkdirSync, realpathSync, rmSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -23,4 +23,9 @@ const result = spawnSync(
   },
 );
 if (result.error) throw result.error;
+if (result.status === 0) {
+  const bridgeDest = join(output, "fingerprint", "lmfpd-bridge.mjs");
+  mkdirSync(join(output, "fingerprint"), { recursive: true });
+  copyFileSync(join(root, "src", "fingerprint", "lmfpd-bridge.mjs"), bridgeDest);
+}
 process.exitCode = result.status ?? 1;

@@ -284,98 +284,101 @@ it("queries the usage ledger across scopes, periods, metrics, costs, and wires l
       session={{ ...props.session, activeWs: active }}
     />,
   );
-  expect(sent.some((frame) => frame.type === "usage_query")).toBe(true);
-  expect(sent.some((frame) => frame.type === "fingerprint_get")).toBe(true);
+  try {
+    expect(sent.some((frame) => frame.type === "usage_query")).toBe(true);
+    expect(sent.some((frame) => frame.type === "fingerprint_get")).toBe(true);
 
-  fireEvent.click(screen.getByRole("button", { name: "Project" }));
-  fireEvent.change(screen.getByRole("combobox", { name: "Time range" }), {
-    target: { value: "7d" },
-  });
-  const latestQuery = [...sent]
-    .reverse()
-    .find(
-      (frame): frame is Extract<UsageRequest, { type: "usage_query" }> =>
-        frame.type === "usage_query",
-    );
-  expect(latestQuery?.scope).toEqual({ kind: "project", projectId: "proj-1" });
-  expect(latestQuery?.window).toBe("7d");
-
-  await act(async () => {
-    client.receive({
-      type: "usage_result",
-      requestId: latestQuery!.requestId,
-      result: {
-        window: { start: t1, end: t2 + 86_400_000, interval: "day", zone: "UTC" },
-        totals: makeTotals(1000, 500, 2000, 300, 400, 0.42, 1),
-        series: [
-          { start: t1, totals: makeTotals(400, 200, 1000, 100, 150, 0.18) },
-          { start: t2, totals: makeTotals(600, 300, 1000, 200, 250, 0.24, 1) },
-        ],
-        models: [
-          {
-            backend: "claude",
-            model: "claude-opus-5-5",
-            attribution: "observed",
-            totals: makeTotals(1000, 500, 2000, 300, 400, 0.42),
-          },
-          {
-            backend: "qoder",
-            model: "qoder/qmodel_latest",
-            attribution: "requested",
-            totals: makeTotals(null, null, null, null, null, null, 1),
-          },
-        ],
-        turns: [],
-        turnCount: 2,
-        unavailableHosts: ["offline-node"],
-      },
+    fireEvent.click(screen.getByRole("button", { name: "Project" }));
+    fireEvent.change(screen.getByRole("combobox", { name: "Time range" }), {
+      target: { value: "7d" },
     });
-    client.receive({
-      type: "fingerprint_passive",
-      workspaceId: "ws-1",
-      agentId: "agent-1",
-      model: "claude-opus-5-5",
-      timestamp: t2,
-      evidence: {
-        status: "consistent",
-        protocol: "agent-sdk",
-        observedModels: ["claude-opus-5-5"],
-        usageFields: ["inputTokens", "outputTokens"],
-        reasoning: "signature-present",
-        stopReason: "end_turn",
-      },
+    const latestQuery = [...sent]
+      .reverse()
+      .find(
+        (frame): frame is Extract<UsageRequest, { type: "usage_query" }> =>
+          frame.type === "usage_query",
+      );
+    expect(latestQuery?.scope).toEqual({ kind: "project", projectId: "proj-1" });
+    expect(latestQuery?.window).toBe("7d");
+
+    await act(async () => {
+      client.receive({
+        type: "usage_result",
+        requestId: latestQuery!.requestId,
+        result: {
+          window: { start: t1, end: t2 + 86_400_000, interval: "day", zone: "UTC" },
+          totals: makeTotals(1000, 500, 2000, 300, 400, 0.42, 1),
+          series: [
+            { start: t1, totals: makeTotals(400, 200, 1000, 100, 150, 0.18) },
+            { start: t2, totals: makeTotals(600, 300, 1000, 200, 250, 0.24, 1) },
+          ],
+          models: [
+            {
+              backend: "claude",
+              model: "claude-opus-5-5",
+              attribution: "observed",
+              totals: makeTotals(1000, 500, 2000, 300, 400, 0.42),
+            },
+            {
+              backend: "qoder",
+              model: "qoder/qmodel_latest",
+              attribution: "requested",
+              totals: makeTotals(null, null, null, null, null, null, 1),
+            },
+          ],
+          turns: [],
+          turnCount: 2,
+          unavailableHosts: ["offline-node"],
+        },
+      });
+      client.receive({
+        type: "fingerprint_passive",
+        workspaceId: "ws-1",
+        agentId: "agent-1",
+        model: "claude-opus-5-5",
+        timestamp: t2,
+        evidence: {
+          status: "consistent",
+          protocol: "agent-sdk",
+          observedModels: ["claude-opus-5-5"],
+          usageFields: ["inputTokens", "outputTokens"],
+          reasoning: "signature-present",
+          stopReason: "end_turn",
+        },
+      });
+      await Promise.resolve();
     });
-    await Promise.resolve();
-  });
 
-  expect(screen.getByText("3,800")).toBeTruthy();
-  expect(screen.getByText("$0.42")).toBeTruthy();
-  expect(screen.getByText("1 model records without a reference price")).toBeTruthy();
-  expect(screen.getByText("1 offline devices omitted")).toBeTruthy();
+    expect(screen.getByText("3,800")).toBeTruthy();
+    expect(screen.getByText("$0.42")).toBeTruthy();
+    expect(screen.getByText("1 model records without a reference price")).toBeTruthy();
+    expect(screen.getByText("1 offline devices omitted")).toBeTruthy();
 
-  const graph = screen.getByRole("slider");
-  expect(graph.getAttribute("aria-valuetext")).toContain("2,100");
-  fireEvent.keyDown(graph, { key: "ArrowLeft" });
-  expect(graph.getAttribute("aria-valuetext")).toContain("1,700");
+    const graph = screen.getByRole("slider");
+    expect(graph.getAttribute("aria-valuetext")).toContain("2,100");
+    fireEvent.keyDown(graph, { key: "ArrowLeft" });
+    expect(graph.getAttribute("aria-valuetext")).toContain("1,700");
 
-  fireEvent.change(screen.getByRole("combobox", { name: "Token metric" }), {
-    target: { value: "reasoningTokens" },
-  });
-  expect(screen.getByRole("slider").getAttribute("aria-valuetext")).toContain("250");
+    fireEvent.change(screen.getByRole("combobox", { name: "Token metric" }), {
+      target: { value: "reasoningTokens" },
+    });
+    expect(screen.getByRole("slider").getAttribute("aria-valuetext")).toContain("250");
 
-  fireEvent.click(screen.getByRole("button", { name: "claude-opus-5-5" }));
-  expect(screen.getByText("1,000")).toBeTruthy();
-  expect(screen.getByText("2,000")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "claude-opus-5-5" }));
+    expect(screen.getByText("1,000")).toBeTruthy();
+    expect(screen.getByText("2,000")).toBeTruthy();
 
-  expect(screen.getByText("Structurally consistent")).toBeTruthy();
-  const detectButton = screen.getByRole<HTMLButtonElement>("button", {
-    name: "Check API endpoint",
-  });
-  expect(detectButton.disabled).toBe(false);
-  fireEvent.click(detectButton);
-  expect(sent.at(-1)?.type).toBe("fingerprint_run");
-  view.unmount();
-  client.disconnect();
+    expect(screen.getByText("Structurally consistent")).toBeTruthy();
+    const detectButton = screen.getByRole<HTMLButtonElement>("button", {
+      name: "Check model",
+    });
+    expect(detectButton.disabled).toBe(false);
+    fireEvent.click(detectButton);
+    expect(sent.at(-1)?.type).toBe("fingerprint_run");
+  } finally {
+    view.unmount();
+    client.disconnect();
+  }
 });
 
 it("remembers scope, period and metric after remounting without a project", () => {

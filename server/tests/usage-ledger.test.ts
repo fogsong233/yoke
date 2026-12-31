@@ -115,3 +115,55 @@ it("round-trips a maximum-length model override and applies a device override at
   });
   expect(result.turns[0]).not.toHaveProperty("devicePricing");
 });
+
+it("reads legacy rows without route or anomalies alongside rows that include both", () => {
+  using db = new DatabaseSync(":memory:");
+  const ledger = new UsageLedger((sql, ...args) => db.prepare(sql).all(...args));
+  const legacyId = "6e4a8c32-1111-4444-8888-2d89b898ba07";
+  db.prepare("INSERT INTO usage_ledger VALUES (?, ?, ?, ?, ?, ?, ?)").run(
+    legacyId,
+    "workspace",
+    null,
+    "agent",
+    turn.requestedModel,
+    timestamp,
+    JSON.stringify({ ...turn, id: legacyId }),
+  );
+  const enrichedId = "6e4a8c32-2222-4444-8888-2d89b898ba07";
+  const enriched: TurnTelemetry = {
+    ...turn,
+    id: enrichedId,
+    timestamp: timestamp + 1,
+    fingerprint: {
+      ...turn.fingerprint,
+      status: "mismatch",
+      route: {
+        kind: "custom-endpoint",
+        endpointOrigin: "https://relay.example",
+        reportedProvider: "relay",
+      },
+      anomalies: ["inline-think-markup"],
+    },
+  };
+  ledger.record("workspace", null, "agent", enriched);
+  const window = usageWindow("today", timestamp + 10);
+  const rows = ledger.read({ kind: "session", workspaceId: "workspace", agentId: "agent" }, window);
+  expect(rows).toHaveLength(2);
+  expect(rows[0].fingerprint.route).toEqual({
+    kind: "custom-endpoint",
+    endpointOrigin: "https://relay.example",
+    reportedProvider: "relay",
+  });
+  expect(rows[0].fingerprint.anomalies).toEqual(["inline-think-markup"]);
+  expect(rows[1].fingerprint.route).toBeUndefined();
+  expect(rows[1].fingerprint.anomalies).toBeUndefined();
+  expect(
+    ledger.latest({ workspaceId: "workspace", agentId: "agent" }, turn.requestedModel!),
+  ).toMatchObject({
+    evidence: {
+      status: "mismatch",
+      route: { kind: "custom-endpoint", endpointOrigin: "https://relay.example" },
+      anomalies: ["inline-think-markup"],
+    },
+  });
+});

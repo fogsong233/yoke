@@ -16,12 +16,19 @@ import {
   fingerprintUpdate,
   usageLibraryRequest,
   usageResult,
+  type FingerprintSyncOutcome,
   type FingerprintTarget,
   type ProbeOutcome,
   type ProbeTarget,
   type UsageDelivery,
 } from "yoke-wire/protocol/usage";
-import { parsePassive, requestProbe } from "./usage/panel";
+import {
+  PROBE_RPC_TIMEOUT_MS,
+  SYNC_RPC_TIMEOUT_MS,
+  parsePassive,
+  requestProbe,
+  requestSync,
+} from "./usage/panel";
 import {
   libraryDevice,
   libraryDeviceId,
@@ -600,9 +607,13 @@ export class Libraries {
       },
     };
   }
-  private async usageRequest(o: Owner, body: ReturnType<typeof usageLibraryRequest.parse>) {
+  private async usageRequest(
+    o: Owner,
+    body: ReturnType<typeof usageLibraryRequest.parse>,
+    timeoutMs?: number,
+  ) {
     if (!this.online(o)) throw new DeviceUnavailable(503);
-    const response = await o.host.request("usage_library", { id: o.library, body });
+    const response = await o.host.request("usage_library", { id: o.library, body }, timeoutMs);
     if (!this.online(o)) throw new DeviceUnavailable(503);
     return response;
   }
@@ -647,7 +658,40 @@ export class Libraries {
     const owner = this.owner(target.workspaceId);
     if (!owner || !this.online(owner)) return Promise.resolve({ status: "offline" });
     return requestProbe(
-      () => this.usageRequest(owner, { type: "fingerprint_run", ...target, runId }),
+      () =>
+        this.usageRequest(
+          owner,
+          { type: "fingerprint_run", ...target, runId },
+          PROBE_RPC_TIMEOUT_MS,
+        ),
+      () =>
+        owner.host.channel.notify("usage_library", {
+          id: owner.library,
+          body: { type: "fingerprint_cancel", runId },
+        }),
+      signal,
+    );
+  }
+  syncFingerprint(
+    target: FingerprintTarget,
+    force: boolean | undefined,
+    runId: string,
+    signal: AbortSignal,
+  ): Promise<FingerprintSyncOutcome> {
+    const owner = this.owner(target.workspaceId);
+    if (!owner || !this.online(owner)) return Promise.resolve({ status: "offline" });
+    return requestSync(
+      () =>
+        this.usageRequest(
+          owner,
+          {
+            type: "fingerprint_sync",
+            ...target,
+            runId,
+            ...(force !== undefined && { force }),
+          },
+          SYNC_RPC_TIMEOUT_MS,
+        ),
       () =>
         owner.host.channel.notify("usage_library", {
           id: owner.library,

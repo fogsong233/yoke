@@ -57,6 +57,7 @@ function nodeAgent(node: NodeConfig) {
 
 export class ExecutionNode {
   private readonly probes = new Map<string, AbortController>();
+  private readonly fingerprintSyncs = new Map<string, AbortController>();
   private usageCenter = "";
   private usageReady = false;
   private usageFlight?: Channel;
@@ -517,21 +518,49 @@ export class ExecutionNode {
         const request = probeNodeRequest.parse(data);
         if (request.type === "fingerprint_cancel") {
           this.probes.get(request.runId)?.abort();
+          this.fingerprintSyncs.get(request.runId)?.abort();
           return;
+        }
+        if (request.type === "fingerprint_sync") {
+          if (!this.host.syncFingerprintData) return { status: "unsupported" };
+          if (this.fingerprintSyncs.size) return { status: "busy" };
+          const controller = new AbortController();
+          this.fingerprintSyncs.set(request.runId, controller);
+          return this.host
+            .syncFingerprintData(
+              { force: request.force },
+              AbortSignal.any([controller.signal, this.transferScope.signal]),
+            )
+            .finally(() => this.fingerprintSyncs.delete(request.runId));
         }
         const config = this.sessions.get(request.id)?.s.getState().config;
         const endpoint = Object.hasOwn(this.config.modelProbes ?? {}, request.model)
           ? this.config.modelProbes?.[request.model]
           : undefined;
         if (config?.model && config.model !== request.model) return { status: "model-changed" };
-        if (!config?.model || !endpoint || !this.host.probeModel) return { status: "unsupported" };
+        const backend = config?.backend ?? request.backend;
+        if (!this.host.probeModel || (!endpoint && !backend)) return { status: "unsupported" };
         if (this.probes.size) return { status: "busy" };
         const controller = new AbortController();
         this.probes.set(request.runId, controller);
+        const providerEnv =
+          config?.providerEnv ??
+          (backend
+            ? sessionEnvironment(this.config, this.account, request.model, undefined, backend)
+            : undefined);
         return this.host
           .probeModel(
-            endpoint,
-            request.model,
+            {
+              agentId: request.id,
+              backend,
+              model: request.model,
+              effort: request.effort ?? config?.effort,
+              fast: request.fast ?? config?.fast,
+              providerEnv,
+              endpoint,
+              ...(request.count !== undefined && { count: request.count }),
+              ...(request.strict !== undefined && { strict: request.strict }),
+            },
             AbortSignal.any([controller.signal, this.transferScope.signal]),
           )
           .finally(() => this.probes.delete(request.runId));

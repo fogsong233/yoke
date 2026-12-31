@@ -1,5 +1,6 @@
-import { spawn } from "child_process";
+import { spawn, execFile } from "child_process";
 import { Socket } from "node:net";
+import { win32 } from "node:path";
 import { createInterface } from "node:readline";
 
 import type { RpcMessage, Transport } from "../transport/json-rpc";
@@ -10,6 +11,15 @@ interface ProcessOptions {
   versioned?: boolean;
   label?: string;
   onStderr?: (chunk: string) => void;
+}
+
+const taskkill = win32.join(process.env.SystemRoot ?? "C:\\Windows", "System32", "taskkill.exe");
+
+// Harness children (shells, MCP servers, helpers) would otherwise outlive a forced stop.
+function killWindowsTree(pid: number, fallback: () => void): void {
+  execFile(taskkill, ["/PID", String(pid), "/T", "/F"], { windowsHide: true }, (error) => {
+    if (error) fallback();
+  });
 }
 
 export function spawnJsonRpc(
@@ -114,12 +124,17 @@ export function spawnJsonRpc(
         return;
       }
       if (child.pid === undefined) return;
+      const pid = child.pid;
       // EOF lets an idle harness flush its session and stop its own helpers.
-      // On Windows SIGTERM terminates the native process immediately.
-      if (!graceful) child.kill("SIGTERM");
+      // On Windows TerminateProcess stops only the harness, so a forced stop takes its tree.
+      const kill = (signal: "SIGTERM" | "SIGKILL") => {
+        if (process.platform === "win32") killWindowsTree(pid, () => child.kill(signal));
+        else child.kill(signal);
+      };
+      if (!graceful) kill("SIGTERM");
       const timer = setTimeout(() => {
         if (child.exitCode !== null || child.signalCode !== null) return;
-        child.kill("SIGKILL");
+        kill("SIGKILL");
       }, 5_000);
       timer.unref();
       void exited.then(() => clearTimeout(timer));

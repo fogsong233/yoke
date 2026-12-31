@@ -24,6 +24,19 @@ const modelUsage = tokens.extend({
   model: id.nullable(),
   completeness: z.enum(["complete", "partial", "unavailable"]),
 });
+export const fingerprintRoute = z.object({
+  kind: z.enum(["default", "custom-endpoint", "proxied", "custom-and-proxied"]),
+  endpointOrigin: id.optional(),
+  proxied: z.boolean().optional(),
+  reportedProvider: id.optional(),
+});
+export type FingerprintRoute = z.infer<typeof fingerprintRoute>;
+export const fingerprintAnomaly = z.enum([
+  "inline-think-markup",
+  "missing-thinking-signature",
+  "model-id-mismatch",
+]);
+export type FingerprintAnomaly = z.infer<typeof fingerprintAnomaly>;
 export const fingerprintEvidence = z.object({
   status: z.enum(["consistent", "mismatch", "inconclusive", "unchecked"]),
   protocol: z.enum([
@@ -39,6 +52,8 @@ export const fingerprintEvidence = z.object({
   usageFields: z.array(tokenField).max(5),
   reasoning: z.enum(["signature-present", "reasoning-present"]).nullable(),
   stopReason: id.nullable(),
+  route: fingerprintRoute.optional(),
+  anomalies: z.array(fingerprintAnomaly).max(8).optional(),
 });
 export const turnTelemetry = z.object({
   id: z.uuid(),
@@ -152,7 +167,11 @@ export type UsageResult = z.infer<typeof usageResult>;
 
 export const fingerprintTarget = z.object({ workspaceId: id, agentId: id });
 export type FingerprintTarget = z.infer<typeof fingerprintTarget>;
-const probeTarget = fingerprintTarget.extend({ expectedModel: id });
+const probeTarget = fingerprintTarget.extend({
+  expectedModel: id,
+  count: z.int().min(1).max(3).optional(),
+  strict: z.boolean().optional(),
+});
 export type ProbeTarget = z.infer<typeof probeTarget>;
 export const fingerprintUpdate = fingerprintTarget.extend({
   type: z.literal("fingerprint_passive"),
@@ -180,11 +199,69 @@ export const probeEndpoint = z.strictObject({
   api_model: id.optional(),
 });
 export type ProbeEndpoint = z.infer<typeof probeEndpoint>;
+const dubiasCandidate = z.object({
+  model: id,
+  displayName: id,
+  family: id,
+  familyName: id,
+  score: z.number().finite(),
+  probability: z.number().min(0).max(1).nullable(),
+});
+const dubiasDiagnostic = z.object({
+  index: count,
+  parsedNumbers: count,
+  minimumNumbers: count,
+  accepted: z.boolean(),
+  rawOutOfRangeCount: count,
+});
+export const dubiasClaimVerdict = z.enum([
+  "matched",
+  "matched-low-confidence",
+  "mismatched",
+  "mismatched-low-confidence",
+  "partial-match",
+  "partial-mismatch",
+  "out-of-bank",
+  "replay",
+  "not-model",
+  "unscorable",
+]);
+export type DubiasClaimVerdict = z.infer<typeof dubiasClaimVerdict>;
+export const dubiasAnalysis = z.object({
+  builtAt: id,
+  bankModelCount: count,
+  decision: z.enum(["scored", "partial", "unscorable", "not_model"]),
+  prediction: z.string().max(200),
+  predictionName: z.string().max(200),
+  familyPrediction: z.string().max(200),
+  familyPredictionName: z.string().max(200),
+  probability: z.number().min(0).max(1).nullable(),
+  probabilityStatus: z.enum(["unavailable", "reference_calibrated"]),
+  rankingScore: z.number().finite().nullable(),
+  usedOutputs: count,
+  totalChallenges: z.int().min(1).max(3),
+  strict: z.boolean(),
+  replayDetected: z.boolean(),
+  anomalousSamples: z.array(z.int().min(1).max(3)).max(3).optional(),
+  autocorrelation: z.number().finite().nullable(),
+  smallStepShare: z.number().finite().nullable(),
+  modelLike: z.boolean().nullable(),
+  claimVerdict: dubiasClaimVerdict,
+  claimedInBank: z.boolean(),
+  claimedRank: z.int().min(1).nullable(),
+  claimedProbability: z.number().min(0).max(1).nullable(),
+  candidates: z.array(dubiasCandidate).max(5),
+  diagnostics: z.array(dubiasDiagnostic).max(3),
+});
+export type DubiasAnalysisSummary = z.infer<typeof dubiasAnalysis>;
 export const probeReport = z.object({
+  mode: z.enum(["harness", "endpoint"]).optional(),
   endpoint: id,
   model: id,
-  confidence: z.enum(["low", "moderate"]),
+  route: fingerprintRoute.optional(),
+  confidence: z.enum(["low", "moderate", "high"]),
   evidence: fingerprintEvidence,
+  dubias: dubiasAnalysis.optional(),
   dimensions: z
     .array(
       z.object({
@@ -195,11 +272,18 @@ export const probeReport = z.object({
           "reasoning",
           "output-bound",
           "exact-reply",
+          "route-origin",
+          "think-markup",
+          "signature-validation",
+          "sequence-yield",
+          "dubias-ranking",
+          "dubias-sequence",
+          "dubias-replay",
         ]),
         status: z.enum(["match", "mismatch", "unavailable"]),
       }),
     )
-    .max(6),
+    .max(16),
 });
 export type ProbeReport = z.infer<typeof probeReport>;
 export const probeOutcome = z.discriminatedUnion("status", [
@@ -219,6 +303,27 @@ export const probeOutcome = z.discriminatedUnion("status", [
   }),
 ]);
 export type ProbeOutcome = z.infer<typeof probeOutcome>;
+export const fingerprintSyncOutcome = z.discriminatedUnion("status", [
+  z.object({
+    status: z.literal("synced"),
+    builtAt: id,
+    modelCount: count,
+    updated: z.boolean(),
+    source: z.string().min(1).max(512),
+  }),
+  z.object({
+    status: z.enum([
+      "unsupported",
+      "cancelled",
+      "timeout",
+      "busy",
+      "offline",
+      "failed",
+      "forbidden",
+    ]),
+  }),
+]);
+export type FingerprintSyncOutcome = z.infer<typeof fingerprintSyncOutcome>;
 export const usageClientRequest = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("usage_query"),
@@ -228,6 +333,11 @@ export const usageClientRequest = z.discriminatedUnion("type", [
   }),
   fingerprintTarget.extend({ type: z.literal("fingerprint_get"), requestId: z.uuid() }),
   probeTarget.extend({ type: z.literal("fingerprint_run"), requestId: z.uuid() }),
+  fingerprintTarget.extend({
+    type: z.literal("fingerprint_sync"),
+    requestId: z.uuid(),
+    force: z.boolean().optional(),
+  }),
   z.object({ type: z.literal("fingerprint_cancel"), requestId: z.uuid() }),
 ]);
 export const usageClientTypes = new Set<string>(
@@ -250,6 +360,11 @@ export const usageClientReply = z.discriminatedUnion("type", [
     requestId: z.uuid(),
     outcome: probeOutcome,
   }),
+  fingerprintTarget.extend({
+    type: z.literal("fingerprint_sync_result"),
+    requestId: z.uuid(),
+    outcome: fingerprintSyncOutcome,
+  }),
 ]);
 export const usageReplyTypes = new Set<string>(
   usageClientReply.options.map((s) => s.shape.type.value),
@@ -260,9 +375,30 @@ export const usageLibraryRequest = z.discriminatedUnion("type", [
   z.object({ type: z.literal("usage_query"), scope: usageScope, window: usagePeriod, now: stamp }),
   fingerprintTarget.extend({ type: z.literal("fingerprint_get") }),
   probeTarget.extend({ type: z.literal("fingerprint_run"), runId: z.uuid() }),
+  fingerprintTarget.extend({
+    type: z.literal("fingerprint_sync"),
+    runId: z.uuid(),
+    force: z.boolean().optional(),
+  }),
   z.object({ type: z.literal("fingerprint_cancel"), runId: z.uuid() }),
 ]);
+const probeBackend = z.enum([...builtinHarnessIds, "acp"]);
 export const probeNodeRequest = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("fingerprint_run"), id, model: id, runId: z.uuid() }),
+  z.object({
+    type: z.literal("fingerprint_run"),
+    id,
+    model: id,
+    runId: z.uuid(),
+    count: z.int().min(1).max(3).optional(),
+    strict: z.boolean().optional(),
+    backend: probeBackend.optional(),
+    effort: id.optional(),
+    fast: z.boolean().optional(),
+  }),
+  z.object({
+    type: z.literal("fingerprint_sync"),
+    runId: z.uuid(),
+    force: z.boolean().optional(),
+  }),
   z.object({ type: z.literal("fingerprint_cancel"), runId: z.uuid() }),
 ]);

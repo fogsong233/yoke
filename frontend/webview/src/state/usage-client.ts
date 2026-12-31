@@ -1,6 +1,7 @@
 import {
   usageClientReply,
   usageReplyTypes,
+  type FingerprintSyncOutcome,
   type FingerprintTarget,
   type FingerprintUpdate,
   type ProbeOutcome,
@@ -99,17 +100,26 @@ export class UsageClient {
       };
       const stop = (reason: "cancelled" | "timeout") => {
         try {
-          if (request.type === "fingerprint_run" && this.send === send) {
+          if (
+            (request.type === "fingerprint_run" || request.type === "fingerprint_sync") &&
+            this.send === send
+          ) {
             send({ type: "fingerprint_cancel", requestId });
           }
         } catch {
-          // The server cancels a manual probe when its socket closes.
+          // The server cancels an in-flight probe or sync when its socket closes.
         } finally {
           finish(reason);
         }
       };
       const cancel = () => stop("cancelled");
-      const timer = setTimeout(() => stop("timeout"), 20_000);
+      const timeoutMs =
+        request.type === "fingerprint_run"
+          ? 190_000
+          : request.type === "fingerprint_sync"
+            ? 130_000
+            : 20_000;
+      const timer = setTimeout(() => stop("timeout"), timeoutMs);
       this.pending.set(requestId, finish);
       signal.addEventListener("abort", cancel, { once: true });
       try {
@@ -147,6 +157,27 @@ export class UsageClient {
     );
     if (typeof reply === "string") return { status: reply };
     return reply.type === "fingerprint_report" &&
+      reply.workspaceId === target.workspaceId &&
+      reply.agentId === target.agentId
+      ? reply.outcome
+      : { status: "failed" };
+  }
+  async syncFingerprint(
+    target: FingerprintTarget,
+    signal: AbortSignal,
+    force?: boolean,
+  ): Promise<FingerprintSyncOutcome> {
+    const reply = await this.request(
+      {
+        type: "fingerprint_sync",
+        requestId: requestId(),
+        ...target,
+        ...(force !== undefined && { force }),
+      },
+      signal,
+    );
+    if (typeof reply === "string") return { status: reply };
+    return reply.type === "fingerprint_sync_result" &&
       reply.workspaceId === target.workspaceId &&
       reply.agentId === target.agentId
       ? reply.outcome
