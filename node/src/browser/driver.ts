@@ -326,7 +326,10 @@ function launchChrome(
       "--no-first-run",
       "--no-default-browser-check",
       "--window-size=1280,720",
-      ...(connection.headless ? ["--headless"] : []),
+      ...(connection.headless ? ["--headless", "--disable-background-networking"] : []),
+      ...(connection.headless && process.platform === "linux"
+        ? ["--disable-gpu", "--disable-dev-shm-usage", "--password-store=basic"]
+        : []),
       "about:blank",
     ],
     { stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"], windowsHide: true },

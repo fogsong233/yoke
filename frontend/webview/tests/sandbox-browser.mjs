@@ -188,7 +188,7 @@ function host(source, bundle, framePath) {
 for (const name of ["Edge", "Firefox"]) {
   test(
     name + " renders the approved DOM and denies outbound connections",
-    { timeout: 60_000 },
+    { timeout: 90_000 },
     async (t) => {
       const outbound = [];
       const requests = [];

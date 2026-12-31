@@ -24,12 +24,21 @@ function launchBrowser(name, args, profile, t, options) {
   });
   const closed = once(child, "close");
   t.after(async () => {
-    if (child.pid && child.exitCode === null && child.signalCode === null) child.kill();
-    try {
+    if (child.pid && child.exitCode === null && child.signalCode === null) {
+      child.kill();
+      const escalate = setTimeout(() => {
+        if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+      }, 5000);
+      escalate.unref();
+      try {
+        await closed;
+      } finally {
+        clearTimeout(escalate);
+      }
+    } else {
       await closed;
-    } finally {
-      await rm(profile, { recursive: true, force: true, maxRetries: 5 });
     }
+    await rm(profile, { recursive: true, force: true, maxRetries: 5 });
   });
   return { child, closed };
 }
@@ -44,7 +53,7 @@ async function remoteSocket(browser, profile, t) {
         "--headless=new",
         "--disable-background-networking",
         "--no-first-run",
-        ...(!windows ? ["--password-store=basic"] : []),
+        ...(!windows ? ["--disable-gpu", "--disable-dev-shm-usage", "--password-store=basic"] : []),
         "--remote-debugging-port=0",
         "--user-data-dir=" + profile,
         "about:blank",
@@ -62,11 +71,11 @@ async function remoteSocket(browser, profile, t) {
     env: edge ? process.env : { ...process.env, MOZ_REMOTE_ALLOW_SYSTEM_ACCESS: "1" },
   });
   const endpoint = await new Promise((resolve, reject) => {
-    const deadline = setTimeout(
-      () => reject(new Error(browser + " remote endpoint timed out")),
-      25_000,
-    );
     let buffer = "";
+    const deadline = setTimeout(() => {
+      const detail = buffer.trim().slice(-400);
+      reject(new Error(browser + " remote endpoint timed out" + (detail ? ": " + detail : "")));
+    }, 45_000);
     const expectLine = edge
       ? /DevTools listening on (ws:\/\/\S+)/
       : /WebDriver BiDi listening on (ws:\/\/\S+)/;
