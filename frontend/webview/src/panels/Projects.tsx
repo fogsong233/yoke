@@ -72,7 +72,7 @@ export function Projects({
               {project.archivedAt == null && (
                 <Tool
                   icon="plus"
-                  label={uiText("newConversationInParameter", { arg1: project.name })}
+                  label={uiText("newWorkerInProject", { name: project.name })}
                   disabled={!connected}
                   onClick={() => start(project)}
                 />

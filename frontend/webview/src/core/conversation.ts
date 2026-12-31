@@ -1,5 +1,14 @@
 import type { HostInfo, ModelOption, Project, Workspace } from "../state/useServer";
 
+export function projectDevices(project: Project | undefined, hosts: HostInfo[]) {
+  const owner = project?.libraryHostId;
+  return owner && !hosts.some((host) => host.id === owner && host.connected) ? [] : hosts;
+}
+
+export function workspaceLibraryHost(workspace: Workspace) {
+  return workspace.libraryHostId ?? (workspace.portable ? workspace.hostId : undefined);
+}
+
 export function workerDevices(
   project: Project | undefined,
   workspaces: Workspace[],
@@ -11,10 +20,8 @@ export function workerDevices(
   if (!project?.taskProject || project.archivedAt || !lead || lead.archivedAt)
     return { devices: [], preferred: undefined };
   return {
-    devices: lead.portable
-      ? hosts.filter((h) => h.id === lead.hostId)
-      : hosts.filter((h) => !workspaces.some((w) => w.portable && w.hostId === h.id)),
-    preferred: lead.portable ? lead.hostId : (project.hostId ?? lead.hostId),
+    devices: projectDevices(project, hosts).filter((host) => host.connected && host.taskChat),
+    preferred: project.hostId ?? lead.hostId,
   };
 }
 
@@ -32,8 +39,9 @@ export function workspaceConversation(workspace: Workspace) {
   const { id, name, hostId, cwd, agents, messages, archivedAt, projectLink } = workspace;
   const execution = { hostId, cwd } as const;
   // A center-owned conversation can also execute on a remote device.
-  const record = workspace.portable
-    ? ({ kind: "node", hostId } as const)
+  const libraryHost = workspaceLibraryHost(workspace);
+  const record = libraryHost
+    ? ({ kind: "node", hostId: libraryHost } as const)
     : ({ kind: "center" } as const);
   return {
     id,

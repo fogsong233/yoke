@@ -41,7 +41,10 @@ export function useWorkspaceControllers(
     !!conversation &&
     !device &&
     (conversation.execution.hostId !== "local" || server.hosts.length > 0);
-  const portableOffline = conversation?.record.kind === "node" && !device?.connected;
+  const record = conversation?.record;
+  const portableOffline =
+    record?.kind === "node" &&
+    !server.hosts.some((host) => host.id === record.hostId && host.connected);
   const [notice, notify] = useState<string | null>(null);
   useEffect(() => {
     if (drafts.failed) notify(uiText("browserStorageUnavailableYourLatestDraftMay"));

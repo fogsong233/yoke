@@ -83,7 +83,7 @@ it("switches projects inline or opens the remembered conversation in a new tab",
   );
   fireEvent.click(screen.getByRole("button", { name: "Pin Design" }));
   expect(pin).toHaveBeenCalledWith(active.key);
-  fireEvent.click(screen.getByRole("button", { name: "New conversation in Design" }));
+  fireEvent.click(screen.getByRole("button", { name: "New worker in Design" }));
   expect(start).toHaveBeenCalledWith(project);
   fireEvent.click(screen.getByRole("button", { name: /Design board/i }));
   expect(board).toHaveBeenCalledWith(project.id);

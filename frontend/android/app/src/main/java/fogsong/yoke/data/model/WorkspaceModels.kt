@@ -160,7 +160,9 @@ internal data class WorkspaceInfo(
     val messagesLoaded: Boolean = false,
     val loadingOlder: Boolean = false,
     val view: WorkspaceView? = null,
+    val libraryHostId: String? = null,
 ) {
+    val recordHostId: String? get() = libraryHostId ?: hostId.takeIf { portable }
     val isArchived: Boolean get() = archivedAt != null && archivedAt > 0L
     val isBusy: Boolean get() = agents.any { it.busy || it.state == RunState.WORKING }
     val defaultAgent: AgentInfo? get() = agents.firstOrNull { it.isDefault } ?: agents.firstOrNull()
@@ -176,6 +178,7 @@ internal data class WorkspaceInfo(
                 project = obj.optString("project"),
                 hostId = obj.optString("hostId", "local"),
                 portable = obj.optBoolean("portable", false),
+                libraryHostId = obj.optStringOrNull("libraryHostId"),
                 cwd = obj.optString("cwd"),
                 git = GitInfo.parse(obj.optJSONObject("git")),
                 pr = PrInfo.parse(obj.optJSONObject("pr")),
@@ -371,6 +374,7 @@ internal data class ProjectInfo(
     val objectives: List<ObjectiveInfo> = emptyList(),
     val taskProject: Boolean = false,
     val folders: List<ProjectFolder> = emptyList(),
+    val libraryHostId: String? = null,
 ) {
     val allFolders: List<ProjectFolder>
         get() = if (root.isEmpty()) emptyList() else listOf(ProjectFolder(hostId ?: "local", root)) + folders
@@ -391,6 +395,7 @@ internal data class ProjectInfo(
                 objectives = obj.optJSONArray("objectives")?.toObjects(ObjectiveInfo::parse).orEmpty(),
                 taskProject = obj.optBoolean("taskProject", false),
                 folders = obj.optJSONArray("folders")?.toObjects(ProjectFolder::parse).orEmpty(),
+                libraryHostId = obj.optStringOrNull("libraryHostId"),
             )
         }
     }

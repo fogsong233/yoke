@@ -254,7 +254,7 @@ export function CreateWorkspaceDialog({
             ? uiText("newProject")
             : targetProjectId
               ? targetProjectName
-                ? uiText("newWorkspaceParameter", { arg1: targetProjectName })
+                ? uiText("newWorkerInProject", { name: targetProjectName })
                 : uiText("newWorkerTask")
               : projectFolder
                 ? uiText("newWorkerTask")
@@ -357,7 +357,7 @@ export function CreateWorkspaceDialog({
         )}
         {(hosts.length > 1 || (hostId && !hosts.some((h) => h.id === hostId))) && (
           <label className="dialog-field">
-            <span>{uiText("host")}</span>
+            <span>{uiText("device")}</span>
             <select
               value={hostId}
               onChange={(e) => {

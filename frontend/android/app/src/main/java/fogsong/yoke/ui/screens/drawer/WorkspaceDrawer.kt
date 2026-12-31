@@ -674,22 +674,6 @@ private fun DrawerSessionsBody(
                 }
             }
 
-            IconButton(
-                onClick = onNewProject,
-                modifier = Modifier.size(44.dp).semantics { contentDescription = UiText.new_project },
-            ) {
-                BloomArtIcon("project", size = 21.dp, tint = bloom.dim)
-            }
-            Surface(
-                onClick = { onNewChat(null) },
-                shape = BloomShape(16.dp),
-                color = bloom.accent,
-                modifier = Modifier.size(44.dp).semantics { contentDescription = UiText.new_conversation },
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    BloomArtIcon("add", size = 22.dp, tint = bloom.on)
-                }
-            }
         }
 
         if (searchQuery.trim().isNotEmpty()) {
@@ -760,61 +744,36 @@ private fun DrawerSessionsBody(
                 contentPadding = PaddingValues(start = 12.dp, end = 20.dp, top = 8.dp, bottom = 6.dp),
                 verticalArrangement = Arrangement.spacedBy(3.dp),
             ) {
-                if (conversations.isNotEmpty()) {
-                    item(key = "hdr_conv") {
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 4.dp, top = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(CircleShape)
-                                    .clickable { onToggleConversations() }
-                                    .padding(vertical = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Text(UiText.temporary_chats, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = bloom.accent)
-                                BloomArtIcon(
-                                    "expand_more",
-                                    size = 16.dp,
-                                    tint = bloom.accent,
-                                    modifier = Modifier.rotate(if (showConversations) 0f else -90f),
-                                )
-                                if (!showConversations) {
-                                    Text("${conversations.size}", fontSize = 11.sp, color = bloom.dim)
-                                }
-                            }
 
-                        }
-                    }
-                    if (showConversations) {
-                        items(conversations, key = { "conv_${it.id}" }) { ws ->
-                            val host = state.hostById(ws.hostId)
-                            val subtitle = if (!state.connected || host?.connected == false) UiText.offline else null
-                            BloomConversationPill(
-                                ws = ws,
-                                subtitle = subtitle,
-                                selected = ws.id == activeWorkspaceId,
-                                onClick = { onSelectWorkspace(ws.id) },
-                                onLongClick = { onLongClickWorkspace(ws) },
-                            )
-                        }
-                    }
-                }
-
-                if (activeProjects.isNotEmpty()) {
-                    item(key = "hdr_proj") {
-                        if (conversations.isNotEmpty()) HorizontalDivider(color = bloom.rule)
+                item(key = "hdr_proj") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
                         Text(
                             text = UiText.projects,
                             fontSize = 14.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = bloom.accent,
-                            modifier = Modifier.padding(start = 14.dp, top = 10.dp, bottom = 6.dp),
+                            modifier = Modifier.weight(1f),
                         )
+                        IconButton(
+                            onClick = onNewProject,
+                            enabled = state.connected,
+                            modifier = Modifier.size(44.dp).semantics { contentDescription = UiText.new_project },
+                        ) {
+                            BloomArtIcon("add", size = 21.dp, tint = bloom.accent)
+                        }
+                        IconButton(
+                            onClick = { onNewChat(null) },
+                            enabled = state.connected,
+                            modifier = Modifier.size(44.dp).semantics { contentDescription = UiText.new_temporary_chat },
+                        ) {
+                            BloomArtIcon("conversation", size = 21.dp, tint = bloom.accent)
+                        }
                     }
+                }
+                if (activeProjects.isNotEmpty()) {
                     itemsIndexed(activeProjects, key = { _, project -> "proj_${project.id}" }) { index, project ->
                         if (index > 0) Spacer(Modifier.height(9.dp))
                         val liveMembers = activeWorkspaces
@@ -845,11 +804,61 @@ private fun DrawerSessionsBody(
                             onLongClickHeader = { onLongClickProject(project) },
                             onSelectWorkspace = onSelectWorkspace,
                             onLongClickWorkspace = onLongClickWorkspace,
-                            onNewTask = {
+                            onNewTask = if (state.connected) ({
                                 val folder = project.workerFolder(state.workspaces)
                                 if (folder != null) onNewFolder(folder) else onNewChat(project.id)
-                            },
+                            }) else null,
                         )
+                    }
+                }
+
+                if (conversations.isNotEmpty()) {
+                    item(key = "hdr_conv") {
+                        Row(
+                            modifier = Modifier.fillMaxWidth().padding(start = 10.dp, end = 4.dp, top = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(CircleShape)
+                                    .clickable { onToggleConversations() }
+                                    .padding(vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(UiText.temporary_chats, fontSize = 14.sp, fontWeight = FontWeight.Bold, color = bloom.accent)
+                                BloomArtIcon(
+                                    "expand_more",
+                                    size = 16.dp,
+                                    tint = bloom.accent,
+                                    modifier = Modifier.rotate(if (showConversations) 0f else -90f),
+                                )
+                                if (!showConversations) {
+                                    Text("${conversations.size}", fontSize = 11.sp, color = bloom.dim)
+                                }
+                            }
+                            IconButton(
+                                onClick = { onNewChat(null) },
+                                enabled = state.connected,
+                                modifier = Modifier.size(44.dp).semantics { contentDescription = UiText.new_temporary_chat },
+                            ) {
+                                BloomArtIcon("add", size = 19.dp, tint = bloom.accent)
+                            }
+                        }
+                    }
+                    if (showConversations) {
+                        items(conversations, key = { "conv_${it.id}" }) { ws ->
+                            val host = state.hostById(ws.hostId)
+                            val subtitle = if (!state.connected || host?.connected == false) UiText.offline else null
+                            BloomConversationPill(
+                                ws = ws,
+                                subtitle = subtitle,
+                                selected = ws.id == activeWorkspaceId,
+                                onClick = { onSelectWorkspace(ws.id) },
+                                onLongClick = { onLongClickWorkspace(ws) },
+                            )
+                        }
                     }
                 }
 
@@ -883,7 +892,7 @@ private fun DrawerSessionsBody(
                             onLongClickHeader = {},
                             onSelectWorkspace = onSelectWorkspace,
                             onLongClickWorkspace = onLongClickWorkspace,
-                            onNewTask = { onNewFolder(FolderStart(first.cwd, first.hostId)) },
+                            onNewTask = null,
                         )
                     }
                 }
@@ -1145,7 +1154,10 @@ internal fun BloomDrawerGroupCard(
                 if (busyAgent != null && !expanded) {
                     BloomActivityGlyph(phase = classifyActivityPhase(busyAgent), size = 18.dp, tint = bloom.accent)
                 }
-                if (onNewTask != null) IconButton(onClick = onNewTask, modifier = Modifier.size(32.dp)) {
+                if (onNewTask != null) IconButton(
+                    onClick = onNewTask,
+                    modifier = Modifier.size(44.dp).semantics { contentDescription = UiText.newWorkerInProject(title) },
+                ) {
                     BloomArtIcon("add", size = 19.dp, tint = bloom.accent)
                 }
             }

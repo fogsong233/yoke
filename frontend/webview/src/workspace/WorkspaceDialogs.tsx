@@ -5,6 +5,7 @@ import type { StudioProps } from "../studio/types";
 import { OperationDialog } from "../ui/OperationDialog";
 import type { HostInfo, Project, Workspace } from "../state/useServer";
 import { deviceLabel } from "../core/device-label";
+import { projectDevices } from "../core/conversation";
 import { CreateWorkspaceDialog } from "../workspace/dialogs";
 import { TaskDialog } from "../workspace/TaskDialog";
 import { FolderActivity } from "../workspace/FolderActivity";
@@ -184,12 +185,7 @@ function ProjectFolders({
   useLocale();
   const primary = { hostId: project.hostId ?? "local", path: project.root };
   const [hostId, selectHost] = useState(primary.hostId);
-  const lead = workspaces.find((w) => w.id === project.leadWorkspaceId);
-  const devices = hosts.filter((h) =>
-    lead?.portable
-      ? h.id === lead.hostId
-      : !workspaces.some((w) => w.portable && w.hostId === h.id),
-  );
+  const devices = projectDevices(project, hosts);
   const adding = !project.taskProject;
   const host = hosts.find((h) => h.id === hostId);
   const hostLabel = host ? deviceLabel(host, hosts) : hostId;
@@ -626,33 +622,33 @@ export function WorkspaceDialogs({
   }
   const projectOnly = initialized && start === "project";
   if (projectOnly || showCreate) {
-    const targetProject =
-      !projectOnly && tree.createProjectId
-        ? tree.projects.find(
-            (p) => p.id === tree.createProjectId && !p.taskProject && p.archivedAt == null,
-          )
-        : undefined;
-    const targetLead = targetProject
-      ? tree.workspaces.find((w) => w.id === targetProject.leadWorkspaceId)
-      : undefined;
-    const baseHosts = targetProject
-      ? targetLead?.portable
-        ? tree.hosts.filter((h) => h.id === targetLead.hostId)
-        : tree.hosts.filter((h) => !tree.workspaces.some((w) => w.portable && w.hostId === h.id))
-      : tree.hosts;
+    const projectId = projectOnly ? undefined : tree.createProjectId;
+    const targetProject = tree.projects.find((p) => p.id === projectId);
+    const projectUnavailable =
+      !!projectId &&
+      (!targetProject || !!targetProject.taskProject || targetProject.archivedAt != null);
+    const baseHosts = projectUnavailable ? [] : projectDevices(targetProject, tree.hosts);
     const hosts = connected ? baseHosts : baseHosts.map((host) => ({ ...host, connected: false }));
     return (
       <section
         role="dialog"
         aria-modal="true"
-        aria-label={projectOnly ? uiText("newProject") : uiText("newChat")}
+        aria-label={
+          projectOnly
+            ? uiText("newProject")
+            : targetProject
+              ? uiText("newWorkerInProject", { name: targetProject.name })
+              : projectId
+                ? uiText("newWorker")
+                : uiText("newChat")
+        }
       >
         <CreateWorkspaceDialog
-          key={projectOnly ? "project" : `workspace:${targetProject?.id ?? ""}`}
+          key={projectOnly ? "project" : `workspace:${projectId ?? ""}`}
           workspaces={tree.workspaces}
           hosts={hosts}
           projectOnly={projectOnly}
-          targetProjectId={targetProject?.id}
+          targetProjectId={projectId}
           targetProjectName={targetProject?.name}
           folders={
             targetProject?.folders?.length
@@ -667,7 +663,8 @@ export function WorkspaceDialogs({
             openCreated(
               projectOnly
                 ? tree.createProject(name, path, hostId)
-                : tree.createWorkspace(name, path, hostId, projectName, targetProject?.id),
+                : !projectUnavailable &&
+                    tree.createWorkspace(name, path, hostId, projectName, projectId),
               (w, projects) =>
                 !w.task &&
                 (!hostId || w.hostId === hostId) &&
@@ -675,7 +672,7 @@ export function WorkspaceDialogs({
                   ? projects.some((p) => p.leadWorkspaceId === w.id && p.name === name)
                   : w.projectLink?.role !== "lead" &&
                     w.name === name &&
-                    (!targetProject || w.projectLink?.projectId === targetProject.id)),
+                    (!projectId || w.projectLink?.projectId === projectId)),
             )
           }
           onListDirs={tree.listDirs}

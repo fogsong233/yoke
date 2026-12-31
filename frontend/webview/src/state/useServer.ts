@@ -270,6 +270,7 @@ export type IssueModules = Array<IssueModule | BrokenIssueModule>;
 
 export interface Project {
   hostId?: string;
+  libraryHostId?: string;
   id: string;
   name: string;
   root: string;
@@ -387,6 +388,7 @@ export interface Workspace {
   project: string;
   hostId: string;
   portable?: boolean;
+  libraryHostId?: string;
   cwd: string;
   git?: GitInfo | null;
   pr?: PrInfo | null;

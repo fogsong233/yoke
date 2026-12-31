@@ -49,7 +49,12 @@ it("shows read-only delegation by target and agent, and blocks an agent denied o
       { workspaceId: "ws", agentId: "one", modes: { view: "deny" } },
     ],
   };
-  const current: Workspace = { ...workspace, projectLink: { role: "worker", projectId: "p" } };
+  const current: Workspace = {
+    ...workspace,
+    portable: true,
+    libraryHostId: "windows",
+    projectLink: { role: "worker", projectId: "p" },
+  };
   const view = (s: SurfaceInfo) => (
     <SurfaceContext.Provider
       value={{ center, workspace: current, surfaces: [s], permissions: permissionState }}

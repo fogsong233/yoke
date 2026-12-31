@@ -314,7 +314,7 @@ function PolicyEditor({
   const change = (next: Modes) =>
     setDraft(sameModes(next, saved) ? undefined : { modes: next, revision: state.revision });
   const kind = scopeKind(scope);
-  const sessions = server.workspaces.filter((w) => !w.portable && !w.archivedAt && w.agents.length);
+  const sessions = server.workspaces.filter((w) => !w.archivedAt && w.agents.length);
   const projects = server.projects.filter((p) => !p.archivedAt);
   const current = sessions.find((w) => w.id === workspace?.id) ?? sessions[0];
   const currentProject =

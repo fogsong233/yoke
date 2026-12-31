@@ -153,6 +153,7 @@ class AuditRegressionTest {
                 channel = webSocket
                 val init = JSONObject(baseInitJson())
                 val chats = init.getJSONArray("workspaces")
+                chats.getJSONObject(0).put("portable", true).put("libraryHostId", "desktop")
                 chats.getJSONObject(0).put("agents", JSONArray().put(
                     agent("Model A").put("busy", true).put("state", "working").put("activity", "Reading")
                 ))
@@ -187,6 +188,19 @@ class AuditRegressionTest {
             channel.send(page.put("agents", JSONArray().put(agent("Updated"))).toString())
             awaitCondition { first().model == "Updated" }
             assertEquals("Model B", client.state.value.workspaceById("w2")!!.agents.single().model)
+            fun hosts(phone: Boolean, desktop: Boolean) = JSONObject().put("type", "hosts_update")
+                .put("hosts", JSONArray().put(JSONObject().put("id", "h1").put("connected", phone))
+                    .put(JSONObject().put("id", "desktop").put("connected", desktop)))
+            channel.send(hosts(true, false).toString())
+            awaitCondition { client.state.value.hostById("desktop")?.connected == false }
+            channel.send(hosts(true, true).toString())
+            awaitCondition { received.count { it.optString("type") == "load_messages" } == 2 }
+            assertEquals("w1", received.last { it.optString("type") == "load_messages" }.getString("workspaceId"))
+            channel.send(hosts(false, true).toString())
+            awaitCondition { client.state.value.hostById("h1")?.connected == false }
+            channel.send(hosts(true, true).toString())
+            awaitCondition { client.state.value.hostById("h1")?.connected == true }
+            assertEquals(2, received.count { it.optString("type") == "load_messages" })
         } finally {
             client.close()
             shadowOf(Looper.getMainLooper()).idle()

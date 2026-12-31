@@ -145,16 +145,18 @@ export function useNavigation(options: Options) {
             onClick={tree.startProject}
           />
         ) : panel === "sessions" ? (
-          <Tool
-            icon="edit"
-            label={
-              project
-                ? uiText("newConversationInParameter", { arg1: project.name })
-                : uiText("newChat")
-            }
-            disabled={!server.connected || project?.archivedAt != null}
-            onClick={project ? () => startWorker(project) : tree.startConversation}
-          />
+          (project || group?.temporary) && (
+            <Tool
+              icon="plus"
+              label={
+                project
+                  ? uiText("newWorkerInProject", { name: project.name })
+                  : uiText("newTemporaryChat")
+              }
+              disabled={!server.connected || project?.archivedAt != null}
+              onClick={project ? () => startWorker(project) : tree.startConversation}
+            />
+          )
         ) : (
           <Tool
             icon="refresh"
@@ -168,15 +170,17 @@ export function useNavigation(options: Options) {
   }
   function menu(tab: Tab) {
     if (tab.kind !== "panel") return [];
-    if (tab.panel === "projects" || tab.panel === "usage" || tab.panel === "devices") return [];
-    if (tab.panel === "sessions")
+    if (tab.panel === "usage" || tab.panel === "devices") return [];
+    if (tab.panel === "projects")
       return [
         {
-          label: uiText("newChat"),
+          label: uiText("newTemporaryChat"),
           run: tree.startConversation,
           disabled: !server.connected,
         },
-        { label: uiText("newProject"), run: tree.startProject, disabled: !server.connected },
+      ];
+    if (tab.panel === "sessions")
+      return [
         {
           label: uiText("myMessages"),
           disabled: !session.activeWs,

@@ -256,6 +256,8 @@ internal object UiText {
     val password_only get() = if (chinese) "仅密码登录" else "Password only"
     val self_hosted_account get() = if (chinese) "自托管账号密码" else "Self-hosted account"
     val new_worker get() = if (chinese) "新建工作会话" else "New worker"
+    fun newWorkerInProject(name: String) = if (chinese) "在 $name 中新建 Worker" else "New worker in $name"
+    val new_temporary_chat get() = if (chinese) "新建临时对话" else "New temporary chat"
     val new_conversation get() = if (chinese) "新建对话" else "New conversation"
     val title_optional get() = if (chinese) "标题（可选）" else "Title (optional)"
     val device get() = if (chinese) "设备" else "Device"

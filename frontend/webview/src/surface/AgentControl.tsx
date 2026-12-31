@@ -25,9 +25,7 @@ export function AgentControl({
   const [error, setError] = useState<string>();
   const { hostId, id: surfaceId, controller } = surface;
   const agents =
-    workspace && !workspace.portable && !workspace.archivedAt && !workspace.projectLink?.isolated
-      ? workspace.agents
-      : [];
+    workspace && !workspace.archivedAt && !workspace.projectLink?.isolated ? workspace.agents : [];
   const member =
     agents.find((a) => a.id === selected) ?? (agents.length === 1 ? agents[0] : undefined);
   const subject = {

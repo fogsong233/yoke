@@ -196,6 +196,7 @@ async function fixture(t) {
   const socketServer = new WebSocketServer({ noServer: true });
   const projection = { jpeg: "", watches: 0, stops: 0 };
   const paths = [];
+  const creations = [];
   const refreshed = new Set();
   let pending;
   function hold(endpoint) {
@@ -341,6 +342,7 @@ async function fixture(t) {
       });
       ws.on("message", (raw) => {
         const item = JSON.parse(raw);
+        if (item.type === "create_workspace") creations.push(item);
         if (item.type === "refresh_workspace_git" && item.workspaceId === "lead")
           send({ type: "workspace_updated", workspace: { ...workspaces[0], awaitsUser: true } });
         if (item.type === "load_messages")
@@ -408,7 +410,13 @@ async function fixture(t) {
     socketServer.close();
     server.close();
   });
-  return { origin: `http://127.0.0.1:${server.address().port}`, paths, hold, projection };
+  return {
+    origin: `http://127.0.0.1:${server.address().port}`,
+    paths,
+    hold,
+    projection,
+    creations,
+  };
 }
 
 function evaluate(browser, fn, ...args) {
@@ -665,7 +673,7 @@ async function follow(browser) {
 for (const name of ["Edge", "Firefox"]) {
   test(name + " built Web UI", { timeout: 110_000 }, async (t) => {
     await mkdir(screenshots, { recursive: true });
-    const { origin, paths, hold, projection } = await fixture(t);
+    const { origin, paths, hold, projection, creations } = await fixture(t);
     const browser = await headless(name, t);
     const label = name.toLowerCase();
     t.diagnostic("headless " + browser.version);
@@ -682,6 +690,45 @@ for (const name of ["Edge", "Firefox"]) {
     await until(browser, shown, '.project-row[data-current="true"]', "Yoke");
     await until(browser, shown, panelTab("changes"));
     await until(browser, shown, tree);
+    const groupActionsButton = (panel) =>
+      `.canvas-group[data-panel="${panel}"] [aria-label="Group actions"]`;
+    await click(browser, groupActionsButton("projects"));
+    await click(browser, '[role="menuitem"]', "New temporary chat");
+    await until(browser, shown, '[role="dialog"][aria-label="New chat"]');
+    await click(browser, '[role="dialog"] button', "Cancel");
+    await click(browser, groupActionsButton("sessions"));
+    await until(browser, shown, '[role="menuitem"]', "My messages");
+    assert.equal(
+      await evaluate(browser, () =>
+        [...document.querySelectorAll('[role="menuitem"]')].some((item) =>
+          /New (project|chat|temporary chat)/.test(item.textContent),
+        ),
+      ),
+      false,
+    );
+    await click(browser, groupActionsButton("sessions"));
+    await click(browser, '.canvas-group[data-panel="sessions"] [aria-label="New worker in Yoke"]');
+    const workerDialog = '[role="dialog"][aria-label="New worker in Yoke"]';
+    await until(browser, shown, workerDialog);
+    await evaluate(
+      browser,
+      (selector) => {
+        const form = document.querySelector(selector);
+        const device = form.querySelector("select");
+        device.value = "android";
+        device.dispatchEvent(new Event("change", { bubbles: true }));
+      },
+      workerDialog,
+    );
+    await click(browser, `${workerDialog} button[type="submit"]`, "Create");
+    await until(
+      browser,
+      () => !document.querySelector('[role="dialog"][aria-label="New worker in Yoke"]'),
+    );
+    assert.deepEqual(
+      { hostId: creations[0]?.hostId, projectId: creations[0]?.projectId },
+      { hostId: "android", projectId: "p" },
+    );
     await shot(browser, label + "-workspace");
     await click(browser, '[aria-label="Settings"]');
     await click(browser, ".settings-tabs button", "Appearance");
@@ -1089,6 +1136,8 @@ for (const name of ["Edge", "Firefox"]) {
     assert.ok(projection.watches > 0 && projection.stops > 0, "closing preview cancels the stream");
     await click(browser, ".index-link", "Temporary chats");
     await until(browser, shown, ".session-row[aria-current]", "临时讨论");
+    await click(browser, '.canvas-group[data-panel="sessions"] [aria-label="New temporary chat"]');
+    await click(browser, '[role="dialog"] button', "Cancel");
     assert.equal(
       await evaluate(
         browser,
