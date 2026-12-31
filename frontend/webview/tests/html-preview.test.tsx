@@ -409,10 +409,12 @@ describe("HTML preview and HD image zoom in PreviewPanes (FileExplorer)", () => 
   it("rewrites relative HTML/CSS assets to blob URLs, skips external assets, and opens relative links", async () => {
     const createdBlobs: Blob[] = [];
     const revoked: string[] = [];
-    const createSpy = vi.spyOn(URL, "createObjectURL").mockImplementation((blob: Blob) => {
-      createdBlobs.push(blob);
-      return `blob:preview/${createdBlobs.length}`;
-    });
+    const createSpy = vi
+      .spyOn(URL, "createObjectURL")
+      .mockImplementation((obj: Blob | MediaSource) => {
+        if (obj instanceof Blob) createdBlobs.push(obj);
+        return `blob:preview/${createdBlobs.length}`;
+      });
     const revokeSpy = vi.spyOn(URL, "revokeObjectURL").mockImplementation((url: string) => {
       revoked.push(url);
     });
