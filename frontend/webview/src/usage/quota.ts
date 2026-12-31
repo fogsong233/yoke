@@ -10,7 +10,7 @@ export type UsageProps = {
     | "setDefaultAccount"
     | "systemStatus"
     | "connected"
-    | "workspaces"
+    | "usageClient"
   >;
   session: Pick<
     SessionController,

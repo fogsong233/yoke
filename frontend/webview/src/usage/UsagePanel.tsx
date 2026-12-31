@@ -3,6 +3,7 @@ import { formatResetTime } from "../format";
 import { t, useLocale } from "../i18n";
 import { Icon } from "../ui/icons";
 import { accountName, quotaSelection, type Limit, type UsageProps } from "./quota";
+import { ModelFingerprint } from "./ModelFingerprint";
 import { TokenTrend } from "./TokenTrend";
 import "./usage.css";
 
@@ -172,20 +173,29 @@ export function UsagePanel(props: UsageProps) {
           </label>
         )}
       </section>
-      <TokenTrend workspaces={server.workspaces} active={session.activeWs} now={now} />
-      <section>
-        <div className="usage-line">
-          <strong>{t("usageFingerprint")}</strong>
-          <small className="usage-truncate">{quota.model?.label ?? agent?.model}</small>
-        </div>
-        <div className="usage-line usage-probe">
-          <Icon name="shield" size={15} />
-          {t("usageMissing")}
-          <button type="button" disabled>
-            {t("usageCheck")}
-          </button>
-        </div>
-      </section>
+      <TokenTrend client={server.usageClient} active={session.activeWs} />
+      {session.activeWs && agent?.model ? (
+        <ModelFingerprint
+          client={server.usageClient}
+          target={{ workspaceId: session.activeWs.id, agentId: agent.id }}
+          model={agent.model}
+          modelLabel={quota.model?.label ?? agent.model}
+        />
+      ) : (
+        <section aria-label={t("fingerprintLabel")}>
+          <div className="usage-line">
+            <strong>{t("fingerprintLabel")}</strong>
+            <small className="usage-truncate">{quota.model?.label ?? agent?.model}</small>
+          </div>
+          <div className="usage-line usage-probe">
+            <Icon name="shield" size={15} />
+            <span>{t("usageMissing")}</span>
+            <button type="button" disabled>
+              {t("fingerprintDetect")}
+            </button>
+          </div>
+        </section>
+      )}
     </div>
   );
 }

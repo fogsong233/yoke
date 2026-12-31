@@ -1,10 +1,10 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { useServer, type HostInfo, type QuotaEntry, type Workspace } from "../src/state/useServer";
+import { UsageClient, type UsageRequest } from "../src/state/usage-client";
 import { orderedLimits, type UsageProps } from "../src/usage/quota";
 import { UsagePanel, UsageIcon } from "../src/usage/UsagePanel";
 import { DeviceIcon, DeviceLoad } from "../src/usage/DeviceLoad";
-import { tokenSeries } from "../src/usage/tokens";
 import { mockOutbox } from "./ack-store";
 import { FakeSocket } from "./fakeSocket";
 
@@ -46,11 +46,11 @@ const remote: HostInfo = {
 const props: UsageProps = {
   server: {
     connected: true,
-    workspaces: [],
     accounts: ["studio"],
     defaultAccount: "studio",
     setDefaultAccount: () => true,
     systemStatus: { quota: [codex, claude, qoder] },
+    usageClient: new UsageClient(),
   },
   session: {
     device: local,
@@ -169,67 +169,156 @@ it("follows the active account, allows inspection, and refreshes reset times onl
   expect(vi.getTimerCount()).toBe(0);
 });
 
-it("keeps peak context distinct from spent thinking tokens across loaded scopes and calendar windows", () => {
-  const now = new Date(2026, 11, 31, 12).getTime();
-  function workspace(id: string, projectId: string): Workspace {
-    return {
-      id,
-      name: id,
-      project: "same path",
-      hostId: id,
-      cwd: "D:\\projects\\yoke",
-      createdAt: 0,
-      agents: [],
-      projectLink: { role: "worker", projectId },
-      messages: [1, 2, 3, 4].map((i) => ({
-        kind: "agent",
-        id: "m" + i,
-        agentId: "a",
-        model: i === 2 ? "second" : "first",
-        timestamp: now - [0, 1, 8, 30][i - 1] * 86400000,
-        status: "done",
-        content: "",
-        context: { tokens: 100 * i, window: 2000 },
-        thinking: { tokens: 30 * i, durationMs: 42 },
-      })),
-    };
-  }
-  const active = workspace("one", "proj");
-  const group = [active, workspace("two", "proj"), workspace("third", "elsewhere")];
-  const read = (scope: "session" | "project" | "all", days: 1 | 7 | 30) =>
-    tokenSeries(group, active, scope, days, now);
-  expect(read("session", 1).peak).toBe(100);
-  expect(read("session", 7).peak).toBe(200);
-  expect(read("project", 7).thinking).toBe(180);
-  expect(read("all", 30).thinking).toBe(540);
-  expect(read("all", 30).peak).toBe(300);
-  expect(read("all", 30).models).toHaveLength(2);
-  expect(read("all", 30).points.map((p) => p.thinking)).toEqual([270, 180, 90]);
-  expect(tokenSeries(group, undefined, "session", 1, now).peak).toBeUndefined();
-  expect(
-    tokenSeries(group, { ...active, projectLink: undefined }, "project", 1, now).peak,
-  ).toBeUndefined();
-  vi.useFakeTimers({ toFake: ["Date"] });
-  vi.setSystemTime(now);
-  render(
+it("queries the usage ledger across scopes, periods, metrics, costs, and wires live model fingerprint", async () => {
+  const client = new UsageClient();
+  const sent: UsageRequest[] = [];
+  client.connect((frame) => {
+    sent.push(frame);
+  });
+  const active: Workspace = {
+    id: "ws-1",
+    name: "Main",
+    project: "Yoke",
+    hostId: "local",
+    cwd: "D:\\projects\\yoke",
+    createdAt: 0,
+    agents: [
+      {
+        id: "agent-1",
+        name: "Lead",
+        avatar: "",
+        color: "",
+        isDefault: true,
+        model: "claude-opus-5-5",
+      },
+    ],
+    projectLink: { role: "lead", projectId: "proj-1" },
+    messages: [],
+  };
+  const makeTotals = (
+    input: number | null,
+    output: number | null,
+    cacheRead: number | null,
+    cacheWrite: number | null,
+    reasoning: number | null,
+    officialApiUsd: number | null,
+    unpricedRecords = 0,
+  ) => ({
+    modelRecords: 1,
+    tokens: {
+      inputTokens: { known: input, reported: input === null ? 0 : 1 },
+      outputTokens: { known: output, reported: output === null ? 0 : 1 },
+      cacheReadTokens: { known: cacheRead, reported: cacheRead === null ? 0 : 1 },
+      cacheCreationTokens: { known: cacheWrite, reported: cacheWrite === null ? 0 : 1 },
+      reasoningTokens: { known: reasoning, reported: reasoning === null ? 0 : 1 },
+    },
+    cost: {
+      officialApiUsd,
+      customUsd: null,
+      unpricedRecords,
+      incompletePriceRecords: 0,
+    },
+  });
+  const t1 = Date.UTC(2026, 11, 30, 0, 0, 0);
+  const t2 = Date.UTC(2026, 11, 31, 0, 0, 0);
+
+  const view = render(
     <UsagePanel
-      server={{ ...props.server, workspaces: group }}
+      server={{ ...props.server, usageClient: client }}
       session={{ ...props.session, activeWs: active }}
     />,
   );
+  expect(sent.some((frame) => frame.type === "usage_query")).toBe(true);
+  expect(sent.some((frame) => frame.type === "fingerprint_get")).toBe(true);
+
   fireEvent.click(screen.getByRole("button", { name: "Project" }));
   fireEvent.change(screen.getByRole("combobox", { name: "Time range" }), {
-    target: { value: "7" },
+    target: { value: "7d" },
   });
+  const latestQuery = [...sent]
+    .reverse()
+    .find(
+      (frame): frame is Extract<UsageRequest, { type: "usage_query" }> =>
+        frame.type === "usage_query",
+    );
+  expect(latestQuery?.scope).toEqual({ kind: "project", projectId: "proj-1" });
+  expect(latestQuery?.window).toBe("7d");
+
+  await act(async () => {
+    client.receive({
+      type: "usage_result",
+      requestId: latestQuery!.requestId,
+      result: {
+        window: { start: t1, end: t2 + 86_400_000, interval: "day", zone: "UTC" },
+        totals: makeTotals(1000, 500, 2000, 300, 400, 0.42, 1),
+        series: [
+          { start: t1, totals: makeTotals(400, 200, 1000, 100, 150, 0.18) },
+          { start: t2, totals: makeTotals(600, 300, 1000, 200, 250, 0.24, 1) },
+        ],
+        models: [
+          {
+            backend: "claude",
+            model: "claude-opus-5-5",
+            attribution: "observed",
+            totals: makeTotals(1000, 500, 2000, 300, 400, 0.42),
+          },
+          {
+            backend: "qoder",
+            model: "qoder/qmodel_latest",
+            attribution: "requested",
+            totals: makeTotals(null, null, null, null, null, null, 1),
+          },
+        ],
+        turns: [],
+        turnCount: 2,
+        unavailableHosts: ["offline-node"],
+      },
+    });
+    client.receive({
+      type: "fingerprint_passive",
+      workspaceId: "ws-1",
+      agentId: "agent-1",
+      model: "claude-opus-5-5",
+      timestamp: t2,
+      evidence: {
+        status: "consistent",
+        protocol: "agent-sdk",
+        observedModels: ["claude-opus-5-5"],
+        usageFields: ["inputTokens", "outputTokens"],
+        reasoning: "signature-present",
+        stopReason: "end_turn",
+      },
+    });
+  });
+
+  expect(screen.getByText("3,800")).toBeTruthy();
+  expect(screen.getByText("$0.42")).toBeTruthy();
+  expect(screen.getByText("1 model records without a reference price")).toBeTruthy();
+  expect(screen.getByText("1 offline devices omitted")).toBeTruthy();
+
   const graph = screen.getByRole("slider");
-  expect(graph.getAttribute("aria-valuetext")).toContain("100");
+  expect(graph.getAttribute("aria-valuetext")).toContain("2,100");
   fireEvent.keyDown(graph, { key: "ArrowLeft" });
-  expect(graph.getAttribute("aria-valuetext")).toContain("200");
+  expect(graph.getAttribute("aria-valuetext")).toContain("1,700");
+
   fireEvent.change(screen.getByRole("combobox", { name: "Token metric" }), {
-    target: { value: "thinking" },
+    target: { value: "reasoningTokens" },
   });
-  expect(screen.getByRole("slider").getAttribute("aria-valuetext")).toContain("60");
-  expect(screen.getByRole<HTMLButtonElement>("button", { name: "Check" }).disabled).toBe(true);
+  expect(screen.getByRole("slider").getAttribute("aria-valuetext")).toContain("250");
+
+  fireEvent.click(screen.getByRole("button", { name: "claude-opus-5-5" }));
+  expect(screen.getByText("1,000")).toBeTruthy();
+  expect(screen.getByText("2,000")).toBeTruthy();
+
+  expect(screen.getByText("Structurally consistent")).toBeTruthy();
+  const detectButton = screen.getByRole<HTMLButtonElement>("button", {
+    name: "Check API endpoint",
+  });
+  expect(detectButton.disabled).toBe(false);
+  fireEvent.click(detectButton);
+  expect(sent.at(-1)?.type).toBe("fingerprint_run");
+  view.unmount();
+  client.disconnect();
 });
 
 function ConnectedUsage({ hostId }: { hostId: string }) {

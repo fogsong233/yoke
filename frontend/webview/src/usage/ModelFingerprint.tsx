@@ -6,6 +6,7 @@ import type {
 } from "yoke-wire/protocol/usage";
 import type { UsageClient } from "../state/usage-client";
 import { t, useLocale, type MessageKey } from "../i18n";
+import { Icon } from "../ui/icons";
 import { useModelFingerprint } from "./useModelUsage";
 
 const states = {
@@ -43,21 +44,28 @@ export function ModelFingerprint({
   client,
   target,
   model,
+  modelLabel,
 }: {
   client: UsageClient;
   target: FingerprintTarget;
   model: string;
+  modelLabel?: string;
 }) {
   useLocale();
   const { available, passive, probe, detect, cancel } = useModelFingerprint(client, target, model);
   const report = typeof probe === "object" && probe.status === "completed" ? probe.report : null;
+  const passiveState = states[passive?.evidence.status ?? "unchecked"];
   return (
     <section aria-label={t("fingerprintLabel")}>
-      <p>
-        {t("fingerprintLabel")} · {t(states[passive?.evidence.status ?? "unchecked"])}
-      </p>
-      <small>{t("fingerprintProbeBudget")}</small>
-      <div>
+      <div className="usage-line">
+        <strong>{t("fingerprintLabel")}</strong>
+        <small className="usage-truncate" title={model}>
+          {modelLabel ?? model}
+        </small>
+      </div>
+      <div className="usage-line usage-probe">
+        <Icon name="shield" size={15} />
+        <span className="usage-truncate">{t(passiveState)}</span>
         {probe === "running" ? (
           <button type="button" onClick={cancel}>
             {t("fingerprintCancel")}
@@ -68,12 +76,13 @@ export function ModelFingerprint({
           </button>
         )}
       </div>
-      <div role="status">
+      <small className="usage-note">{t("fingerprintProbeBudget")}</small>
+      <div role="status" className="usage-fingerprint-status">
         {probe === "running" && t("fingerprintRunning")}
         {probe && probe !== "running" && probe.status !== "completed" && t(failures[probe.status])}
         {report && (
           <>
-            <p>
+            <p className="usage-truncate" title={`${report.endpoint} · ${report.model}`}>
               {report.endpoint} · {report.model}
             </p>
             <p>
@@ -84,7 +93,7 @@ export function ModelFingerprint({
                   : "fingerprintLowConfidence",
               )}
             </p>
-            <ul>
+            <ul className="usage-fingerprint-dims">
               {report.dimensions.map(({ dimension, status }) => (
                 <li key={dimension}>
                   {t(dimensions[dimension])} · {t(checks[status])}

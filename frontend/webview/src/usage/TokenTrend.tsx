@@ -1,19 +1,85 @@
-import { useMemo, useState, type PointerEvent } from "react";
+import { Fragment, useMemo, useState, type PointerEvent } from "react";
+import type { UsagePeriod, UsageResult, UsageScope } from "yoke-wire/protocol/usage";
 import { t, useLocale } from "../i18n";
+import type { UsageClient } from "../state/usage-client";
 import type { Workspace } from "../state/useServer";
-import { tokenSeries, type Days, type Scope, type Metric } from "./tokens";
+import { useUsageLedger } from "./useModelUsage";
+
+type ScopeTab = "session" | "project" | "all";
+type UsageMetric =
+  | "total"
+  | "inputTokens"
+  | "cacheReadTokens"
+  | "cacheCreationTokens"
+  | "outputTokens"
+  | "reasoningTokens";
+type Totals = UsageResult["totals"];
 
 const count = new Intl.NumberFormat("en-US");
 const compact = new Intl.NumberFormat("en-US", { notation: "compact", maximumFractionDigits: 1 });
-type TokenSeries = ReturnType<typeof tokenSeries>;
-type ChartProps = { series: TokenSeries; metric: Metric; days: Days };
-const metricName = (metric: Metric) => (metric === "peak" ? t("usagePeak") : t("usageThinking"));
-function Chart({ series, metric, days }: ChartProps) {
+const currency = new Intl.NumberFormat("en-US", {
+  style: "currency",
+  currency: "USD",
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+});
+
+function metricName(metric: UsageMetric) {
+  switch (metric) {
+    case "total":
+      return t("usageTotalTokens");
+    case "inputTokens":
+      return t("usageUncachedInput");
+    case "cacheReadTokens":
+      return t("usageCacheRead");
+    case "cacheCreationTokens":
+      return t("usageCacheWrite");
+    case "outputTokens":
+      return t("output");
+    case "reasoningTokens":
+      return t("usageReasoning");
+  }
+}
+
+function metricValue(totals: Totals, metric: UsageMetric): number | null {
+  if (metric !== "total") return totals.tokens[metric].known;
+  const parts = [
+    totals.tokens.inputTokens.known,
+    totals.tokens.cacheReadTokens.known,
+    totals.tokens.cacheCreationTokens.known,
+    totals.tokens.outputTokens.known,
+  ].filter((value): value is number => value !== null);
+  return parts.length ? parts.reduce((sum, value) => sum + value, 0) : null;
+}
+
+function costSummary(cost: Totals["cost"]): { text: string; title: string } {
+  const { officialApiUsd, customUsd } = cost;
+  if (officialApiUsd === null && customUsd === null) {
+    return { text: "—", title: t("usageFeeUnavailable") };
+  }
+  const total = (officialApiUsd ?? 0) + (customUsd ?? 0);
+  const text = total > 0 && total < 0.005 ? "<$0.01" : currency.format(total);
+  const notes: string[] = [];
+  if (officialApiUsd !== null) notes.push(t("apiEquivalentEstimate"));
+  if (customUsd !== null) notes.push(t("customRateEstimate"));
+  return { text, title: notes.join(" · ") };
+}
+
+function Chart({
+  series,
+  metric,
+  period,
+}: {
+  series: UsageResult["series"];
+  metric: UsageMetric;
+  period: UsagePeriod;
+}) {
   const locale = useLocale();
   const [index, setIndex] = useState<number>();
-  const samples = series.points.flatMap((p) =>
-    p[metric] === undefined ? [] : [{ time: p.time, value: p[metric] }],
-  );
+  const samples = series.flatMap((bucket) => {
+    const value = metricValue(bucket.totals, metric);
+    return value === null ? [] : [{ time: bucket.start, value }];
+  });
   if (!samples.length) return <div className="usage-empty">{t("usageEmpty")}</div>;
   const last = samples.length - 1;
   const top = Math.max(1, ...samples.map((p) => p.value));
@@ -21,14 +87,15 @@ function Chart({ series, metric, days }: ChartProps) {
   const max = Math.ceil(top / step) * step;
   const format = new Intl.DateTimeFormat(
     locale,
-    days === 1
-      ? { hourCycle: "h23", hour: "2-digit", minute: "2-digit" }
-      : { month: "numeric", day: "numeric" },
+    period === "today"
+      ? { timeZone: "UTC", hourCycle: "h23", hour: "2-digit", minute: "2-digit" }
+      : { timeZone: "UTC", month: "numeric", day: "numeric" },
   );
+  const span = samples[last].time - samples[0].time;
   const points = samples.map(({ time, value }) => ({
     label: format.format(time),
     value,
-    x: last ? (100 * (time - samples[0].time)) / (samples[last].time - samples[0].time) : 50,
+    x: last && span > 0 ? (100 * (time - samples[0].time)) / span : 50,
     y: 100 - (94 * value) / max,
   }));
   const pos = Math.min(last, index ?? last);
@@ -124,24 +191,31 @@ function Chart({ series, metric, days }: ChartProps) {
   );
 }
 
-export function TokenTrend({
-  workspaces,
-  active,
-  now,
-}: {
-  workspaces: readonly Workspace[];
-  active?: Workspace;
-  now: number;
-}) {
+export function TokenTrend({ client, active }: { client: UsageClient; active?: Workspace }) {
   useLocale();
-  const [picked, setScope] = useState<Scope>("session");
-  const [days, setDays] = useState<Days>(1);
-  const [metric, setMetric] = useState<Metric>("peak");
-  const scope = picked === "project" && !active?.projectLink ? "session" : picked;
-  const series = useMemo(
-    () => tokenSeries(workspaces, active, scope, days, now),
-    [workspaces, active, scope, days, now],
-  );
+  const [picked, setScope] = useState<ScopeTab>("session");
+  const [period, setPeriod] = useState<UsagePeriod>("today");
+  const [metric, setMetric] = useState<UsageMetric>("total");
+  const [expandedRow, setExpandedRow] = useState<string>();
+  const projectId = active?.projectLink?.projectId;
+  const scopeTab: ScopeTab = picked === "project" && !projectId ? "session" : picked;
+  const ledgerScope = useMemo<UsageScope | undefined>(() => {
+    if (scopeTab === "all") return { kind: "all" };
+    if (scopeTab === "project") return projectId ? { kind: "project", projectId } : undefined;
+    return active ? { kind: "session", workspaceId: active.id } : undefined;
+  }, [scopeTab, projectId, active]);
+
+  const { available, result } = useUsageLedger(client, ledgerScope, period);
+  const ledger = result && typeof result === "object" ? result : undefined;
+  const headline = ledger ? metricValue(ledger.totals, metric) : null;
+  const totalCost = ledger ? costSummary(ledger.totals.cost) : null;
+  const unavailable =
+    !available ||
+    (ledgerScope !== undefined &&
+      typeof result === "string" &&
+      result !== "cancelled" &&
+      result !== "unknown-scope");
+
   return (
     <section className="usage-trend">
       <div className="usage-line">
@@ -149,18 +223,34 @@ export function TokenTrend({
           className="usage-select"
           aria-label={t("usageMetric")}
           value={metric}
-          onChange={(e) => setMetric(e.target.value === "thinking" ? "thinking" : "peak")}
+          onChange={(e) => {
+            const value = e.target.value;
+            if (
+              value === "total" ||
+              value === "inputTokens" ||
+              value === "cacheReadTokens" ||
+              value === "cacheCreationTokens" ||
+              value === "outputTokens" ||
+              value === "reasoningTokens"
+            ) {
+              setMetric(value);
+            }
+          }}
         >
-          <option value="peak">{metricName("peak")}</option>
-          <option value="thinking">{metricName("thinking")}</option>
+          <option value="total">{metricName("total")}</option>
+          <option value="inputTokens">{metricName("inputTokens")}</option>
+          <option value="cacheReadTokens">{metricName("cacheReadTokens")}</option>
+          <option value="cacheCreationTokens">{metricName("cacheCreationTokens")}</option>
+          <option value="outputTokens">{metricName("outputTokens")}</option>
+          <option value="reasoningTokens">{metricName("reasoningTokens")}</option>
         </select>
         <div className="usage-tabs">
           {(["session", "project", "all"] as const).map((s) => (
             <button
               key={s}
-              disabled={s === "project" && !active?.projectLink}
+              disabled={s === "project" && !projectId}
               type="button"
-              aria-pressed={scope === s}
+              aria-pressed={scopeTab === s}
               onClick={() => setScope(s)}
             >
               {t(s === "all" ? "usageAll" : s)}
@@ -169,46 +259,113 @@ export function TokenTrend({
         </div>
       </div>
       <div className="usage-line usage-value">
-        <span>{series[metric] === undefined ? "—" : count.format(series[metric])}</span>
-        <small>{t("usageTokens")}</small>
+        <span>{headline === null ? "—" : count.format(headline)}</span>
+        <small title={totalCost?.title}>
+          {totalCost && totalCost.text !== "—"
+            ? `${t("usageTokens")} · ${totalCost.text}`
+            : t("usageTokens")}
+        </small>
         <select
           className="usage-select"
           aria-label={t("usagePeriod")}
-          value={days}
-          onChange={(e) => setDays(e.target.value === "7" ? 7 : e.target.value === "30" ? 30 : 1)}
+          value={period}
+          onChange={(e) =>
+            setPeriod(e.target.value === "7d" ? "7d" : e.target.value === "30d" ? "30d" : "today")
+          }
         >
-          <option value={1}>{t("sessionToday")}</option>
-          <option value={7}>{t("usageWeek")}</option>
-          <option value={30}>{t("usageMonth")}</option>
+          <option value="today">{t("sessionToday")}</option>
+          <option value="7d">{t("usageWeek")}</option>
+          <option value="30d">{t("usageMonth")}</option>
         </select>
       </div>
-      <Chart
-        key={JSON.stringify([scope, days, metric, active?.id])}
-        series={series}
-        metric={metric}
-        days={days}
-      />
+      {unavailable ? (
+        <div className="usage-empty">{t("usageMissing")}</div>
+      ) : ledger ? (
+        <Chart
+          key={JSON.stringify([scopeTab, period, metric, active?.id])}
+          series={ledger.series}
+          metric={metric}
+          period={period}
+        />
+      ) : (
+        <div className="usage-empty">{t("usageEmpty")}</div>
+      )}
       <table>
         <thead>
           <tr>
             <th>{t("model")}</th>
             <th>{t("usageTokens")}</th>
-            <th title={t("usageFeeUnavailable")}>{t("usageFee")}</th>
+            <th title={totalCost?.title ?? t("usageFeeUnavailable")}>{t("usageFee")}</th>
           </tr>
         </thead>
         <tbody>
-          {series.models.map(({ model, ...values }) => (
-            <tr key={model ?? ""}>
-              <td title={model}>{model || t("usageUnknownModel")}</td>
-              <td title={values[metric] === undefined ? undefined : count.format(values[metric])}>
-                {values[metric] === undefined ? "—" : compact.format(values[metric])}
-              </td>
-              <td title={t("usageFeeUnavailable")}>—</td>
-            </tr>
-          ))}
+          {ledger?.models.map((row) => {
+            const rowKey = `${row.backend}:${row.model ?? ""}:${row.attribution}`;
+            const tokens = metricValue(row.totals, metric);
+            const fee = costSummary(row.totals.cost);
+            const expanded = expandedRow === rowKey;
+            const breakdown: readonly [UsageMetric, number | null][] = [
+              ["inputTokens", row.totals.tokens.inputTokens.known],
+              ["outputTokens", row.totals.tokens.outputTokens.known],
+              ["cacheReadTokens", row.totals.tokens.cacheReadTokens.known],
+              ["cacheCreationTokens", row.totals.tokens.cacheCreationTokens.known],
+              ["reasoningTokens", row.totals.tokens.reasoningTokens.known],
+            ];
+            return (
+              <Fragment key={rowKey}>
+                <tr>
+                  <td title={row.model ?? undefined}>
+                    <button
+                      type="button"
+                      className="usage-model-toggle"
+                      aria-expanded={expanded}
+                      onClick={() => setExpandedRow(expanded ? undefined : rowKey)}
+                    >
+                      {row.model || t("usageUnknownModel")}
+                    </button>
+                  </td>
+                  <td title={tokens === null ? undefined : count.format(tokens)}>
+                    {tokens === null ? "—" : compact.format(tokens)}
+                  </td>
+                  <td title={fee.title}>{fee.text}</td>
+                </tr>
+                {expanded && (
+                  <tr className="usage-model-detail">
+                    <td colSpan={3}>
+                      <dl>
+                        {breakdown.map(([field, value]) => (
+                          <div key={field}>
+                            <dt>{metricName(field)}</dt>
+                            <dd>{value === null ? "—" : count.format(value)}</dd>
+                          </div>
+                        ))}
+                      </dl>
+                    </td>
+                  </tr>
+                )}
+              </Fragment>
+            );
+          })}
         </tbody>
       </table>
-      <small>{t("usageLoaded")}</small>
+      {ledger && (
+        <div className="usage-notes">
+          <small>{t("usageUtcLedger")}</small>
+          {ledger.totals.cost.unpricedRecords > 0 && (
+            <small>{t("usageUnpricedModels", { count: ledger.totals.cost.unpricedRecords })}</small>
+          )}
+          {ledger.totals.cost.incompletePriceRecords > 0 && (
+            <small>
+              {t("usageIncompleteEstimates", {
+                count: ledger.totals.cost.incompletePriceRecords,
+              })}
+            </small>
+          )}
+          {ledger.unavailableHosts.length > 0 && (
+            <small>{t("usageUnavailableHosts", { count: ledger.unavailableHosts.length })}</small>
+          )}
+        </div>
+      )}
     </section>
   );
 }
