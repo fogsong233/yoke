@@ -255,6 +255,8 @@ export abstract class LocalWorkspaces {
           type: "workspace_messages",
           workspaceId: workspace.id,
           messages: summarizeMessages(page.messages),
+          ...(before === Infinity &&
+            msg.includeAgents === true && { agents: workspace.getInfo(false).agents }),
           hasMore: page.hasMore,
           // Echoed so the client can tell an older page from a resync of
           // the newest one (the latter replaces, the former prepends).

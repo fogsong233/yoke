@@ -172,7 +172,13 @@ internal class CenterClient(
 
     fun setActiveWorkspace(workspaceId: String?) {
         if (state.value.taskSearch?.let { it.workspaceId != workspaceId } == true) cancelTaskSearch()
+        if (activeWorkspaceId == workspaceId) return
         activeWorkspaceId = workspaceId
+        // First visits are loaded by MainActivity. Revalidate a cached chat without clearing its history.
+        if (workspaceId != null && state.value.connected && state.value.initialized &&
+            state.value.workspaceById(workspaceId)?.messagesLoaded == true) {
+            loadMessages(workspaceId)
+        }
     }
 
     fun configure(next: CenterAddress?) {
@@ -721,6 +727,7 @@ internal class CenterClient(
                 val incoming = msg.optJSONArray("messages")?.toObjects(ChatMessage::parse).orEmpty()
                 val hasMore = msg.optBoolean("hasMore", false)
                 val before = msg.optLongOrNull("before")
+                val agents = if (before == null) msg.optJSONArray("agents")?.toObjects(AgentInfo::parse) else null
                 flushPendingEvents()
                 mutableState.update { cur ->
                     cur.copy(
@@ -728,7 +735,7 @@ internal class CenterClient(
                             if (w.id != wsId) return@map w
                             if (!w.messagesLoaded) {
                                 if (before != null) w
-                                else w.copy(messages = incoming, hasMore = hasMore, messagesLoaded = true, loadingOlder = false)
+                                else w.copy(agents = agents ?: w.agents, messages = incoming, hasMore = hasMore, messagesLoaded = true, loadingOlder = false)
                             } else if (before != null) {
                                 if (before != w.messages.firstOrNull()?.timestamp) w
                                 else {
@@ -743,6 +750,7 @@ internal class CenterClient(
                                 }
                                 val keptOlder = merged.size > incoming.size
                                 w.copy(
+                                    agents = agents ?: w.agents,
                                     messages = merged,
                                     hasMore = if (keptOlder) w.hasMore else hasMore,
                                     loadingOlder = false,
@@ -895,7 +903,10 @@ internal class CenterClient(
                 val wsId = msg.optStringOrNull("workspaceId") ?: return
                 val agentId = msg.optStringOrNull("agentId") ?: return
                 val busy = msg.optString("type") == "agent_busy"
-                updateAgent(wsId, agentId) { it.copy(busy = busy) }
+                updateAgent(wsId, agentId) {
+                    if (busy) it.copy(busy = true)
+                    else it.copy(busy = false, state = RunState.IDLE, activity = null)
+                }
             }
             "agent_activity" -> {
                 val wsId = msg.optStringOrNull("workspaceId") ?: return
@@ -1143,7 +1154,7 @@ internal class CenterClient(
         }
         val sent = sendJson(
             JSONObject().put("type", "load_messages").put("workspaceId", wsId).put("limit", limit).apply {
-                if (before != null) put("before", before)
+                if (before != null) put("before", before) else put("includeAgents", true)
             },
         )
         if (!sent && before != null) mutableState.update { cur ->

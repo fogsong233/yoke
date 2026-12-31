@@ -23,6 +23,7 @@ const string = z.string().max(4096);
 const message = z.object({
   type: z.string(),
   query: string.optional(),
+  includeAgents: z.boolean().optional(),
   hostId: string.optional(),
   workspaceId: string.optional(),
   clientId: z.uuid().optional(),
@@ -432,6 +433,7 @@ export class Panel {
           type: "workspace_messages",
           workspaceId,
           ...this.store.page(workspaceId, m.before, m.limit),
+          ...(m.before == null && m.includeAgents && { agents: w.getInfo(false).agents }),
           before: m.before ?? null,
         });
       }

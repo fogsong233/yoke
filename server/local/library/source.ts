@@ -49,6 +49,7 @@ const request = z.object({
     clientId: z.uuid().optional(),
     before: z.number().nullish(),
     limit: z.int().positive().optional(),
+    includeAgents: z.boolean().optional(),
     query: text.optional(),
     name: text.optional(),
     path: text.optional(),

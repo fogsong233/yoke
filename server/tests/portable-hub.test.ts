@@ -57,6 +57,62 @@ it("keeps old text readable if one legacy attachment cannot be proxied", async (
   expect(hub.view().workspaces[0].portable).toBe(true);
 });
 
+it("reuses legacy portable history offline without replaying stale agent snapshots", async () => {
+  const host = new RemoteHost("desktop", "test", undefined, () => {});
+  const cache = new Map<string, { tag: string; data: string }>();
+  const hub = new Libraries(
+    {
+      get: (_, key) => cache.get(key),
+      put: (_, key, tag, data) => {
+        cache.set(key, { tag, data });
+      },
+      remove: (_, key) => {
+        cache.delete(key);
+      },
+      clear: () => cache.clear(),
+    },
+    () => {},
+    () => false,
+    () => ({}),
+  );
+  hub.attach(host);
+  host.libraryId = randomUUID();
+  host.onLibrary!({
+    id: host.libraryId,
+    frame: {
+      type: "library_snapshot",
+      workspaces: [{ id: "w", agents: [], cwd: "/tmp" }],
+      projects: [],
+      issues: {},
+    },
+  });
+  const online = vi.spyOn(host, "connected", "get").mockReturnValue(false);
+  const key = JSON.stringify(["load_messages", "w", null, null, null, 25]);
+  const page = {
+    type: "workspace_messages",
+    workspaceId: "w",
+    messages: [{ id: "msg", content: "cached" }],
+  };
+  const cached = (payload: unknown) => {
+    const data = JSON.stringify(payload);
+    return { data, tag: createHash("sha256").update(data).digest("hex") };
+  };
+  cache.set(key, cached(page));
+  const request = { type: "load_messages", workspaceId: "w", limit: 25, includeAgents: true };
+  const reply = vi.fn();
+  await hub.route(request, reply);
+  expect(reply).toHaveBeenCalledWith(page);
+  online.mockReturnValue(true);
+  const agents = [{ id: "a", model: "live" }];
+  vi.spyOn(host, "request").mockResolvedValue(cached({ ...page, agents }));
+  await hub.route(request, reply);
+  expect(reply).toHaveBeenLastCalledWith({ ...page, agents });
+  online.mockReturnValue(false);
+  await hub.route(request, reply);
+  expect(reply).toHaveBeenLastCalledWith(page);
+  expect(cache.get(key)).toEqual(cached(page));
+});
+
 it("drops a replaced library before announcing reused workspace IDs", () => {
   const host = new RemoteHost("desktop", "test", undefined, () => {});
   const clear = vi.fn(),

@@ -355,11 +355,14 @@ describe("a real server saving histories", () => {
     const { base, web } = seed([ws("ws-a", [msg("first", "old reply", 700)], 5)]);
     const { frames, send, stop } = await start(base, web);
     try {
-      send({ type: "load_messages", workspaceId: "ws-a" });
+      send({ type: "load_messages", workspaceId: "ws-a", includeAgents: true });
       await until(
         () => frames.some((frame) => frame.type === "workspace_messages"),
         "archive page",
       );
+      expect(frames.find((f) => f.type === "workspace_messages")).toMatchObject({
+        agents: [{ id: "a-1" }],
+      });
       send({ type: "clear_context", workspaceId: "ws-a", agentId: "a-1" });
       await until(() => frames.some((frame) => frame.type === "new_message"), "context clear");
     } finally {

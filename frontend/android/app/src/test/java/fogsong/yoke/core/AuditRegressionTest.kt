@@ -143,6 +143,57 @@ class AuditRegressionTest {
         assertNull(AgentPermissions.parse(invalid))
     }
 
+    @Test fun cachedChatRefreshesAgentsAndIdleClearsItsPreviousActivity() {
+        val server = MockWebServer()
+        val received = CopyOnWriteArrayList<JSONObject>()
+        lateinit var channel: WebSocket
+        fun agent(model: String) = JSONObject().put("id", "a1").put("model", model)
+        server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                channel = webSocket
+                val init = JSONObject(baseInitJson())
+                val chats = init.getJSONArray("workspaces")
+                chats.getJSONObject(0).put("agents", JSONArray().put(
+                    agent("Model A").put("busy", true).put("state", "working").put("activity", "Reading")
+                ))
+                chats.put(JSONObject().put("id", "w2").put("name", "Other").put("hostId", "h1")
+                    .put("agents", JSONArray().put(agent("Model B"))))
+                webSocket.send(init.toString())
+            }
+            override fun onMessage(webSocket: WebSocket, text: String) { received.add(JSONObject(text)) }
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) { webSocket.close(code, reason) }
+        }))
+        server.start()
+        val client = CenterClient(CenterCookieJar({ null }, {}, FakeCipher()), Handler(Looper.getMainLooper()))
+        try {
+            client.configure(CenterAddress.parse(server.url("/").toString().trimEnd('/')))
+            awaitCondition { client.state.value.initialized }
+            fun first() = client.state.value.workspaceById("w1")!!.agents.single()
+            assertTrue(first().busy)
+            client.setActiveWorkspace("w1")
+            val page = JSONObject().put("type", "workspace_messages").put("workspaceId", "w1")
+                .put("messages", JSONArray())
+            channel.send(page.toString())
+            awaitCondition { client.state.value.workspaceById("w1")?.messagesLoaded == true }
+            client.setActiveWorkspace("w2")
+            channel.send(JSONObject().put("type", "agent_idle").put("agentId", "a1").put("workspaceId", "w1").toString())
+            awaitCondition { !first().busy }
+            assertNull(first().activity)
+            assertEquals(fogsong.yoke.data.model.RunState.IDLE, first().state)
+            client.setActiveWorkspace("w1")
+            client.setActiveWorkspace("w1")
+            awaitCondition { received.any { it.optBoolean("includeAgents") } }
+            assertEquals("w1", received.single { it.optString("type") == "load_messages" }.getString("workspaceId"))
+            channel.send(page.put("agents", JSONArray().put(agent("Updated"))).toString())
+            awaitCondition { first().model == "Updated" }
+            assertEquals("Model B", client.state.value.workspaceById("w2")!!.agents.single().model)
+        } finally {
+            client.close()
+            shadowOf(Looper.getMainLooper()).idle()
+            server.shutdown()
+        }
+    }
+
     @Test fun permissionsSyncDecideRevokeAndClearOnDisconnect() {
         val server = MockWebServer()
         val received = CopyOnWriteArrayList<JSONObject>()

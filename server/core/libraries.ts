@@ -299,7 +299,13 @@ export class Libraries {
           (m) => m.status === "streaming" || m.status === "queued",
         );
       if (volatile) this.safely(() => this.cache.remove(o.scope, key));
-      else this.safely(() => this.cache.put(o.scope, key, result.tag, data));
+      else if (body.type === "load_messages" && body.includeAgents === true) {
+        // Agent snapshots are live. Only the history page belongs in the shared offline cache.
+        const history = { ...record.parse(value) };
+        delete history.agents;
+        const page = JSON.stringify(history);
+        this.safely(() => this.cache.put(o.scope, key, digest(page), page));
+      } else this.safely(() => this.cache.put(o.scope, key, result.tag, data));
     }
     return value;
   }

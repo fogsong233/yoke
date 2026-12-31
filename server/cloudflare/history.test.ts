@@ -205,14 +205,16 @@ void test("cold start skips completed bodies and SQLite pages include all bounda
   const store = new Store(state);
   const ask = connect(new Panel(hosts, store));
   assert.equal(reads.parts, 1);
-  const first = ask("load_messages", { limit: 2 });
+  const first = ask("load_messages", { limit: 2, includeAgents: true });
+  assert.ok(Array.isArray(first.agents));
   assert.equal(first.hasMore, true);
   assert.deepEqual(
     (first.messages as Message[]).map((m) => m.id),
     ["q9998", "q9999"],
   );
   assert.equal(reads.parts, 3);
-  const second = ask("load_messages", { before: 3332, limit: 2 });
+  const second = ask("load_messages", { before: 3332, limit: 2, includeAgents: true });
+  assert.equal(second.agents, undefined);
   assert.deepEqual(
     (second.messages as Message[]).map((m) => m.id),
     ["q9994", "q9995", "q9996", "q9997", "q9998"],

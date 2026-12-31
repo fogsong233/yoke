@@ -79,6 +79,15 @@ it("keeps a private library identity across center changes and refuses corrupt i
   expect(temporary().source.id).not.toBe(id);
 });
 
+it("forwards the requested current agents with portable chat history", async () => {
+  const { source } = temporary();
+  const agents = [{ id: "a", model: "current" }];
+  core.call.mockResolvedValue({ messages: [], agents });
+  const body = { ...page, includeAgents: true };
+  const reply = await source.request({ body });
+  expect(core.call).toHaveBeenCalledWith(body);
+  expect(JSON.parse(reply.data!)).toMatchObject({ agents });
+});
 it("tags the actual response, revalidates an old page after later changes and never elides a write", async () => {
   const { source } = temporary();
   const row = { id: "msg-a", content: "unchanged", events: [{ status: "running" }] };
