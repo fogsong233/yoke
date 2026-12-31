@@ -14,23 +14,25 @@ export function directory(base: string, parts: string[], create = false) {
 }
 
 export function read(file: string, max: number) {
-  const stat = fs.lstatSync(file);
-  if (!stat.isFile() || stat.nlink !== 1 || stat.size > max) throw Error("Not a library file");
+  const stat = fs.lstatSync(file, { bigint: true });
+  if (!stat.isFile() || stat.nlink !== 1n || stat.size > BigInt(max))
+    throw Error("Not a library file");
   const fd = fs.openSync(
     file,
     fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0) | (fs.constants.O_NONBLOCK ?? 0),
   );
   try {
-    const opened = fs.fstatSync(fd);
+    const opened = fs.fstatSync(fd, { bigint: true });
     if (
       opened.ino !== stat.ino ||
       opened.dev !== stat.dev ||
-      opened.nlink !== 1 ||
+      opened.nlink !== 1n ||
       opened.size !== stat.size
     )
       throw Error("Changed library file");
-    const data = Buffer.alloc(stat.size);
-    if (fs.readSync(fd, data) !== stat.size) throw Error("Incomplete library file");
+    const size = Number(stat.size);
+    const data = Buffer.alloc(size);
+    if (fs.readSync(fd, data) !== size) throw Error("Incomplete library file");
     return data;
   } finally {
     fs.closeSync(fd);

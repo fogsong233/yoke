@@ -43,8 +43,8 @@ export class DirWatcher {
     const dirs = new Map<string, string>();
     for (const d of this.dirs()) {
       try {
-        const st = fs.statSync(d);
-        if (st.isDirectory()) dirs.set(d, `${st.ino}:${st.birthtimeMs}`);
+        const st = fs.statSync(d, { bigint: true });
+        if (st.isDirectory()) dirs.set(d, `${st.ino}:${st.birthtimeNs}`);
       } catch {
         // Not there (yet); the parent's events rescan.
       }
@@ -93,8 +93,8 @@ export function filesSignature(files: string[]): string {
   return files
     .map((file) => {
       try {
-        const st = fs.statSync(file);
-        return `${file}:${st.ino}:${st.size}:${st.mtimeMs}`;
+        const st = fs.statSync(file, { bigint: true });
+        return `${file}:${st.ino}:${st.size}:${st.mtimeNs}`;
       } catch {
         return "";
       }

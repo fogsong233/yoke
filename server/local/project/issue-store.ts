@@ -32,9 +32,9 @@ export class IssueStore {
       }
       let key: string;
       try {
-        const st = fs.statSync(file);
+        const st = fs.statSync(file, { bigint: true });
         if (!st.isFile()) continue;
-        key = `${st.ino}:${st.size}:${st.mtimeMs}`;
+        key = `${st.ino}:${st.size}:${st.mtimeNs}`;
       } catch {
         continue;
       }

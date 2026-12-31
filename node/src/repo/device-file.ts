@@ -67,7 +67,7 @@ export async function deviceFile(
   const abs = project ? repo.resolveProjectPath(input, cwd) : repo.resolveFilePath(cwd, input);
   if (!abs) throw Error("Outside the project's repository");
   const ref = project ? repo.boardRef(abs, cwd) : undefined;
-  const file = await fs.promises.stat(abs).catch((e: NodeJS.ErrnoException) => {
+  const file = await fs.promises.stat(abs, { bigint: true }).catch((e: NodeJS.ErrnoException) => {
     if (e.code === "ENOENT" || e.code === "ENOTDIR") return null;
     throw e;
   });
@@ -75,7 +75,7 @@ export async function deviceFile(
     const matches = (await repo.findBySuffix?.(input, cwd, undefined)) ?? [];
     return { missing: true, candidates: matches.map((m) => m.ref) };
   }
-  const config = await fs.promises.stat(configurationFile(baseDir, path.join));
+  const config = await fs.promises.stat(configurationFile(baseDir, path.join), { bigint: true });
 
   if (config.dev === file.dev && config.ino === file.ino)
     throw new TransferFailure("private_configuration");
@@ -86,19 +86,20 @@ export async function deviceFile(
   }
   if (op.endsWith("/raw")) {
     if (!file.isFile()) throw Error("Not a regular file");
-    if (file.size >= RAW_LIMIT) throw new TransferFailure("raw_too_large");
+    if (file.size >= BigInt(RAW_LIMIT)) throw new TransferFailure("raw_too_large");
     const handle = await fs.promises.open(abs, "r");
     try {
-      const current = await handle.stat();
+      const current = await handle.stat({ bigint: true });
       if (current.dev !== file.dev || current.ino !== file.ino || current.size !== file.size)
         throw new TransferFailure("source_changed");
-      const bytes = Buffer.alloc(file.size);
+      const bytes = Buffer.alloc(Number(file.size));
       for (let offset = 0; offset < bytes.length;) {
         const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
         if (!bytesRead) throw new TransferFailure("source_changed");
         offset += bytesRead;
       }
-      if ((await handle.stat()).size !== file.size) throw new TransferFailure("source_changed");
+      if ((await handle.stat({ bigint: true })).size !== file.size)
+        throw new TransferFailure("source_changed");
       return { raw: bytes.toString("base64") };
     } finally {
       await handle.close();
