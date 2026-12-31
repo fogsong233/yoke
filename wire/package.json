@@ -1,7 +1,7 @@
 {
   "name": "yoke-wire",
   "private": true,
-  "version": "2.0.1",
+  "version": "2.0.2",
   "imports": {
     "#device-kernel": {
       "workerd": "./src/kernel/workerd.ts",

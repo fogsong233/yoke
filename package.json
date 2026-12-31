@@ -1,7 +1,7 @@
 {
   "name": "yoke",
   "description": "Self-hosted Studio for local and remote coding agents",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "private": true,
   "license": "Apache-2.0",
   "workspaces": [
