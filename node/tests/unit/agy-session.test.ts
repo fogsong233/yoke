@@ -11,7 +11,7 @@ import {
   AgySession,
 } from "../../src/session/agy";
 import { createLogTailer, parseAgyRetryLog } from "../../src/session/acp";
-import { ProcessGroup } from "../../src/platform/process-group";
+import { ProcessGroup, processGroups } from "../../src/platform/process-group";
 import { endedText, logTail, ShellTask } from "../../src/session/agy-tasks";
 import { PanelMcpSocket } from "../../src/session/panel-mcp";
 import { LocalHost } from "../../src/session/host";
@@ -532,9 +532,18 @@ describe("AgySession", () => {
         }
         return { child, exited };
       };
+      const waitForGroups = async (count: number) => {
+        const deadline = performance.now() + 15_000;
+        while ((await processGroups(process.pid)).length < count) {
+          if (performance.now() > deadline)
+            throw new Error(`timed out waiting for ${count} groups`);
+          await sleep(50);
+        }
+      };
       const lone = run("sleep 31");
-      await new Promise((r) => setTimeout(r, 50));
+      await waitForGroups(1);
       const list = run("sleep 33 && echo late");
+      await waitForGroups(2);
       const { s } = session();
       void s.send("go");
       await flush();
@@ -560,7 +569,7 @@ describe("AgySession", () => {
         }
       }
     },
-    process.platform === "win32" ? 30_000 : undefined,
+    process.platform === "win32" ? 45_000 : undefined,
   );
 
   it("counts a turn's input apart from its cached reads, as agy reports them", async () => {

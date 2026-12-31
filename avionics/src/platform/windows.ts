@@ -2,10 +2,28 @@ import { spawn, type ChildProcess, execFile, execFileSync } from "child_process"
 import type { BashOptions } from "./process-group";
 import { promisify } from "util";
 import { createInterface } from "readline";
+function msysLeaders() {
+  const leaders = new Map<number, number>();
+  const table = execFileSync("ps.exe", ["-l"], { windowsHide: true, encoding: "utf8" });
+  for (const row of table.split("\n")) {
+    const [pid, , group, winpid] = row.trim().split(/\s+/).map(Number);
+    if (pid > 1 && pid === group) leaders.set(winpid, pid);
+  }
+  return leaders;
+}
+
+function matchLeader(leaders: Map<number, number>, bash: number, children: number[]) {
+  const candidates = children.filter((id) => leaders.has(id));
+  return leaders.get(bash) ?? (candidates.length === 1 ? leaders.get(candidates[0]) : undefined);
+}
+
 // MSYS processes launched by a native program have PPID 1 in MSYS.
 // Match Windows children to MSYS group leaders by WINPID. On exec, the
 // original bash.exe waits for the new Windows process, its direct child.
 export async function processGroups(agyPid: number) {
+  // Snapshot MSYS leaders before WMI so an exec between WMI and ps cannot hide the leader,
+  // and refresh lazily if a newly spawned bash registered after the first snapshot.
+  const before = msysLeaders();
   const { stdout } = await promisify(execFile)(
     "powershell.exe",
     [
@@ -22,18 +40,16 @@ export async function processGroups(agyPid: number) {
     ],
     { windowsHide: true, timeout: 15_000 },
   );
-  const leaders = new Map<number, number>();
-  const table = execFileSync("ps.exe", ["-l"], { windowsHide: true, encoding: "utf8" });
-  for (const row of table.split("\n")) {
-    const [pid, , group, winpid] = row.trim().split(/\s+/).map(Number);
-    if (pid > 1 && pid === group) leaders.set(winpid, pid);
-  }
+  let after: Map<number, number> | undefined;
   const groups: Array<{ pid: number; argv: string[] }> = [];
   for (const line of stdout.trim().split("\n")) {
     const [bash, ...children] = line.trim().split(/\s+/).map(Number);
-    const candidates = children.filter((id) => leaders.has(id));
-    const pid =
-      leaders.get(bash) ?? (candidates.length === 1 ? leaders.get(candidates[0]) : undefined);
+    if (!bash) continue;
+    let pid = matchLeader(before, bash, children);
+    if (!pid) {
+      after ??= msysLeaders();
+      pid = matchLeader(after, bash, children);
+    }
     if (!pid) continue;
     try {
       const argv = execFileSync("cat.exe", [`/proc/${pid}/cmdline`], {
