@@ -9,9 +9,7 @@ import { providerNameForModel, sessionEnvironment } from "yoke-wire/environment"
 import type { RemoteDevice } from "yoke-wire/protocol/device";
 import * as fs from "fs";
 import * as path from "path";
-import { execFile } from "child_process";
 import { setImmediate } from "node:timers/promises";
-import { promisify } from "util";
 import {
   Workspace,
   WorkspaceCallbacks,
@@ -73,8 +71,6 @@ function stripEventsInnerEvents(events: StreamEvent[]): StreamEvent[] {
     };
   });
 }
-
-const execFileAsync = promisify(execFile);
 
 const DORMANT_HISTORY_MS = 30 * 60_000;
 
@@ -893,11 +889,11 @@ export abstract class LocalWorkspaces {
         if (!/^[\w.-]+$/.test(filename)) return;
         const url = `${remoteBase}/${filename}`;
         try {
-          await execFileAsync(
-            "curl",
-            ["-sfL", "--connect-timeout", "10", "--max-time", "30", "-o", img.path, url],
-            { windowsHide: true, timeout: 35000 },
-          );
+          const response = await fetch(url, { signal: AbortSignal.timeout(30_000) });
+          if (!response.ok) throw new Error(`HTTP ${response.status}`);
+          const data = Buffer.from(await response.arrayBuffer());
+          await fs.promises.mkdir(path.dirname(img.path), { recursive: true });
+          await fs.promises.writeFile(img.path, data);
           console.log(`[fetchRemoteImages] ${url} → ${img.path}`);
         } catch (e) {
           console.error(`[fetchRemoteImages] failed to download ${url}:`, e);
