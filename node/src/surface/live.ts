@@ -1,8 +1,9 @@
-import type { LiveBrowserConfig } from "yoke-wire/config";
+import type { DirectSurfaceConfig, LiveBrowserConfig } from "yoke-wire/config";
 import {
   surfaceCaptureProfiles,
   surfaceNodeMessage,
   surfaceAgentMessage,
+  surfaceLanGrant,
   type SurfaceAgentMessage,
   surfacePeerInputMessage,
   type SurfaceNodeMessage,
@@ -21,6 +22,7 @@ import { SurfaceMedia } from "./media";
 import { BrowserDriver } from "../browser/driver";
 import { DesktopDriver, desktopAction } from "../desktop/driver";
 import { DesktopVideo } from "../desktop/video";
+import { LanDesktop } from "./lan";
 
 export class LiveSurface {
   private readonly manager;
@@ -28,6 +30,7 @@ export class LiveSurface {
   private readonly pool;
   private readonly media = new Map<string, SurfaceMedia>();
   private readonly video?: DesktopVideo;
+  private readonly lan?: LanDesktop;
   private driver?: Promise<BrowserDriver | DesktopDriver>;
   private desktopLifetime?: AbortController;
   private readonly lifetime = new AbortController();
@@ -49,7 +52,12 @@ export class LiveSurface {
     signal: AbortSignal,
     private readonly publish: (event: { type: string } & Record<string, unknown>) => void,
     restrictDirectory: (path: string) => void,
-    resource?: { id: string; title: string; onEmergencyStop(): void },
+    resource?: {
+      id: string;
+      title: string;
+      onEmergencyStop(): void;
+      direct?: { config: DirectSurfaceConfig; origin: string };
+    },
   ) {
     const desktop = resource?.id === "desktop:primary";
     this.managedBrowser = !desktop && config.mode === "isolated";
@@ -60,7 +68,8 @@ export class LiveSurface {
       kind: desktop ? "desktop" : "browser",
       title: resource?.title ?? "Browser",
       agentControl: true,
-      ...(desktop && { stream: "video" as const }),
+      ...(desktop && { stream: "video" as const, viewport: true as const }),
+      ...(desktop && resource.direct && { lan: true as const }),
       width: 1280,
       height: 720,
       available: true,
@@ -178,7 +187,12 @@ export class LiveSurface {
         if (driver instanceof BrowserDriver) return driver.humanInput(input, op);
         return driver.humanInput(desktopAction.parse(input), op);
       },
-      captureFrame: async (profile, signal) => (await get(signal)).captureFrame(profile, signal),
+      captureFrame: async (profile, signal, viewport) => {
+        const host = await get(signal);
+        return host instanceof DesktopDriver
+          ? host.captureFrame(profile, signal, viewport)
+          : host.captureFrame(profile, signal);
+      },
       startScreencast: async (profile, deliver, signal) => {
         const host = await get(signal);
         return host.startScreencast(profile, deliver, signal);
@@ -203,6 +217,17 @@ export class LiveSurface {
       },
     });
     this.control = this.manager.connect();
+    if (desktop && resource.direct) {
+      this.lan = new LanDesktop(
+        resource.direct.config,
+        resource.direct.origin,
+        { hostId, surfaceId: this.registration.id },
+        (signal, viewport) => this.manager.captureStill("direct", signal, viewport),
+        (message) => {
+          void this.input(message);
+        },
+      );
+    }
   }
 
   announce(geometryEpoch = this.geometryEpoch) {
@@ -216,6 +241,17 @@ export class LiveSurface {
   handle(raw: unknown) {
     if (raw && typeof raw === "object" && "type" in raw && raw.type === "surface_agent")
       return this.agent(surfaceAgentMessage.parse(raw));
+    if (raw && typeof raw === "object" && "type" in raw && raw.type === "surface_lan") {
+      const request = surfaceLanGrant.parse(raw);
+      if (
+        !this.lan ||
+        !this.watching ||
+        request.hostId !== this.registration.hostId ||
+        request.surfaceId !== this.registration.id
+      )
+        throw Error("Surface LAN unavailable");
+      return this.lan.grant(request);
+    }
     const message: SurfaceNodeMessage = surfaceNodeMessage.parse(raw);
     if (message.hostId !== this.registration.hostId || message.surfaceId !== this.registration.id)
       throw Error("Wrong device surface");
@@ -229,6 +265,8 @@ export class LiveSurface {
       this.lifetime.signal.throwIfAborted();
       this.watching = true;
       this.reconcile(message.peers ?? []);
+      this.lan?.update(message.lan ?? []);
+      if (message.lan?.length) this.configuredPeers = true;
     }
     const reply = this.control.handle(message);
     if (message.type === "surface_lease_grant") this.lease = message.lease;
@@ -237,6 +275,7 @@ export class LiveSurface {
     if (message.type === "surface_unwatch") {
       this.watching = false;
       this.reconcile([]);
+      this.lan?.update([]);
     }
     this.checkIdle();
     return reply;
@@ -319,7 +358,7 @@ export class LiveSurface {
 
   revoke() {
     this.disable();
-    return this.driverClosed;
+    return Promise.all([this.driverClosed, this.lan?.close()]).then(() => {});
   }
 
   private push(header: object, bytes?: Uint8Array) {
@@ -394,6 +433,7 @@ export class LiveSurface {
     clearTimeout(this.idleTimer);
     this.manager.close();
     this.reconcile([]);
+    void this.lan?.close();
     this.closeDriver();
     this.lifetime.abort();
   }

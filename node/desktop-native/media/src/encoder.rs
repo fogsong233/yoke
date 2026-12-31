@@ -4,6 +4,8 @@ use std::process::Stdio;
 use std::time::Duration;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, Lines};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
+use tokio::sync::Mutex;
+use tokio::task::JoinSet;
 use tokio::time::timeout;
 
 #[derive(Debug, Copy, Clone, PartialEq)]
@@ -15,7 +17,7 @@ enum Codec {
     #[cfg(windows)]
     Mf,
     #[cfg(target_os = "linux")]
-    Vaapi,
+    Vaapi(u32),
     X264,
 }
 
@@ -26,22 +28,10 @@ const CODECS: &[Codec] = &[
     Codec::Qsv,
     #[cfg(windows)]
     Codec::Mf,
-    #[cfg(target_os = "linux")]
-    Codec::Vaapi,
     Codec::X264,
 ];
 
 impl Codec {
-    fn budget(self, mut video: Video) -> Video {
-        if self == Self::X264 {
-            // Bound per-viewer CPU cost without another geometry conversion.
-            let pixels_per_second = 1280 * 720 * 15;
-            let fps = (pixels_per_second / (video.width * video.height)).clamp(1, 15);
-            video.fps = video.fps.min(fps);
-        }
-        video
-    }
-
     fn options(self) -> &'static [&'static str] {
         match self {
             Self::Nvenc => &[
@@ -97,7 +87,7 @@ impl Codec {
                 "display_remoting",
             ],
             #[cfg(target_os = "linux")]
-            Self::Vaapi => &[
+            Self::Vaapi(_) => &[
                 "-c:v",
                 "h264_vaapi",
                 "-profile:v",
@@ -125,7 +115,12 @@ impl Codec {
     }
 }
 
-pub(crate) struct Encoders(&'static [Codec]);
+static CODEC: Mutex<Option<Codec>> = Mutex::const_new(None);
+
+pub(crate) struct Encoders {
+    allowed: Vec<Codec>,
+    failed: Vec<Codec>,
+}
 
 impl Encoders {
     pub fn configured() -> Result<Self, String> {
@@ -135,36 +130,95 @@ impl Encoders {
             Ok("software") => &[Codec::X264],
             _ => return Err("Invalid YOKE_DESKTOP_ENCODER".into()),
         };
-        Ok(Self(codecs))
+        let allowed = codecs.to_vec();
+        #[cfg(target_os = "linux")]
+        let allowed = {
+            let mut allowed = allowed;
+            if codecs != [Codec::X264] {
+                allowed.extend(
+                    std::fs::read_dir("/dev/dri")
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Result::ok)
+                        .filter_map(|entry| {
+                            entry
+                                .file_name()
+                                .to_str()?
+                                .strip_prefix("renderD")?
+                                .parse::<u32>()
+                                .ok()
+                                .map(Codec::Vaapi)
+                        }),
+                );
+            }
+            allowed
+        };
+        Ok(Self {
+            allowed,
+            failed: Vec::new(),
+        })
     }
 
-    pub async fn start(&mut self, video: Video, kbps: u32) -> Result<Encoder, String> {
-        let black = vec![0; video.bytes()];
-        while let Some(&codec) = self.0.first() {
-            let video = codec.budget(video);
-            let mut encoder = Encoder::new(codec, video, kbps.min(video.max_kbps()))?;
-            // The 12 s negotiation deadline must leave time for software
-            // even when every hardware driver stalls on its first frame.
-            let budget = if codec != Codec::X264 && self.0.contains(&Codec::X264) {
-                Duration::from_millis(1700)
-            } else {
-                Duration::from_secs(3)
-            };
-            if matches!(timeout(budget, encoder.encode(&black)).await, Ok(Ok(_))) {
+    fn eligible(&self, codec: Codec) -> bool {
+        self.allowed.contains(&codec) && !self.failed.contains(&codec)
+    }
+
+    pub async fn start(&mut self, video: Video) -> Result<Encoder, String> {
+        // Only the first viewer probes the platform. Other viewers can construct
+        // the selected codec independently and retry if their geometry fails.
+        let mut cached = CODEC.lock().await;
+        if let Some(codec) = cached.filter(|codec| self.eligible(*codec)) {
+            drop(cached);
+            if let Ok(encoder) = Encoder::warm(codec, video, vec![0; video.bytes()].into()).await {
                 return Ok(encoder);
             }
-            self.failed();
+            self.invalidate(codec).await;
+            cached = CODEC.lock().await;
         }
-        Err("No usable low-latency H.264 encoder".into())
+        let black: std::sync::Arc<[u8]> = vec![0; video.bytes()].into();
+        let mut probes = JoinSet::new();
+        for &codec in &self.allowed {
+            if codec != Codec::X264 && self.eligible(codec) {
+                probes.spawn(Encoder::warm(codec, video, black.clone()));
+            }
+        }
+        let hardware = async {
+            while let Some(result) = probes.join_next().await {
+                if let Ok(Ok(encoder)) = result {
+                    return Some(encoder);
+                }
+            }
+            None
+        };
+        let best = timeout(Duration::from_millis(1700), hardware)
+            .await
+            .ok()
+            .flatten();
+        probes.shutdown().await;
+        let encoder = match best {
+            Some(encoder) => encoder,
+            None if self.eligible(Codec::X264) => Encoder::warm(Codec::X264, video, black).await?,
+            None => return Err("No usable low-latency H.264 encoder".into()),
+        };
+        *cached = Some(encoder.codec);
+        Ok(encoder)
     }
 
-    pub fn failed(&mut self) {
-        self.0 = &self.0[1..];
+    async fn invalidate(&mut self, codec: Codec) {
+        self.failed.push(codec);
+        let mut cached = CODEC.lock().await;
+        if *cached == Some(codec) {
+            *cached = None;
+        }
+    }
+
+    pub async fn failed(&mut self, encoder: &Encoder) {
+        self.invalidate(encoder.codec).await;
     }
 }
 
 pub(crate) struct Encoder {
-    pub video: Video,
+    codec: Codec,
     _child: Child,
     input: ChildStdin,
     output: ChildStdout,
@@ -172,7 +226,14 @@ pub(crate) struct Encoder {
 }
 
 impl Encoder {
-    fn new(codec: Codec, video: Video, kbps: u32) -> Result<Self, String> {
+    async fn warm(codec: Codec, video: Video, black: std::sync::Arc<[u8]>) -> Result<Self, String> {
+        let mut encoder = Self::new(codec, video)?;
+        encoder.encode(&black).await?;
+        Ok(encoder)
+    }
+
+    fn new(codec: Codec, video: Video) -> Result<Self, String> {
+        let kbps = video.max_kbps();
         let mut cmd = Command::new(env::var_os("YOKE_FFMPEG").unwrap_or_else(|| "ffmpeg".into()));
         #[cfg(windows)]
         cmd.creation_flags(0x08000000);
@@ -190,8 +251,9 @@ impl Encoder {
                 "0",
             ]);
         #[cfg(target_os = "linux")]
-        if codec == Codec::Vaapi {
-            cmd.args(["-vaapi_device", "/dev/dri/renderD128"]);
+        if let Codec::Vaapi(device) = codec {
+            cmd.arg("-vaapi_device")
+                .arg(format!("/dev/dri/renderD{device}"));
         }
         cmd.args(["-f", "rawvideo", "-pixel_format", "rgba", "-video_size"])
             .arg(format!("{}x{}", video.width, video.height))
@@ -200,7 +262,7 @@ impl Encoder {
             .args(["-i", "pipe:0", "-map", "0:v", "-filter_threads", "2"]);
         match codec {
             #[cfg(target_os = "linux")]
-            Codec::Vaapi => cmd.args(["-vf", "format=nv12,hwupload"]),
+            Codec::Vaapi(_) => cmd.args(["-vf", "format=nv12,hwupload"]),
             Codec::X264 => cmd.args(["-pix_fmt", "yuv420p"]),
             _ => cmd.args(["-pix_fmt", "nv12"]),
         };
@@ -212,9 +274,9 @@ impl Encoder {
             // Frame zero is the local warm-up probe, never part of the stream.
             .args(["-force_key_frames", "expr:eq(n,1)"])
             .arg("-g")
-            .arg(video.fps.to_string())
+            .arg(video.fps.div_ceil(2).to_string())
             .args(["-bf", "0", "-b:v", &rate, "-maxrate", &rate, "-bufsize"])
-            .arg(format!("{}k", kbps / 2))
+            .arg(format!("{}k", (kbps * 2 / video.fps).max(1)))
             .args([
                 "-f",
                 "tee",
@@ -223,7 +285,7 @@ impl Encoder {
             .spawn()
             .map_err(|e| format!("Unable to launch FFmpeg: {e}"))?;
         Ok(Self {
-            video,
+            codec,
             input: child.stdin.take().unwrap(),
             output: child.stdout.take().unwrap(),
             metadata: BufReader::new(child.stderr.take().unwrap()).lines(),
@@ -256,36 +318,5 @@ impl Encoder {
             return Ok(data);
         }
         Err(std::io::ErrorKind::UnexpectedEof.into())
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::Route;
-
-    #[test]
-    fn software_fallback_keeps_geometry_and_bounds_pixel_rate() {
-        for (w, h, fps, expected) in [
-            (1920, 1080, 30, 6),
-            (1080, 1920, 30, 6),
-            (1280, 720, 30, 15),
-            (720, 740, 30, 15),
-            (320, 180, 8, 8),
-        ] {
-            let video = Video {
-                width: w,
-                height: h,
-                route: Route::Direct,
-                fps,
-            };
-            let software = Codec::X264.budget(video);
-            assert_eq!(
-                (software.width, software.height, software.fps),
-                (w, h, expected)
-            );
-            assert!(software.max_kbps() <= video.max_kbps());
-            assert_eq!(Codec::Nvenc.budget(video).fps, fps);
-        }
     }
 }

@@ -9,6 +9,7 @@ import { shareId } from "yoke-wire/protocol/shares";
 import { harnessConfigs } from "yoke-wire/protocol/harness";
 import {
   liveBrowser,
+  directSurface,
   nodeProxy,
   type AccountConfig,
   type BrowserConfig,
@@ -377,6 +378,7 @@ export function parseConfig(raw: string): AppConfig {
     ...(parsed.live_browser === undefined
       ? {}
       : { liveBrowser: liveBrowser.parse(parsed.live_browser) }),
+    ...(parsed.direct === undefined ? {} : { direct: directSurface.parse(parsed.direct) }),
   };
 }
 

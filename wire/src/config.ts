@@ -66,6 +66,19 @@ export const liveBrowser = z.strictObject({
 });
 export type LiveBrowserConfig = z.infer<typeof liveBrowser>;
 
+export const directSurface = z.strictObject({
+  port: z.int().min(1).max(65_535),
+  certificate: z.string().min(1),
+  key: z.string().min(1),
+  hostname: z
+    .string()
+    .regex(/^[a-z\d](?:[a-z\d.-]*[a-z\d])?$/i)
+    .max(253)
+    .optional(),
+  origin: z.url({ protocol: /^https?$/ }).optional(),
+});
+export type DirectSurfaceConfig = z.infer<typeof directSurface>;
+
 export interface NodeConfig {
   shares?: Record<string, { label?: string; path: string }>;
   enabled: boolean;
@@ -113,6 +126,7 @@ export interface DeviceConfig {
   projects: ProjectsConfig;
   browser: BrowserConfig | null;
   liveBrowser?: LiveBrowserConfig;
+  direct?: DirectSurfaceConfig;
   harnessProxy?: ProxyOptions;
   harnesses?: Record<string, HarnessConfig>;
 }

@@ -272,6 +272,7 @@ internal class SettingsActivity : ComponentActivity() {
                     onOverlay = guide::overlay,
                     onAllFilesAccess = guide::allFilesAccess,
                     onNotifications = ::requestNotifications,
+                    onFullScreenNotifications = if (Build.VERSION.SDK_INT >= 34) guide::fullScreenNotifications else null,
                     onBattery = guide::battery,
                     onDeveloperOptions = guide::developerOptions,
                     onClearImageCache = {

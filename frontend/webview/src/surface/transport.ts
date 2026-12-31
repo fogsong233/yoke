@@ -1,10 +1,19 @@
 import { MediaRecovery } from "yoke-wire/kernel/machines";
-import type { SurfaceInputReceipt, SurfaceWatchFailureCode } from "yoke-wire/protocol/surface";
+import {
+  surfaceLanLeaseMs,
+  surfaceLanReply,
+  type SurfaceInputReceipt,
+  type SurfaceLanQuery,
+  type SurfaceViewport,
+  type SurfaceWatchFailureCode,
+} from "yoke-wire/protocol/surface";
 import * as K from "yoke-wire/kernel/bindings";
+import { kernel } from "yoke-wire/kernel/runtime";
 import { peerId } from "yoke-wire/transport/pooled-client";
-import { PeerFailure, type Route } from "yoke-wire/transport/route";
-import type { PeerPool, PooledPath } from "yoke-wire/transport/pool";
-import { monitorVideo, type ObserveVideo } from "../transport/desktop-video";
+import { LinkLost, PeerFailure, type Route } from "yoke-wire/transport/route";
+import { untilAborted } from "yoke-wire/transport/pool";
+import { monitorVideo, type ObserveVideo, type probeVideoFrame } from "../transport/desktop-video";
+import { connectLanSurface } from "./lan";
 import {
   RetiredSurfaceLeases,
   SurfaceControl,
@@ -34,6 +43,7 @@ export { detectLocalNode, type LocalNode, type LocalNodeBridge } from "./local-n
 type Receive = (event: SurfaceEvent) => void;
 type ReceivePacket = (packet: unknown) => void;
 type SendLocal = (payload: LocalPayload) => void;
+type SnapshotFinished = (elapsed: number, success: boolean) => void;
 type TransportAction = SurfaceAction | { type: "surface_list" };
 type Frame = Extract<SurfaceEvent, { type: "frame" }>;
 type SurfaceState = Extract<SurfaceEvent, { type: "state" }>;
@@ -49,6 +59,9 @@ type WatchEvents = {
   receive: ReceiveWatch;
   snapshotState(): Pick<SurfaceInfo, "projection" | "stream"> & {
     kind?: SurfaceInfo["kind"];
+    size?: Pick<SurfaceInfo, "width" | "height">;
+    lan?: true;
+    geometryEpoch?: number;
     revision: number;
   };
   acceptsState: (state: SurfaceState) => boolean;
@@ -63,7 +76,13 @@ type SurfaceDedupers = {
 type OpenWatch = {
   send(action: TransportAction): boolean;
   videoFrame?(stream: MediaStream, status: VideoFrameStatus | "pending"): void;
-  snapshot(revision: number): boolean;
+  snapshot(
+    revision: number,
+    viewport?: SurfaceViewport,
+    detail?: (frame: Frame) => void,
+    settled?: SnapshotFinished,
+  ): boolean;
+  setViewport?(viewport?: SurfaceViewport): boolean;
   retryProjection(): void;
   close(): void;
 };
@@ -74,7 +93,8 @@ export interface SurfaceWatch {
   stop(): void;
   input(leaseId: string, input: SurfaceHumanInput, geometryEpoch?: number): boolean;
   videoFrame?(stream: MediaStream, status: VideoFrameStatus): void;
-  snapshot(): boolean;
+  snapshot(viewport?: SurfaceViewport, settled?: SnapshotFinished): boolean;
+  setViewport?(viewport?: SurfaceViewport): boolean;
   close(): void;
 }
 
@@ -92,15 +112,19 @@ export interface SurfaceCenter {
   connected(): boolean;
   disconnect(): void;
   send(request: SurfaceRequest): boolean;
-  request(request: SurfaceQuery, reply: ReceivePacket): boolean;
+  request(request: SurfaceQuery | SurfaceLanQuery, reply: ReceivePacket): boolean;
   subscribe(receive: ReceivePacket, connectionChanged: (online: boolean) => void): () => void;
 }
 
 export type SurfacePeer = {
   route: Exclude<SurfaceRouteTier, "server">;
   ref?: SurfacePeerRef;
+  lan?: string;
   media?: MediaStream;
   observeVideo?: ObserveVideo;
+  probeVideo?: typeof probeVideoFrame;
+  setViewport?: (viewport?: SurfaceViewport) => void;
+  stats?: (report: (rttMs: number, fps: number) => void) => () => void;
   onMedia?: (listener: (stream: MediaStream | null) => void) => (() => void) | void;
   sendInput?: (packet: Extract<SurfaceRequest, { type: "surface_human_input" }>) => boolean;
   close(): void;
@@ -114,49 +138,9 @@ export type ConnectSurfacePeer = (
   options?: {
     stream?: "av" | "video";
     kind?: SurfaceInfo["kind"];
-    route?: "relay";
-    selected?: (route: Route) => void;
+    route?: Route;
   },
 ) => Promise<SurfacePeer>;
-
-export function connectPooledSurface<Path extends PooledPath>(
-  acquire: (hostId: string) => ReturnType<PeerPool<string, Path>["acquire"]>,
-  attach: (
-    path: Path,
-    target: SurfaceTarget,
-    receive: ReceivePacket,
-    disconnected: () => void,
-    signal: AbortSignal,
-  ) => Promise<
-    (() => void) | { close(): void; ref: SurfacePeerRef; sendInput?: SurfacePeer["sendInput"] }
-  >,
-): ConnectSurfacePeer {
-  return async (target, receive, disconnected, signal) => {
-    const lease = acquire(target.hostId);
-    let detach: (() => void) | undefined;
-    const release = () => lease.close();
-    const close = () => {
-      signal.removeEventListener("abort", release);
-      detach?.();
-      release();
-    };
-    signal.addEventListener("abort", release, { once: true });
-    try {
-      const path = await lease.ready(undefined, signal);
-      const stream = await attach(path, target, receive, disconnected, signal);
-      detach = typeof stream === "function" ? stream : () => stream.close();
-      signal.throwIfAborted();
-      return {
-        route: path.route,
-        close,
-        ...(typeof stream === "function" ? {} : { ref: stream.ref, sendInput: stream.sendInput }),
-      };
-    } catch (error) {
-      close();
-      throw error;
-    }
-  };
-}
 
 interface Options {
   center: SurfaceCenter;
@@ -264,10 +248,13 @@ function watchRemote(
   type Attempt = {
     controller: AbortController;
     connection?: SurfacePeer;
-    selected?: Route;
+    requestId?: string;
+    probe?: AbortController;
     monitor?: ReturnType<typeof monitorVideo>;
     video?: MediaStream;
     offMedia?: () => void;
+    offStats?: () => void;
+    confirm?: () => void;
     lost(failure?: SurfaceWatchFailureCode): void;
   };
   const { receive, acceptsState } = events;
@@ -278,10 +265,16 @@ function watchRemote(
   let available = true;
   let tier: SurfaceRouteTier | undefined;
   let watchId: string | undefined;
+  let watchSent = false;
   let replyEpoch = 0;
   let peer: Attempt | undefined;
+  let provisional: Attempt | undefined;
+  const attempts = new Set<Attempt>();
   let decodeCenter: ReceivePacket | undefined;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  let lanRenewal: ReturnType<typeof setInterval> | undefined;
+  let sharedSnapshot: Set<SnapshotFinished> | undefined;
+  const captures = new Set<() => void>();
   const recovery = new MediaRecovery();
 
   function forWatch(surface: SurfaceInfo) {
@@ -290,16 +283,22 @@ function watchRemote(
     return surface.standby ? { ...surface, available: true } : surface;
   }
 
+  function retire(attempt: Attempt) {
+    attempts.delete(attempt);
+    attempt.probe?.abort();
+    attempt.monitor?.stop();
+    attempt.offMedia?.();
+    attempt.offStats?.();
+    attempt.controller.abort();
+    attempt.connection?.close();
+  }
+
   function stopPeer() {
     clearTimeout(retryTimer);
-    const attempt = peer;
-    peer = undefined;
-    attempt?.monitor?.stop();
-    attempt?.offMedia?.();
-    if (attempt?.connection?.media || attempt?.connection?.onMedia)
-      receive({ type: "media", stream: null, hasVideo: false, hasAudio: false });
-    attempt?.controller.abort();
-    attempt?.connection?.close();
+    clearInterval(lanRenewal);
+    if (peer?.connection?.onMedia || peer?.video || provisional?.video) receive(mediaEvent(null));
+    peer = provisional = undefined;
+    for (const attempt of attempts) retire(attempt);
   }
 
   function write(request: SurfaceRequest) {
@@ -312,6 +311,7 @@ function watchRemote(
 
   function invalidateReplies() {
     replyEpoch++;
+    for (const cancel of captures) cancel();
     receive({ type: "state-query-invalidated" });
   }
 
@@ -343,7 +343,8 @@ function watchRemote(
   }
 
   function unwatch() {
-    if (!watchId) return true;
+    if (!watchSent) return true;
+    watchSent = false;
     watchId = undefined;
     return write({ type: "surface_unwatch", ...target });
   }
@@ -351,6 +352,7 @@ function watchRemote(
   function markOffline() {
     if (online === false) return;
     online = false;
+    watchSent = false;
     watchId = undefined;
     recovery.step(K.VIDEO_CLOSE);
     invalidateReplies();
@@ -367,10 +369,19 @@ function watchRemote(
 
   function sendWatch(next: SurfaceRouteTier) {
     const ref = peer?.connection?.ref;
+    const lan = peer?.connection?.lan;
     const requestId = peerId();
     watchId = requestId;
+    watchSent = true;
     if (
-      !write({ type: "surface_watch", ...target, requestId, tier: next, ...(ref && { peer: ref }) })
+      !write({
+        type: "surface_watch",
+        ...target,
+        requestId,
+        tier: next,
+        ...(ref && { peer: ref }),
+        ...(lan && { lan }),
+      })
     ) {
       unwatch();
       disconnect();
@@ -382,25 +393,50 @@ function watchRemote(
   function advertise(next: SurfaceRouteTier) {
     tier = next;
     if (!sendWatch(next)) return;
-    receive({ type: "route", tier: next });
+    receive({ type: "route", tier: next, ...(peer?.connection?.lan && { lan: true }) });
     if (next === "server") {
-      const { projection, revision } = events.snapshotState();
-      if (projection === undefined) write({ type: "surface_snapshot", ...target });
-      else if (projection === "active") snapshot(revision);
+      const { kind, projection, revision } = events.snapshotState();
+      if (kind === "desktop" || projection === "active") snapshot(revision);
+      else if (!projection) write({ type: "surface_snapshot", ...target });
     }
   }
 
-  function snapshot(revision: number) {
+  function snapshot(
+    revision: number,
+    viewport?: SurfaceViewport,
+    detail?: (frame: Frame) => void,
+    settled?: SnapshotFinished,
+  ) {
+    if (closed || !online || (tier !== "server" && (!tier || !viewport))) return false;
+    if (!viewport && sharedSnapshot) {
+      if (settled) sharedSnapshot.add(settled);
+      return true;
+    }
+    const waiters = new Set(settled ? [settled] : []);
+    if (!viewport) sharedSnapshot = waiters;
+    const started = performance.now();
+    const cancel = () => finish(false);
+    const timer = setTimeout(cancel, 12_000);
+    captures.add(cancel);
+    function finish(success: boolean) {
+      if (!captures.delete(cancel)) return;
+      clearTimeout(timer);
+      if (sharedSnapshot === waiters) sharedSnapshot = undefined;
+      for (const done of waiters) done(performance.now() - started, success);
+    }
     const deliverSnapshot = receiveMedia(events, media, revision);
-    return (
-      !closed &&
-      !!online &&
-      tier === "server" &&
-      query({ type: "surface_snapshot", ...target }, (packet, msgId, seq, time) => {
-        if (tier === "server" && packet.type === "frame" && packet.meta.tier === "server")
-          deliverSnapshot(packet, msgId, seq, time);
-      })
+    const sent = query(
+      { type: "surface_snapshot", ...target, ...(viewport && { viewport }) },
+      (packet, msgId, seq, time) => {
+        if (!captures.has(cancel)) return;
+        if (packet.type !== "frame" || packet.meta.tier !== "server") return finish(false);
+        if (viewport && detail) detail(packet);
+        else if (tier === "server") deliverSnapshot(packet, msgId, seq, time);
+        finish(true);
+      },
     );
+    if (!sent) cancel();
+    return sent;
   }
 
   function connectionChanged(connected: boolean) {
@@ -418,14 +454,19 @@ function watchRemote(
     decodeCenter = surfaceReceiver(target, false, (packet, msgId, seq, timestamp) => {
       if (packet.type === "surface_input_receipt") return receive(packet);
       if (packet.type === "watch-error") {
+        const candidate = [...attempts].find(({ requestId }) => requestId === packet.requestId);
+        if (candidate) {
+          candidate.lost(packet.code);
+          return;
+        }
         // A snapshot watch can coexist with a new peer that is still dialing.
         if (packet.requestId !== watchId || (tier === "server" && packet.code === "media")) return;
         if (peer) peer.lost(packet.code);
         else if (packet.code !== "media") {
-          clearTimeout(retryTimer);
           recovery.step(K.VIDEO_DENIED);
           invalidateReplies();
           tier = undefined;
+          stopPeer();
           if (!unwatch()) disconnect();
           else receive({ type: "disconnected" });
           receive({ type: "error", operation: "surface_watch", code: packet.code });
@@ -433,7 +474,7 @@ function watchRemote(
         return;
       }
       if (packet.type === "error") {
-        if (tier && (tier === "server" || packet.operation !== "surface_snapshot")) receive(packet);
+        if (tier) receive(packet);
         return;
       }
       if (packet.type === "state") {
@@ -462,11 +503,14 @@ function watchRemote(
   function acceptState(packet: SurfaceState) {
     const wasAvailable = available;
     const surface = forWatch(packet.surface);
+    if (events.snapshotState().projection !== surface.projection)
+      for (const cancel of captures) cancel();
     available = surface.available;
     if (available !== wasAvailable) invalidateReplies();
     if (!available && wasAvailable) {
       recovery.step(K.VIDEO_CLOSE);
       watchId = undefined;
+      watchSent = false;
       tier = undefined;
       stopPeer();
       media.resetEpoch();
@@ -476,43 +520,65 @@ function watchRemote(
     if (available && !wasAvailable && online && !closed) negotiate();
   }
 
-  function negotiate(route?: "relay") {
+  function negotiate() {
     if (closed || !available || !online) return;
     if (!connectPeer) {
       advertise("server");
       return;
     }
-    if (!tier && !route) {
+    if (!tier) {
       recovery.step(K.VIDEO_OPEN);
       receive({ type: "connected" });
     }
-    const { kind, stream = initialStream } = events.snapshotState();
+    const { kind, stream = initialStream, lan } = events.snapshotState();
     const desktop = kind === "desktop" && stream === "video";
-    const attempt: Attempt = { controller: new AbortController(), lost: (reason) => lost(reason) };
-    peer = attempt;
-    const decodePeer = surfaceReceiver(target, true, (packet, msgId, seq, timestamp) => {
-      if (
-        peer === attempt &&
-        tier &&
-        tier !== "server" &&
-        packet.type !== "state" &&
-        packet.type !== "listed" &&
-        (packet.type !== "frame" || packet.meta.tier !== "server")
-      )
-        deliverMedia(packet, msgId, seq, timestamp);
-    });
-    const lost = (failure: SurfaceWatchFailureCode | "mismatch" = "media") => {
-      if (peer !== attempt) return;
-      // Before selection, the connection pool itself exhausts the routes.
-      // Once selected, a direct control path can still lose the media leg.
+    const racing = desktop || (kind === "android" && stream !== undefined);
+    const dial = connectPeer;
+    let staged = false;
+    if (racing) {
+      if (lan) open("lan");
+      open("direct");
+      open("relay");
+    } else open();
+
+    function win(attempt: Attempt) {
+      if (peer === attempt || !attempt.connection || !attempts.has(attempt)) return;
+      recovery.step(K.VIDEO_FRAME);
+      attempt.monitor?.decoded();
+      attempt.requestId = undefined;
+      peer = attempt;
+      provisional = undefined;
+      attempt.probe?.abort();
+      for (const other of attempts) if (other !== attempt) retire(other);
+      if (tier === "server") media.switchMediaRoute();
+      advertise(attempt.connection.route);
+      if (peer === attempt) {
+        receive(mediaEvent(attempt.video ?? null));
+        if (attempt.connection.lan)
+          lanRenewal = setInterval(() => {
+            if (peer === attempt && online && tier === "direct") sendWatch(tier);
+          }, surfaceLanLeaseMs / 2);
+        attempt.offStats = attempt.connection.stats?.((rttMs, fps) => {
+          if (peer === attempt) receive({ type: "stats", rttMs, fps });
+        });
+      }
+    }
+
+    function lost(attempt: Attempt, failure: SurfaceWatchFailureCode | "mismatch" = "media") {
+      if (!attempts.has(attempt)) return;
       const terminal = failure === "denied" || failure === "unavailable";
+      if (!terminal && !peer && attempts.size > 1) {
+        retire(attempt);
+        if (provisional === attempt) {
+          provisional = [...attempts].find((other) => other.video);
+          receive(mediaEvent(provisional?.video ?? null));
+        }
+        return;
+      }
       const action = terminal
         ? recovery.step(K.VIDEO_DENIED)
         : desktop
-          ? recovery.step(
-              failure === "mismatch" ? K.VIDEO_MISMATCH : K.VIDEO_FAILED,
-              Number(attempt.selected !== "direct"),
-            )
+          ? recovery.step(failure === "mismatch" ? K.VIDEO_MISMATCH : K.VIDEO_FAILED, 1)
           : K.VIDEO_STILL;
       stopPeer();
       const background = tier === "server";
@@ -530,68 +596,193 @@ function watchRemote(
       }
       if (closed || !online) return;
       if (terminal) {
+        if (!unwatch()) disconnect();
         receive({ type: "error", operation: "surface_watch", code: failure });
         return;
       }
       if (action === K.VIDEO_STOP) return;
-      if (action === K.VIDEO_TURN) {
-        if (!background) receive({ type: "connected" });
-        negotiate("relay");
-        return;
-      }
       if (!background) advertise("server");
+      else if (staged && !sendWatch("server")) return;
       if (action === K.VIDEO_WAIT && online) {
         retryTimer = setTimeout(() => {
           if (recovery.step(K.VIDEO_TIMER) === K.VIDEO_DIAL) negotiate();
         }, recovery.delayMs);
       }
-    };
-    const { signal } = attempt.controller;
-    void Promise.resolve()
-      .then(() => {
-        signal.throwIfAborted();
-        return connectPeer(target, decodePeer, lost, signal, {
-          kind,
-          stream,
-          ...(desktop && {
-            selected(route: Route) {
-              attempt.selected = route;
-            },
-          }),
-          ...(route && { route }),
-        });
-      })
-      .then((connection) => {
-        if (peer !== attempt) {
-          connection.close();
+    }
+
+    function open(route?: Route | "lan") {
+      const attempt: Attempt = {
+        controller: new AbortController(),
+        lost: (reason) => lost(attempt, reason),
+      };
+      let decodingStill = false;
+      attempts.add(attempt);
+      if (!racing) peer = attempt;
+      const decodePeer = surfaceReceiver(target, true, (packet, msgId, seq, timestamp) => {
+        if (racing && !desktop && !peer && !signal.aborted && packet.type === "frame") {
+          const current = events.snapshotState();
+          if (
+            !decodingStill &&
+            current.size &&
+            (packet.geometryEpoch === undefined ||
+              packet.geometryEpoch === current.geometryEpoch) &&
+            surfaceFrameFits(packet.meta, current.size)
+          ) {
+            decodingStill = true;
+            void createImageBitmap(new Blob([packet.bytes], { type: packet.meta.mime }))
+              .then((image) => {
+                const decoded =
+                  image.width === packet.meta.width && image.height === packet.meta.height;
+                image.close();
+                if (
+                  !decoded ||
+                  peer ||
+                  signal.aborted ||
+                  current.geometryEpoch !== events.snapshotState().geometryEpoch
+                )
+                  return;
+                win(attempt);
+                if (peer === attempt) deliverMedia(packet, msgId, seq, timestamp);
+              })
+              .catch(() => {})
+              .finally(() => {
+                decodingStill = false;
+              });
+          }
           return;
         }
-        attempt.connection = connection;
-        attempt.selected = connection.route;
-        if (desktop) {
-          attempt.monitor = monitorVideo(connection.observeVideo, lost);
-          if (peer !== attempt) return;
-        }
-        const forward = (stream: MediaStream | null) => {
-          if (peer !== attempt || closed) return;
-          const event = mediaEvent(stream);
-          const video = event.hasVideo && stream ? stream : undefined;
-          if (attempt.video !== video) attempt.monitor?.clearMismatch();
-          attempt.video = video;
-          receive(event);
-        };
-        if (connection.onMedia) {
-          const cleanup = connection.onMedia(forward);
-          if (typeof cleanup === "function") attempt.offMedia = cleanup;
-        } else if (connection.media) {
-          forward(connection.media);
-        }
-        if (tier === "server") media.switchMediaRoute();
-        advertise(connection.route);
-      })
-      .catch((error: unknown) =>
-        lost(error instanceof PeerFailure && error.code === "denied" ? "denied" : "media"),
-      );
+        if (
+          peer === attempt &&
+          tier &&
+          tier !== "server" &&
+          packet.type !== "state" &&
+          packet.type !== "listed" &&
+          (packet.type !== "frame" || packet.meta.tier !== "server")
+        )
+          deliverMedia(packet, msgId, seq, timestamp);
+      });
+      const { signal } = attempt.controller;
+      if (route === "lan") {
+        const requestId = peerId();
+        watchSent = true;
+        staged = true;
+        const timeout = AbortSignal.any([
+          signal,
+          AbortSignal.timeout(kernel().peerDialMs(K.DIRECT)),
+        ]);
+        const ticket = new Promise<unknown>((resolve, reject) => {
+          if (!center.request({ ...target, type: "surface_lan", requestId }, resolve))
+            reject(new LinkLost());
+        });
+        void untilAborted(ticket, timeout)
+          .then(async (response) => {
+            const parsed = surfaceLanReply.safeParse(response);
+            if (!parsed.success) {
+              const error = response as { type?: string; code?: string } | undefined;
+              lost(
+                attempt,
+                error?.type === "surface_error" && error.code === "denied" ? "denied" : "media",
+              );
+              return;
+            }
+            const connection = await connectLanSurface(
+              parsed.data,
+              decodePeer,
+              () => lost(attempt),
+              signal,
+              (meta, epoch) => {
+                const current = events.snapshotState();
+                return (
+                  !!current.size &&
+                  epoch === current.geometryEpoch &&
+                  surfaceFrameFits(meta, current.size)
+                );
+              },
+            );
+            if (signal.aborted) {
+              connection.close();
+              return;
+            }
+            attempt.connection = connection;
+            win(attempt);
+            if (peer === attempt) connection.start();
+          })
+          .catch(() => lost(attempt));
+        return;
+      }
+      void Promise.resolve()
+        .then(() => {
+          signal.throwIfAborted();
+          return dial(target, decodePeer, () => lost(attempt), signal, { kind, stream, route });
+        })
+        .then((connection) => {
+          if (!attempts.has(attempt)) {
+            connection.close();
+            return;
+          }
+          attempt.connection = connection;
+          if (racing) {
+            attempt.monitor = monitorVideo(connection.observeVideo, (failure) =>
+              lost(attempt, failure),
+            );
+            if (signal.aborted) return;
+            if (connection.ref) {
+              const requestId = (attempt.requestId = peerId());
+              watchSent = true;
+              staged = true;
+              if (
+                !write({
+                  type: "surface_watch",
+                  ...target,
+                  requestId,
+                  tier: connection.route,
+                  peer: connection.ref,
+                  candidate: true,
+                })
+              ) {
+                disconnect();
+                return;
+              }
+            }
+          }
+          const forward = (stream: MediaStream | null) => {
+            if (signal.aborted) return;
+            const event = mediaEvent(stream);
+            const video = event.hasVideo && stream ? stream : undefined;
+            if (attempt.video !== video) {
+              attempt.monitor?.clearMismatch();
+              attempt.probe?.abort();
+              attempt.video = video;
+              if (video && racing && peer !== attempt) {
+                const probe = (attempt.probe = new AbortController());
+                connection.probeVideo?.(video, probe.signal, (width, height) => {
+                  const { size } = events.snapshotState();
+                  if (!size || !surfaceFrameFits({ width, height }, size, !desktop)) return false;
+                  win(attempt);
+                  return true;
+                });
+              }
+            }
+            if (racing && !peer && !provisional && video) provisional = attempt;
+            if (peer === attempt || provisional === attempt) receive(event);
+          };
+          if (connection.onMedia) {
+            const cleanup = connection.onMedia(forward);
+            if (typeof cleanup === "function") {
+              if (signal.aborted) cleanup();
+              else attempt.offMedia = cleanup;
+            }
+          } else if (connection.media) forward(connection.media);
+          if (!racing && !signal.aborted) advertise(connection.route);
+        })
+        .catch((error: unknown) => {
+          lost(
+            attempt,
+            error instanceof PeerFailure && error.code === "denied" ? "denied" : "media",
+          );
+        });
+      attempt.confirm = () => win(attempt);
+    }
   }
 
   const unsubscribe = connection.subscribe((packet) => {
@@ -600,11 +791,13 @@ function watchRemote(
   connectionChanged(center.connected());
   return {
     videoFrame(stream, status) {
-      if (peer?.video !== stream || !peer.monitor) return;
-      if (status === "pending") return peer.monitor.clearMismatch();
-      if (status === "mismatch") return peer.monitor.invalidated();
-      peer.monitor.decoded();
-      recovery.step(K.VIDEO_FRAME);
+      const attempt = peer ?? provisional;
+      if (attempt?.video !== stream || !attempt.monitor) return;
+      if (status === "pending") return attempt.monitor.clearMismatch();
+      if (status === "mismatch") return attempt.monitor.invalidated();
+      attempt.monitor.decoded();
+      if (peer) recovery.step(K.VIDEO_FRAME);
+      else attempt.confirm?.();
     },
     send(action) {
       if (
@@ -645,12 +838,19 @@ function watchRemote(
       return false;
     },
     snapshot,
+    setViewport(viewport) {
+      const configure = peer?.connection?.setViewport;
+      if (!configure) return false;
+      configure(viewport);
+      return true;
+    },
     retryProjection() {
       if (!closed && online && tier && watchId) sendWatch(tier);
     },
     close() {
       if (closed) return;
       closed = true;
+      for (const cancel of captures) cancel();
       recovery.step(K.VIDEO_CLOSE);
       unsubscribe();
       tier = undefined;
@@ -797,8 +997,11 @@ function openSurfaceWatch(
         return false;
       }
     },
-    snapshot(revision) {
-      return remote?.snapshot(revision) ?? false;
+    snapshot(revision, viewport, detail, settled) {
+      return remote?.snapshot(revision, viewport, detail, settled) ?? false;
+    },
+    setViewport(viewport) {
+      return remote?.setViewport?.(viewport) ?? false;
     },
     retryProjection() {
       if (closed) return;
@@ -1068,6 +1271,9 @@ function shareWatch(
           receive: publish,
           snapshotState: () => ({
             kind: geometry?.kind,
+            size: geometry,
+            lan: geometry?.lan,
+            geometryEpoch,
             projection: geometry?.projection,
             stream: geometry?.stream,
             revision,
@@ -1089,6 +1295,7 @@ function shareWatch(
     viewers.add(viewer);
     if (viewers.size === 1) start();
     else {
+      watch?.setViewport?.(undefined);
       const state = latest.get("state");
       if (state) viewer.receive(state);
       for (const event of latest.values()) if (event.type !== "state") viewer.receive(event);
@@ -1116,10 +1323,36 @@ function shareWatch(
       videoFrame(stream, status) {
         if (viewers.has(viewer)) reportLayout(viewer, { stream, status });
       },
-      snapshot() {
-        if (!viewers.has(viewer) || !watch?.snapshot(revision)) return false;
+      snapshot(viewport, settled) {
+        if (!viewers.has(viewer)) return false;
+        const requested = revision;
+        if (
+          !watch?.snapshot(
+            revision,
+            viewport,
+            viewport
+              ? (frame) => {
+                  if (
+                    viewers.has(viewer) &&
+                    revision === requested &&
+                    geometry &&
+                    frameMatchesLayout(frame) &&
+                    surfaceFrameFits(frame.meta, geometry)
+                  )
+                    viewer.receive(frame);
+                }
+              : undefined,
+            settled,
+          )
+        )
+          return false;
         clearTimeout(rotationTimer);
         return true;
+      },
+      setViewport(viewport) {
+        return (
+          viewers.size === 1 && viewers.has(viewer) && (watch?.setViewport?.(viewport) ?? false)
+        );
       },
       close() {
         if (!viewers.delete(viewer)) return;

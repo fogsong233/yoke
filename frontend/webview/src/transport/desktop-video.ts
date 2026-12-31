@@ -88,6 +88,70 @@ export function observeVideo(pc: RTCPeerConnection): ObserveVideo {
   };
 }
 
+export function probeVideoFrame(
+  stream: MediaStream,
+  signal: AbortSignal,
+  received: (width: number, height: number) => boolean,
+) {
+  if (signal.aborted) return;
+  const video = document.createElement("video");
+  video.muted = true;
+  video.playsInline = true;
+  const stop = () => {
+    signal.removeEventListener("abort", stop);
+    video.removeEventListener("loadeddata", check);
+    video.removeEventListener("resize", check);
+    video.srcObject = null;
+  };
+  function check() {
+    if (
+      video.readyState >= HTMLMediaElement.HAVE_CURRENT_DATA &&
+      received(video.videoWidth, video.videoHeight)
+    )
+      stop();
+  }
+  signal.addEventListener("abort", stop, { once: true });
+  video.addEventListener("loadeddata", check);
+  video.addEventListener("resize", check);
+  video.srcObject = stream;
+  void video.play().catch(() => {});
+}
+
+export function videoStats(pc: RTCPeerConnection, report: (rttMs: number, fps: number) => void) {
+  let closed = false;
+  let timer: ReturnType<typeof setTimeout>;
+  let previous: { count: number; at: number } | undefined;
+  async function sample() {
+    try {
+      const stats = await pc.getStats();
+      if (closed) return;
+      let rtt: number | undefined;
+      let fps: number | undefined;
+      stats.forEach((item: RTCStats) => {
+        if (item.type === "candidate-pair") {
+          const pair = item as RTCIceCandidatePairStats;
+          if (pair.nominated && pair.state === "succeeded") rtt = pair.currentRoundTripTime;
+        }
+        if (item.type !== "inbound-rtp") return;
+        const inbound = item as RTCInboundRtpStreamStats;
+        if (inbound.kind !== "video" || inbound.framesDecoded === undefined) return;
+        const next = { count: inbound.framesDecoded, at: inbound.timestamp };
+        if (previous && next.at > previous.at && next.count >= previous.count)
+          fps = ((next.count - previous.count) * 1000) / (next.at - previous.at);
+        previous = next;
+      });
+      if (rtt !== undefined && fps !== undefined) report(Math.round(rtt * 1000), Math.round(fps));
+    } finally {
+      if (!closed) timer = setTimeout(() => void sample().catch(() => {}), 1000);
+    }
+  }
+  void sample().catch(() => {});
+  return () => {
+    closed = true;
+    clearTimeout(timer);
+  };
+}
+
 export function monitorVideo(
   observe: ObserveVideo | undefined,
   lost: (reason: "media" | "mismatch") => void,

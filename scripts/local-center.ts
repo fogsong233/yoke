@@ -79,15 +79,19 @@ export class Server extends LocalCenter {
           browser: new BrowserController(baseDir, nativeFiles, {
             skipGlobalSideEffects: Boolean(process.env.VITEST),
           }),
-          openSurface: (hostId, config, publish) =>
-            new DeviceSurfaces(
+          openSurface: (hostId, surfaceConfig, publish) => {
+            const { direct, node } = config();
+            const origin = direct?.origin ?? node.url;
+            return new DeviceSurfaces(
               baseDir,
               hostId,
-              config,
+              surfaceConfig,
               scope,
               publish,
               nativeFiles.restrictDirectory,
-            ),
+              direct && origin ? { config: direct, origin } : undefined,
+            );
+          },
         };
       },
       ice,

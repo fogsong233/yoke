@@ -48,9 +48,39 @@ fn validates_both_source_and_output_dimensions() {
     assert!(image::video_size(1080, 1920).is_ok());
     assert!(image::video_size(1280, 720).is_ok());
     assert!(image::video_size(1279, 720).is_err());
-    assert!(image::video_size(1920, 1082).is_err());
-    assert!(image::video_size(1922, 720).is_err());
+    assert!(image::video_size(3840, 2160).is_ok());
+    assert!(image::video_size(7680, 4320).is_ok());
+    assert!(image::video_size(16384, 16384).is_err());
     assert!(image::video_size(1, u32::MAX).is_err());
+}
+
+#[test]
+fn crops_unscaled_4k_pixels_across_rows_and_rejects_overflow() {
+    let (width, height) = (3840, 2160);
+    let mut screen = vec![0; width as usize * height as usize * 4];
+    let at = ((1277 * width + 2843) * 4) as usize;
+    screen[at..at + 8].copy_from_slice(&[5, 7, 9, 255, 1, 2, 3, 255]);
+    let next = at + width as usize * 4;
+    screen[next..next + 8].copy_from_slice(&[4, 6, 8, 255, 20, 21, 22, 255]);
+    let region = Region {
+        x: 2843,
+        y: 1277,
+        width: 2,
+        height: 2,
+    };
+    let (size, pixels) = image::crop(&screen, (width, height), region).unwrap();
+    assert_eq!(size, (2, 2));
+    assert_eq!(
+        pixels,
+        [5, 7, 9, 255, 1, 2, 3, 255, 4, 6, 8, 255, 20, 21, 22, 255]
+    );
+    let overflow = Region {
+        x: u32::MAX,
+        y: 0,
+        width: 2,
+        height: 2,
+    };
+    assert!(image::crop(&screen, (width, height), overflow).is_err());
 }
 
 #[test]

@@ -36,7 +36,10 @@ function setup(tier: SurfaceRouteTier = "server", deferPeer = false) {
   let peerLost: (() => void) | undefined;
   const send = vi.fn<SurfaceCenter["send"]>(() => true);
   const disconnectCenter = vi.fn();
-  const queries = new Map<"surface_list" | "surface_snapshot", (packet: unknown) => void>();
+  const queries = new Map<
+    Parameters<SurfaceCenter["request"]>[0]["type"],
+    (packet: unknown) => void
+  >();
   const center: SurfaceCenter = {
     connected: () => true,
     send,
@@ -487,11 +490,13 @@ it("explains the local AI scope for a WebView bridge takeover", () => {
   expect(live.packets()).toEqual([]);
 });
 
-it("shows a normalized highlight and tap in original coordinates before the first Android frame", () => {
+it("shows a small AI cue in original coordinates before the first Android frame", () => {
   const live = setup();
   const { container } = render(
     <LiveViewport surface={phone} transport={live.transport} defaultOpen />,
   );
+  live.state(lease("ai"));
+  const cue = () => container.querySelector("svg.live-viewport-overlay line");
   live.overlay(1, {
     action: "tap",
     label: "打开设置",
@@ -505,23 +510,23 @@ it("shows a normalized highlight and tap in original coordinates before the firs
   );
   expect(container.querySelector("rect")?.getAttribute("x")).toBe("270");
   expect(container.querySelector("rect")?.getAttribute("height")).toBe("240");
-  expect(container.querySelector("circle")?.getAttribute("cx")).toBe("540");
-  expect(container.querySelector("circle")?.getAttribute("cy")).toBe("480");
+  expect(cue()?.getAttribute("x1")).toBe("540");
+  expect(cue()?.getAttribute("y1")).toBe("480");
   live.overlay(2, {
     action: "swipe",
     label: "滑动",
     point: { x: 540, y: 1440 },
     endPoint: { x: 540, y: 480 },
   });
-  expect(container.querySelector("line")?.getAttribute("y1")).toBe("1440");
-  expect(container.querySelector("line")?.getAttribute("y2")).toBe("480");
-  expect(container.querySelector("line")?.getAttribute("marker-end")).toMatch(/^url\(#/);
+  expect(cue()?.getAttribute("y1")).toBe("480");
+  expect(cue()?.getAttribute("y2")).toBe("480");
+  expect(container.querySelector("svg.live-viewport-overlay marker")).toBeNull();
   expect(screen.queryByText("打开设置")).toBeNull();
   live.overlay(3, { action: "tap", label: "Near the origin", point: { x: 1, y: 1 } });
-  expect(container.querySelector("circle")?.getAttribute("cx")).toBe("1");
-  expect(container.querySelector("circle")?.getAttribute("cy")).toBe("1");
+  expect(cue()?.getAttribute("x1")).toBe("1");
+  expect(cue()?.getAttribute("y1")).toBe("1");
   live.overlay(4, { action: "tap", label: "Normalized edge", point: { x: 1, y: 0 } }, "normalized");
-  expect(container.querySelector("circle")?.getAttribute("cx")).toBe("1080");
+  expect(cue()?.getAttribute("x1")).toBe("1080");
 });
 
 it("waits for the requested human lease and maps click, swipe, text, wheel, and navigation", () => {
@@ -583,7 +588,7 @@ it("waits for the requested human lease and maps click, swipe, text, wheel, and 
   expect(live.inputs().every(({ leaseId }) => leaseId === "granted")).toBe(true);
 });
 
-it("does not send a pointer at a caption or a stale portrait frame after rotation", () => {
+it("hides manual cues and prevents input to a stale portrait frame after rotation", () => {
   const live = setup();
   render(
     <LiveViewport
@@ -600,8 +605,8 @@ it("does not send a pointer at a caption or a stale portrait frame after rotatio
   live.frame(1);
   const stage = canvas();
   live.overlay(2, { action: "tap", label: "字幕", point: { x: 40, y: 320 } });
-  tap(screen.getByText("字幕"), 155, 200);
-  expect(stage.contains(screen.getByText("字幕"))).toBe(false);
+  expect(screen.queryByText("字幕")).toBeNull();
+  expect(stage.querySelector(".live-viewport-overlay")).toBeNull();
   expect(live.inputs()).toHaveLength(0);
 
   live.state(human, { ...phone, width: 1920, height: 1080 });
@@ -861,7 +866,7 @@ it("announces TURN and Snapshot, discards the old frame and supports on-demand s
   expect(revoke.mock.calls.flat()).toEqual(["blob:frame-1", "blob:frame-2", "blob:frame-3"]);
 });
 
-it("keeps desktop fallback snapshots on demand after the first frame", () => {
+it("adapts desktop fallback snapshots to completed requests without queuing frames", () => {
   vi.useFakeTimers();
   const live = setup();
   const desktop: SurfaceInfo = {
@@ -875,15 +880,21 @@ it("keeps desktop fallback snapshots on demand after the first frame", () => {
   const snapshots = () => live.packets().filter(({ type }) => type === "surface_snapshot");
   expect(snapshots()).toHaveLength(1);
   live.state(undefined, desktop);
-  live.frame(1, "server", undefined, { surface: desktop });
-  expect(screen.getByRole("img").getAttribute("src")).toBe("blob:frame-1");
-  void act(() => vi.advanceTimersByTime(30_000));
+  void act(() => vi.advanceTimersByTime(400));
   expect(snapshots()).toHaveLength(1);
+  live.frame(1, "server", undefined, { surface: desktop, snapshot: true });
+  expect(screen.getByRole("img").getAttribute("src")).toBe("blob:frame-1");
+  void act(() => vi.advanceTimersByTime(146));
+  expect(snapshots()).toHaveLength(1);
+  void act(() => vi.advanceTimersByTime(1));
+  expect(snapshots()).toHaveLength(2);
+  void act(() => vi.advanceTimersByTime(760));
   fireEvent.click(button("Get snapshot"));
   expect(snapshots()).toHaveLength(2);
-  void act(() => vi.advanceTimersByTime(30_000));
+  live.frame(2, "server", undefined, { surface: desktop, snapshot: true });
+  void act(() => vi.advanceTimersByTime(216));
   expect(snapshots()).toHaveLength(2);
-  fireEvent.click(button("Get snapshot"));
+  void act(() => vi.advanceTimersByTime(1));
   expect(snapshots()).toHaveLength(3);
   ui.unmount();
 });

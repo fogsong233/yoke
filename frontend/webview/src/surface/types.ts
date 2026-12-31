@@ -1,4 +1,4 @@
-import type { SurfaceApproval } from "yoke-wire/protocol/surface";
+import type { SurfaceApproval, SurfaceRegion, SurfaceViewport } from "yoke-wire/protocol/surface";
 
 export type SurfaceKind = "browser" | "android" | "desktop";
 export type SurfaceRouteTier = "direct" | "relay" | "server";
@@ -18,6 +18,8 @@ export interface SurfaceInfo {
   projection?: "idle" | "requesting" | "active";
   approval?: SurfaceApproval;
   stream?: "av" | "video";
+  viewport?: true;
+  lan?: true;
   controlMode: SurfaceControlMode;
   lease?: SurfaceLease;
   leaseExpiresAt?: number;
@@ -41,6 +43,7 @@ export interface SurfaceFrameMeta {
   height: number;
   tier: SurfaceRouteTier;
   bytes: number;
+  region?: SurfaceRegion;
 }
 
 export interface SurfaceOverlay {
@@ -84,13 +87,14 @@ export type SurfaceAction =
       input: SurfaceHumanInput;
       geometryEpoch?: number;
     }
-  | { type: "surface_snapshot"; requestId?: string };
+  | { type: "surface_snapshot"; requestId?: string; viewport?: SurfaceViewport };
 
 export type SurfacePeerRef = { page: string; link: string; channel: string };
 
 export type SurfaceRequest =
   | import("yoke-wire/protocol/surface").DelegateSurface
   | import("yoke-wire/protocol/surface").SurfaceWatchRequest
+  | import("yoke-wire/protocol/surface").SurfaceLanQuery
   | (SurfaceTarget & (SurfaceAction | { type: "surface_unwatch" }))
   | import("yoke-wire/protocol/surface").SurfaceListRequest;
 
@@ -99,7 +103,8 @@ export type SurfaceEvent =
   | { type: "error"; operation: "surface_lease_grant" | "surface_snapshot" }
   | { type: "connected" }
   | { type: "listed"; surface: SurfaceInfo; geometryEpoch?: number; requestId?: string }
-  | { type: "route"; tier: SurfaceRouteTier; local?: boolean }
+  | { type: "route"; tier: SurfaceRouteTier; local?: boolean; lan?: boolean }
+  | { type: "stats"; rttMs: number; fps: number }
   | { type: "disconnected" }
   | { type: "state"; surface: SurfaceInfo; geometryEpoch?: number }
   | { type: "frame-invalidated" }

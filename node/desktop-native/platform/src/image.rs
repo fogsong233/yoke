@@ -1,4 +1,4 @@
-use super::{Result, Size};
+use super::{Region, Result, Size};
 use fast_image_resize::{
     images::{Image, ImageRef},
     FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer,
@@ -9,7 +9,11 @@ const INVALID: &str = "Invalid desktop image";
 const MAX_JPEG: usize = 254 * 1024;
 
 pub(super) fn video_size(w: u32, h: u32) -> Result<()> {
-    if w.min(h) >= 2 && w.min(h) <= 1080 && w.max(h) <= 1920 && (w | h) & 1 == 0 {
+    if w.min(h) >= 2
+        && w.max(h) <= 16384
+        && u64::from(w) * u64::from(h) <= 139_264 * 256
+        && (w | h) & 1 == 0
+    {
         Ok(())
     } else {
         Err("Invalid desktop video dimensions".into())
@@ -38,6 +42,35 @@ pub(super) fn rgba(pixels: &[u8], source: Size, size: Size) -> Result<Vec<u8>> {
     Ok(output)
 }
 
+pub(super) fn crop(pixels: &[u8], (w, h): Size, region: Region) -> Result<(Size, Vec<u8>)> {
+    let Region {
+        x,
+        y,
+        width,
+        height,
+    } = region;
+    if width == 0
+        || height == 0
+        || x.checked_add(width).is_none_or(|end| end > w)
+        || y.checked_add(height).is_none_or(|end| end > h)
+        || pixels.len() as u64 != u64::from(w) * u64::from(h) * 4
+    {
+        return Err(INVALID.into());
+    }
+    let stride = w as usize * 4;
+    let offset = x as usize * 4;
+    let row_width = width as usize * 4;
+    let mut cropped = Vec::with_capacity(row_width * height as usize);
+    for row in pixels
+        .chunks_exact(stride)
+        .skip(y as usize)
+        .take(height as usize)
+    {
+        cropped.extend_from_slice(&row[offset..offset + row_width]);
+    }
+    Ok(((width, height), cropped))
+}
+
 pub(super) fn jpeg(
     pixels: &[u8],
     source: Size,
@@ -55,7 +88,11 @@ pub(super) fn jpeg(
             &scaled
         };
         let mut data = Vec::new();
-        Encoder::new(&mut data, quality)
+        let mut encoder = Encoder::new(&mut data, quality);
+        if quality >= 90 {
+            encoder.set_optimized_huffman_tables(true);
+        }
+        encoder
             .encode(frame, width as u16, height as u16, ColorType::Bgra)
             .map_err(|_| INVALID)?;
         if data.len() <= MAX_JPEG {

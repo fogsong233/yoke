@@ -16,7 +16,7 @@ import {
 } from "../core/transport/browser-access";
 import { SurfaceSessions } from "../core/surface/sessions";
 import type { SurfaceRouter } from "../core/surface/router";
-import { surfaceSnapshotReply } from "yoke-wire/protocol/surface";
+import { surfaceLanReply, surfaceSnapshotReply } from "yoke-wire/protocol/surface";
 import { historyOf } from "./workspace/state";
 import { localUploads } from "./uploads";
 import { RemoteHost } from "../core/remote";
@@ -366,6 +366,7 @@ export class LocalCenter extends LocalWorkspaces {
       throw Error("Desktop permission unavailable");
     this.desktopBlocked = false;
     this.config.liveBrowser = next.liveBrowser;
+    this.config.direct = next.direct;
     this.configureSurface();
   }
 
@@ -393,6 +394,7 @@ export class LocalCenter extends LocalWorkspaces {
         else return result;
       },
       snapshot: async (message) => surfaceSnapshotReply.parse(await surface.handle(message)),
+      lan: async (message) => surfaceLanReply.parse(await surface.handle(message)),
       agent: async (message) => surface.handle(message),
       close: () => {
         this.localSurface = undefined;
@@ -749,6 +751,7 @@ export class LocalCenter extends LocalWorkspaces {
         }
         const surfaceChanged =
           JSON.stringify(this.config.liveBrowser) !== JSON.stringify(next.liveBrowser) ||
+          JSON.stringify(this.config.direct) !== JSON.stringify(next.direct) ||
           (!next.liveBrowser && !!this.config.auth !== !!next.auth);
         this.config = next;
         this.execution?.harnesses?.reconcile();

@@ -111,6 +111,51 @@ function fixture() {
 
 afterEach(() => vi.useRealTimers());
 
+it("shares the initial and subsequent full snapshots across two views of the same desktop", () => {
+  vi.useFakeTimers();
+  const replies: Array<(packet: unknown) => void> = [];
+  const transport = createSurfaceTransport({
+    localNode: null,
+    center: {
+      connected: () => true,
+      disconnect: vi.fn(),
+      send: () => true,
+      request: (request, reply) => {
+        if (request.type === "surface_snapshot") replies.push(reply);
+        return true;
+      },
+      subscribe: () => () => {},
+    },
+  });
+  const first = transport.watch(target, vi.fn(), { surface, onControl: vi.fn() });
+  const second = transport.watch(target, vi.fn(), { surface, onControl: vi.fn() });
+  expect(replies).toHaveLength(1);
+  const settled = vi.fn();
+  for (let seq = 1; seq <= 4; seq++) {
+    expect(first.snapshot(undefined, settled)).toBe(true);
+    expect(second.snapshot(undefined, settled)).toBe(true);
+    expect(replies).toHaveLength(1);
+    replies.shift()!({
+      type: "surface_frame",
+      hostId: target.hostId,
+      meta: {
+        surfaceId: target.surfaceId,
+        width: 1280,
+        height: 720,
+        seq,
+        timestamp: Date.now(),
+        mime: "image/jpeg",
+        tier: "server",
+        bytes: 1,
+      },
+      data: "AA==",
+    });
+  }
+  expect(settled).toHaveBeenCalledTimes(4);
+  first.close();
+  second.close();
+});
+
 it.each(["first", "during TURN", "after TURN"])(
   "keeps the relay when the direct watch error arrives %s",
   async (order) => {
@@ -130,7 +175,11 @@ it.each(["first", "during TURN", "after TURN"])(
     if (order === "after TURN") f.deliver();
     watch.videoFrame!(f.relay.media, "compatible");
     await vi.advanceTimersByTimeAsync(130_000);
-    expect(f.watches().map((watch) => watch.tier)).toEqual(["direct", "relay"]);
+    expect(f.watches().map((watch) => [watch.tier, watch.candidate])).toEqual([
+      ["direct", true],
+      ["relay", true],
+      ["relay", undefined],
+    ]);
     expect(f.sent.some((message) => message.type === "surface_snapshot")).toBe(false);
     expect(f.relay.close).not.toHaveBeenCalled();
     expect(directId).toBeTypeOf("string");
@@ -151,7 +200,7 @@ it("discards a previous watch failure after reopening the same screen", async ()
   f.deliver();
   current.videoFrame!(f.second.media, "compatible");
   await vi.advanceTimersByTimeAsync(130_000);
-  expect(f.connectPeer).toHaveBeenCalledTimes(2);
+  expect(f.connectPeer).toHaveBeenCalledTimes(4);
   expect(f.second.close).not.toHaveBeenCalled();
   expect(f.watches()[0].requestId).not.toBe(f.watches()[1].requestId);
   current.close();

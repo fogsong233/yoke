@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { VIDEO_STALL_MS } from "yoke-wire/kernel/bindings";
+import { LinkLost } from "yoke-wire/transport/route";
 import {
   closePeerConnections,
   connectSurfacePeer,
@@ -276,7 +277,9 @@ it("prefers native video, keeps audio muted by default, and gates clicks across 
   };
 
   const connectPeer: ConnectSurfacePeer = (_target, _receive, _lost, _signal, options) => {
-    expect(options).toEqual({ kind: "android", stream: "av" });
+    expect(options).toMatchObject({ kind: "android", stream: "av" });
+    if (options?.route === "relay") return Promise.reject(new LinkLost());
+    expect(options?.route).toBe("direct");
     return Promise.resolve({
       route: "direct",
       onMedia(listener) {
@@ -346,17 +349,6 @@ it("prefers native video, keeps audio muted by default, and gates clicks across 
   expect(screen.getByRole("button", { name: "Mute" }).getAttribute("aria-pressed")).toBe("true");
   expect(srcObjectWrites).toEqual([]);
 
-  // Grant human lease via authoritative Center WS.
-  fireEvent.click(screen.getByRole("button", { name: "Take control" }));
-  expect(wsSent.some((p) => p.type === "surface_lease_grant")).toBe(true);
-  act(() => {
-    receiveCenter?.({
-      type: "surface_state",
-      geometryEpoch: 1,
-      surface: { ...phone, geometryEpoch: 1, controlMode: "human", lease: makeLease() },
-    });
-  });
-
   const stage = screen.getByRole("group", { name: "Android screen" });
   vi.spyOn(stage, "getBoundingClientRect").mockReturnValue({
     x: 0,
@@ -371,6 +363,8 @@ it("prefers native video, keeps audio muted by default, and gates clicks across 
   });
 
   // Before video dimensions are confirmed, positional clicks are blocked.
+  fireEvent.click(screen.getByRole("button", { name: "Take control" }));
+  expect(wsSent.some((p) => p.type === "surface_lease_grant")).toBe(false);
   tap(stage, 100, 100, 1);
   expect(peerInputs).toHaveLength(0);
 
@@ -379,6 +373,16 @@ it("prefers native video, keeps audio muted by default, and gates clicks across 
   Object.defineProperty(video, "videoWidth", { configurable: true, value: 540 });
   Object.defineProperty(video, "videoHeight", { configurable: true, value: 960 });
   fireEvent.loadedData(video);
+
+  fireEvent.click(screen.getByRole("button", { name: "Take control" }));
+  expect(wsSent.some((p) => p.type === "surface_lease_grant")).toBe(true);
+  act(() => {
+    receiveCenter?.({
+      type: "surface_state",
+      geometryEpoch: 1,
+      surface: { ...phone, geometryEpoch: 1, controlMode: "human", lease: makeLease() },
+    });
+  });
 
   // Valid click goes over P2P DataChannel with geometryEpoch: 1.
   tap(stage, 135, 240, 2);
@@ -588,6 +592,7 @@ it("polls server snapshots serially without overlap, speeds up after input, and 
         return true;
       }
       if (packet.type === "surface_snapshot") {
+        expect(pendingReply).toBeUndefined();
         snapshots++;
         pendingReply = reply;
         return true;
@@ -642,11 +647,15 @@ it("polls server snapshots serially without overlap, speeds up after input, and 
 
   // Initial snapshot comes from transport.advertise("server").
   expect(snapshots).toBe(1);
+  act(() => {
+    vi.advanceTimersByTime(400);
+  });
+  expect(snapshots).toBe(1);
   deliverFrame();
 
-  // Next poll fires at 1500ms.
+  // The initial estimate of 250ms and measured 400ms give a 295ms estimate.
   act(() => {
-    vi.advanceTimersByTime(1499);
+    vi.advanceTimersByTime(146);
   });
   expect(snapshots).toBe(1);
   act(() => {
@@ -654,15 +663,15 @@ it("polls server snapshots serially without overlap, speeds up after input, and 
   });
   expect(snapshots).toBe(2);
 
-  // While snapshot #2 is in flight, advancing 5000ms must NOT stack another request!
+  // A slower snapshot still has only one request in flight.
   act(() => {
-    vi.advanceTimersByTime(5000);
+    vi.advanceTimersByTime(1600);
   });
   expect(snapshots).toBe(2);
 
   deliverFrame();
 
-  // Grant lease and send a nav input -> fast poll at 600ms!
+  // A human input asks for the next snapshot immediately.
   fireEvent.click(screen.getByRole("button", { name: "Take control" }));
   act(() => {
     receiveCenter?.({
@@ -673,18 +682,32 @@ it("polls server snapshots serially without overlap, speeds up after input, and 
   });
   fireEvent.click(screen.getByRole("button", { name: "Back" }));
   act(() => {
-    vi.advanceTimersByTime(600);
+    vi.advanceTimersByTime(0);
   });
   expect(snapshots).toBe(3);
+  act(() => {
+    vi.advanceTimersByTime(100);
+  });
   deliverFrame();
+  act(() => {
+    vi.advanceTimersByTime(126);
+  });
+  expect(snapshots).toBe(3);
+  act(() => {
+    vi.advanceTimersByTime(1);
+  });
+  expect(snapshots).toBe(4);
 
   // Hiding the page stops polling immediately.
   visibility = "hidden";
   act(() => {
     document.dispatchEvent(new Event("visibilitychange"));
+  });
+  deliverFrame();
+  act(() => {
     vi.advanceTimersByTime(10_000);
   });
-  expect(snapshots).toBe(3);
+  expect(snapshots).toBe(4);
 });
 
 async function desktopViewport(state: "metadata" | "mismatch" | "decoded") {
@@ -700,14 +723,16 @@ async function desktopViewport(state: "metadata" | "mismatch" | "decoded") {
       notify = listener;
       return () => {};
     },
-    request: () => false,
+    request: (packet) => packet.type === "surface_snapshot" && send(packet),
   };
   const close = vi.fn();
+  const closeRelay = vi.fn();
   const connectPeer = vi.fn<ConnectSurfacePeer>((_target, _receive, _lost, _signal, options) => {
+    if (options?.route === "relay") return Promise.resolve({ route: "relay", close: closeRelay });
     const stream = new FakeMediaStream();
     stream.addTrack(new FakeTrack("v1", "video"));
     return Promise.resolve({
-      route: options?.route ?? "direct",
+      route: "direct",
       media: stream as unknown as MediaStream,
       close,
     });
@@ -725,7 +750,7 @@ async function desktopViewport(state: "metadata" | "mismatch" | "decoded") {
   });
   fireEvent.loadedMetadata(video);
   if (state !== "metadata") fireEvent.loadedData(video);
-  return { surface, notify, video, send, close, connectPeer };
+  return { surface, notify, video, send, close, closeRelay, connectPeer };
 }
 
 it.each(["rotation", "resize"])(
@@ -751,7 +776,12 @@ it.each(["rotation", "resize"])(
     expect(close).toHaveBeenCalledOnce();
     expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ type: "surface_snapshot" }));
     await act(() => vi.advanceTimersByTimeAsync(1000));
-    expect(connectPeer).toHaveBeenCalledTimes(2);
+    expect(connectPeer.mock.calls.map((call) => call[4]?.route)).toEqual([
+      "direct",
+      "relay",
+      "direct",
+      "relay",
+    ]);
   },
 );
 
@@ -780,7 +810,7 @@ it.each(["recovered", "denied"])("cancels desktop mismatch recovery when %s", as
     );
   }
   await act(() => vi.advanceTimersByTimeAsync(130_000));
-  expect(connectPeer).toHaveBeenCalledTimes(1);
+  expect(connectPeer.mock.calls.map((call) => call[4]?.route)).toEqual(["direct", "relay"]);
   expect(close).toHaveBeenCalledTimes(state === "denied" ? 1 : 0);
   expect(send).not.toHaveBeenCalledWith(expect.objectContaining({ type: "surface_snapshot" }));
 });
@@ -788,20 +818,24 @@ it.each(["recovered", "denied"])("cancels desktop mismatch recovery when %s", as
 it.each(["metadata", "mismatch", "decoded"] as const)(
   "gates desktop recovery on a displayable frame, including 130s of %s",
   async (state) => {
-    const { close, send, connectPeer } = await desktopViewport(state);
+    const { close, closeRelay, send, connectPeer } = await desktopViewport(state);
+    expect(connectPeer.mock.calls.map((call) => call[4]?.route)).toEqual(["direct", "relay"]);
+    if (state !== "decoded") expect(send).not.toHaveBeenCalled();
     await act(() => vi.advanceTimersByTimeAsync(130_000));
-    expect(send).not.toHaveBeenCalledWith(expect.objectContaining({ type: "surface_snapshot" }));
     if (state === "decoded") {
-      expect(connectPeer).toHaveBeenCalledTimes(1);
+      expect(close).not.toHaveBeenCalled();
+      expect(closeRelay).toHaveBeenCalledOnce();
+      expect(send).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ type: "surface_watch", tier: "direct" }),
+      );
       act(() => connectPeer.mock.calls[0][2]());
     } else {
       expect(close).toHaveBeenCalledTimes(1);
+      expect(closeRelay).toHaveBeenCalledOnce();
       expect(connectPeer).toHaveBeenCalledTimes(2);
-      expect(connectPeer.mock.calls[1][4]?.route).toBe("relay");
-      expect(send).toHaveBeenLastCalledWith(
-        expect.objectContaining({ type: "surface_watch", tier: "relay" }),
+      expect(send).toHaveBeenCalledWith(
+        expect.objectContaining({ type: "surface_watch", tier: "server" }),
       );
-      await act(() => vi.advanceTimersByTimeAsync(100_000));
     }
     expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ type: "surface_snapshot" }));
   },

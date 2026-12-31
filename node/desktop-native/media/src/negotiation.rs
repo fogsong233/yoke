@@ -119,6 +119,10 @@ fn codec(
                         typ: "ccm".into(),
                         parameter: "fir".into(),
                     },
+                    RTCPFeedback {
+                        typ: "nack".into(),
+                        parameter: "pli".into(),
+                    },
                 ],
                 ..Default::default()
             },

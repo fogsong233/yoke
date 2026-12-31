@@ -230,6 +230,7 @@ internal fun SettingsRootScreen(
     onOverlay: () -> Unit,
     onAllFilesAccess: () -> Unit,
     onNotifications: () -> Unit,
+    onFullScreenNotifications: (() -> Unit)?,
     onBattery: () -> Unit,
     onDeveloperOptions: () -> Unit,
     onClearImageCache: () -> Unit,
@@ -282,6 +283,7 @@ internal fun SettingsRootScreen(
                 onOverlay = onOverlay,
                 onAllFilesAccess = onAllFilesAccess,
                 onNotifications = onNotifications,
+                onFullScreenNotifications = onFullScreenNotifications,
                 onBattery = onBattery,
                 onDeveloperOptions = onDeveloperOptions,
             )
@@ -1225,6 +1227,7 @@ private fun PermissionsSettingsPage(
     onOverlay: () -> Unit,
     onAllFilesAccess: () -> Unit,
     onNotifications: () -> Unit,
+    onFullScreenNotifications: (() -> Unit)?,
     onBattery: () -> Unit,
     onDeveloperOptions: () -> Unit,
 ) {
@@ -1321,6 +1324,14 @@ private fun PermissionsSettingsPage(
                 summary = if (permissions.notifications) UiText.enabled else UiText.disabled,
                 onClick = onNotifications,
             )
+            if (onFullScreenNotifications != null) {
+                SettingsDivider()
+                SettingsNavRow(
+                    icon = Icons.Rounded.Notifications,
+                    title = UiText.remote_full_screen_alerts,
+                    onClick = onFullScreenNotifications,
+                )
+            }
             SettingsDivider()
             SettingsNavRow(
                 icon = Icons.Rounded.BatteryChargingFull,

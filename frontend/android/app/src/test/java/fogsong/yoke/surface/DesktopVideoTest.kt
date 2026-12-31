@@ -50,9 +50,10 @@ class DesktopVideoTest {
     @Test fun mismatchedFramesCannotSuppressSnapshotsOrResetTheRetryDeadline() {
         val video = SurfaceVideo { VideoLayout(1920, 1980, 7L) }
         val started = System.nanoTime()
-        var height = 740
+        var height = 970
+        val width = DeviceKernel.videoExtent(1920, 1980, 0, 31, 0)
         val frame = VideoFrame(object : VideoFrame.Buffer {
-            override fun getWidth() = 720
+            override fun getWidth() = width
             override fun getHeight() = height
             override fun retain() {}
             override fun release() {}
@@ -65,15 +66,15 @@ class DesktopVideoTest {
         assertNull(video.layout.value)
         assertFalse(video.receivedFrame())
         assertTrue(video.stalled(started, started + 18_000_000_000L))
-        assertEquals(720, DeviceKernel.videoExtent(1920, 1980, 0, 31, 0))
+        assertEquals(944, width)
         height = DeviceKernel.videoExtent(1920, 1980, 0, 31, 1)
-        assertEquals(742, height)
+        assertEquals(974, height)
         video.onFrame(frame)
         assertTrue(video.receivedFrame())
-        assertEquals(VideoLayout(720, 742, 7L), video.layout.value)
+        assertEquals(VideoLayout(944, 974, 7L), video.layout.value)
         assertFalse(video.incompatible)
         assertFalse(video.layout.value!!.matches(1920, 1980, 8L))
-        height = 740
+        height = 970
         repeat(3) { video.onFrame(frame) }
         assertTrue(video.stalled(started, System.nanoTime() + 6_500_000_000L))
         assertNull(video.layout.value)

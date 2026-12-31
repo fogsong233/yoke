@@ -1,10 +1,13 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
+import { kernel } from "yoke-wire/kernel/runtime";
 import {
   sanitizeSurfaceHumanInput,
   type SurfaceCaptureProfile,
   type SurfaceHumanInput,
+  type SurfaceRegion,
   type SurfaceSize,
+  type SurfaceViewport,
 } from "yoke-wire/protocol/surface";
 import type {
   CapturedSurfaceFrame,
@@ -160,6 +163,7 @@ export class DesktopDriver implements SurfaceDriver<DesktopAction, DesktopSnapsh
     profile: Pick<SurfaceCaptureProfile, "maxWidth" | "quality">,
     operation: SurfaceOperation,
     semantics: boolean,
+    region?: SurfaceRegion,
   ): Promise<DesktopSnapshot> {
     const { header, data } = await this.send(
       {
@@ -167,6 +171,7 @@ export class DesktopDriver implements SurfaceDriver<DesktopAction, DesktopSnapsh
         maxWidth: profile.maxWidth,
         quality: profile.quality,
         semantics,
+        ...(region && { region }),
       },
       operation,
     );
@@ -174,23 +179,40 @@ export class DesktopDriver implements SurfaceDriver<DesktopAction, DesktopSnapsh
     operation.check();
     const frame = frameSchema.parse(header);
     if (
-      frame.width > Math.min(profile.maxWidth, this.size.width) ||
-      frame.height > this.size.height ||
+      frame.width > Math.min(profile.maxWidth, region?.width ?? this.size.width) ||
+      frame.height > (region?.height ?? this.size.height) ||
       data.length < 4 ||
       data.length > maxFrameBytes ||
       data.readUInt16BE(0) !== 0xffd8 ||
       data.readUInt16BE(data.length - 2) !== 0xffd9
     )
       throw Error("Invalid desktop frame");
-    return { ...frame, mime: "image/jpeg", data, sourceSize: this.size };
+    return { ...frame, mime: "image/jpeg", data, sourceSize: this.size, ...(region && { region }) };
   }
 
   snapshot(operation: SurfaceOperation) {
     return this.capture(aiProfile, operation, true);
   }
 
-  captureFrame(profile: SurfaceCaptureProfile, signal: AbortSignal) {
-    return this.capture(profile, { signal, check: () => signal.throwIfAborted() }, false);
+  captureFrame(profile: SurfaceCaptureProfile, signal: AbortSignal, viewport?: SurfaceViewport) {
+    const operation = { signal, check: () => signal.throwIfAborted() };
+    if (!viewport) return this.capture(profile, operation, false);
+    const { width, height } = this.size;
+    const edge = kernel().viewportEdge;
+    const visible = viewport.region;
+    const x = visible ? edge(visible.left, width, 0) : 0;
+    const y = visible ? edge(visible.top, height, 0) : 0;
+    const region = {
+      x,
+      y,
+      width: visible ? edge(visible.right, width, 1) - x : width,
+      height: visible ? edge(visible.bottom, height, 1) - y : height,
+    };
+    const fit = Math.min(viewport.width, (viewport.height * region.width) / region.height);
+    const density = { auto: 1, sharp: 1.5, smooth: 0.65, original: Infinity }[viewport.quality];
+    const quality = { auto: 82, sharp: 91, smooth: 65, original: 96 }[viewport.quality];
+    const maxWidth = Math.ceil(Math.max(1, Math.min(region.width, fit * density)));
+    return this.capture({ maxWidth, quality }, operation, false, region);
   }
 
   async startScreencast(

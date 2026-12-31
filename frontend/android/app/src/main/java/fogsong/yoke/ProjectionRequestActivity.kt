@@ -5,12 +5,13 @@ import fogsong.yoke.control.PromptSlot
 import fogsong.yoke.control.ScreenPrompt
 import fogsong.yoke.control.ScreenPromptActivity
 import fogsong.yoke.control.canNotifyScreenPrompt
+import fogsong.yoke.control.screenPromptAlert
+import fogsong.yoke.control.screenPromptChannel
 import fogsong.yoke.core.NodeIpc
 import fogsong.yoke.core.UiText
 
 import android.app.Activity
 import android.app.Notification
-import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.content.Context
@@ -38,9 +39,7 @@ internal class ProjectionPromptNotification(private val context: Context) {
     private val manager = context.getSystemService(NotificationManager::class.java)
 
     init {
-        manager.createNotificationChannel(
-            NotificationChannel(CHANNEL, UiText.yoke_screen_sharing_request, NotificationManager.IMPORTANCE_HIGH),
-        )
+        manager.createNotificationChannel(screenPromptChannel(CHANNEL, UiText.yoke_screen_sharing_request))
         dismiss()
     }
 
@@ -64,10 +63,9 @@ internal class ProjectionPromptNotification(private val context: Context) {
         val deny = PendingIntent.getService(context, ID, projectionDenied(context, token), flags)
         val notice = Notification.Builder(context, CHANNEL)
             .setSmallIcon(android.R.drawable.ic_menu_view)
-            .setCategory(Notification.CATEGORY_EVENT)
+            .screenPromptAlert(review)
             .setContentTitle(prompt.title)
             .setContentText(prompt.origin.ifBlank { UiText.yoke_local })
-            .setContentIntent(review)
             .setDeleteIntent(deny)
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setAutoCancel(true)
@@ -84,12 +82,13 @@ internal class ProjectionPromptNotification(private val context: Context) {
     }
 
     companion object {
-        internal const val CHANNEL = "arteam-projection"
+        internal const val CHANNEL = "yoke-projection-requests"
         private const val ID = 83
     }
 }
 
 internal class ProjectionRequestActivity : ScreenPromptActivity(projectionPrompt) {
+    override val channelId get() = ProjectionPromptNotification.CHANNEL
     override var waiting by mutableStateOf(false)
         private set
     private val captureLauncher = registerForActivityResult(

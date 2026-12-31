@@ -11,6 +11,8 @@ import type {
   SurfaceRouteTier,
 } from "./types";
 import { surfaceFrameFits } from "./wire";
+import { kernel } from "yoke-wire/kernel/runtime";
+import type { SurfaceViewport } from "yoke-wire/protocol/surface";
 
 interface MediaView {
   stream: MediaStream;
@@ -25,6 +27,8 @@ interface MediaView {
 interface View {
   tier?: SurfaceRouteTier;
   local?: boolean;
+  lan?: boolean;
+  stats?: { rttMs: number; fps: number };
   connected?: boolean;
   waitingForControlState?: boolean;
   offline?: boolean;
@@ -49,8 +53,6 @@ interface View {
   snapshotError?: string;
 }
 
-const DEFAULT_SNAPSHOT_POLL_MS = 1500;
-const FAST_SNAPSHOT_POLL_MS = 600;
 const FAST_SNAPSHOT_WINDOW_MS = 2000;
 const SNAPSHOT_STALE_MS = 12_000;
 
@@ -69,8 +71,9 @@ function openSurface(scope: Scope, initial: SurfaceInfo, publish: (view: View) =
   let stopped = false;
   let leaseTimer: ReturnType<typeof setTimeout> | undefined;
   let pollTimer: ReturnType<typeof setTimeout> | undefined;
-  let inFlightTimer: ReturnType<typeof setTimeout> | undefined;
-  let snapshotInFlight = false;
+  let snapshotRequest: symbol | undefined;
+  let snapshotRtt = 250;
+  let viewport: SurfaceViewport | undefined;
   let fastPollUntil = 0;
 
   function update(changes: View) {
@@ -96,9 +99,8 @@ function openSurface(scope: Scope, initial: SurfaceInfo, publish: (view: View) =
     const info = view.surface ?? initial;
     return (
       !stopped &&
-      view.tier === "server" &&
+      (view.tier === "server" || (!!view.tier && !!viewport && info.viewport === true)) &&
       !view.offline &&
-      info.kind !== "desktop" &&
       info.available &&
       (!info.projection || info.projection === "active") &&
       document.visibilityState === "visible"
@@ -111,43 +113,46 @@ function openSurface(scope: Scope, initial: SurfaceInfo, publish: (view: View) =
   }
 
   function clearInFlight() {
-    clearTimeout(inFlightTimer);
-    inFlightTimer = undefined;
-    snapshotInFlight = false;
-  }
-
-  function markInFlight() {
-    clearTimeout(inFlightTimer);
-    snapshotInFlight = true;
-    inFlightTimer = setTimeout(() => {
-      inFlightTimer = undefined;
-      snapshotInFlight = false;
-      if (canPoll()) schedulePoll(DEFAULT_SNAPSHOT_POLL_MS);
-    }, SNAPSHOT_STALE_MS);
+    snapshotRequest = undefined;
   }
 
   function schedulePoll(delayOverride?: number) {
     stopPolling();
-    if (!canPoll() || snapshotInFlight) return;
+    if (!canPoll() || snapshotRequest !== undefined) return;
     const delay =
       delayOverride ??
-      (Date.now() < fastPollUntil ? FAST_SNAPSHOT_POLL_MS : DEFAULT_SNAPSHOT_POLL_MS);
+      kernel().snapshotDelayMs(
+        Math.min(SNAPSHOT_STALE_MS, Math.round(snapshotRtt)),
+        Number(Date.now() < fastPollUntil),
+      );
     pollTimer = setTimeout(() => {
       pollTimer = undefined;
-      if (!canPoll() || snapshotInFlight) return;
+      if (!canPoll() || snapshotRequest !== undefined) return;
       sendSnapshot(false);
     }, delay);
   }
 
   function sendSnapshot(manual: boolean) {
-    if (view.tier !== "server") return;
-    if (snapshotInFlight) return;
+    if (!canPoll() || snapshotRequest !== undefined) return;
     stopPolling();
-    markInFlight();
-    if (!watch.snapshot()) {
+    const request = (snapshotRequest = Symbol());
+    if (
+      !watch.snapshot(
+        viewport && { ...viewport, geometryEpoch: view.geometryEpoch },
+        (elapsed, success) => {
+          if (stopped || snapshotRequest !== request) return;
+          clearInFlight();
+          snapshotRtt = success ? snapshotRtt * 0.7 + elapsed * 0.3 : Math.max(250, elapsed);
+          if (!success && manual)
+            update({ snapshotError: uiText("couldNotGetASnapshotRefreshAnd") });
+          schedulePoll();
+        },
+      )
+    ) {
       clearInFlight();
       if (manual) update({ snapshotError: uiText("couldNotRequestASnapshot") });
-      if (canPoll()) schedulePoll(DEFAULT_SNAPSHOT_POLL_MS);
+      snapshotRtt = Math.max(250, snapshotRtt);
+      schedulePoll();
     }
   }
 
@@ -182,9 +187,8 @@ function openSurface(scope: Scope, initial: SurfaceInfo, publish: (view: View) =
               event.code === "denied" ? uiText("screenAccessDenied") : uiText("screenUnavailable2"),
           });
         } else if (event.operation === "surface_snapshot") {
-          clearInFlight();
           update({ snapshotError: uiText("couldNotGetASnapshotRefreshAnd") });
-          schedulePoll(DEFAULT_SNAPSHOT_POLL_MS);
+          schedulePoll();
         }
         break;
       case "disconnected":
@@ -196,18 +200,25 @@ function openSurface(scope: Scope, initial: SurfaceInfo, publish: (view: View) =
           offline: true,
           tier: undefined,
           local: undefined,
+          lan: undefined,
+          stats: undefined,
           media: undefined,
         });
         break;
       case "route":
-        update({ connected: true, tier: event.tier, local: event.local, offline: false });
-        if (event.tier === "server") {
-          clearInFlight();
-          schedulePoll(DEFAULT_SNAPSHOT_POLL_MS);
-        } else {
-          clearInFlight();
-          stopPolling();
-        }
+        update({
+          connected: true,
+          tier: event.tier,
+          local: event.local,
+          lan: event.lan,
+          offline: false,
+          stats: undefined,
+        });
+        clearInFlight();
+        schedulePoll();
+        break;
+      case "stats":
+        update({ stats: { fps: event.fps, rttMs: event.rttMs } });
         break;
       case "connected":
         update({ connected: true, offline: false });
@@ -226,9 +237,13 @@ function openSurface(scope: Scope, initial: SurfaceInfo, publish: (view: View) =
         if (!canPoll()) {
           clearInFlight();
           stopPolling();
-        } else if (projectionChanged || geometryChanged || (!pollTimer && !snapshotInFlight)) {
+        } else if (
+          projectionChanged ||
+          geometryChanged ||
+          (!pollTimer && snapshotRequest === undefined)
+        ) {
           clearInFlight();
-          schedulePoll(DEFAULT_SNAPSHOT_POLL_MS);
+          schedulePoll();
         }
         break;
       }
@@ -260,6 +275,10 @@ function openSurface(scope: Scope, initial: SurfaceInfo, publish: (view: View) =
       case "frame": {
         const source = view.surface ?? initial;
         if (!source.available || !surfaceFrameFits(event.meta, source)) break;
+        if (event.meta.tier === "server") {
+          schedulePoll();
+          if (!viewport && event.meta.region) break;
+        }
         const url = URL.createObjectURL(new Blob([event.bytes], { type: event.meta.mime }));
         releaseFrame();
         update({
@@ -273,10 +292,6 @@ function openSurface(scope: Scope, initial: SurfaceInfo, publish: (view: View) =
             geometryEpoch: event.geometryEpoch,
           },
         });
-        if (event.meta.tier === "server") {
-          clearInFlight();
-          schedulePoll();
-        }
         break;
       }
       case "overlay":
@@ -293,6 +308,19 @@ function openSurface(scope: Scope, initial: SurfaceInfo, publish: (view: View) =
     onControl: controlChanged,
   });
   return {
+    viewport(next?: SurfaceViewport) {
+      if (watch.setViewport?.(next)) {
+        viewport = undefined;
+        stopPolling();
+        return;
+      }
+      viewport = next;
+      if (!next && view.frame?.meta.region && view.media?.ready) {
+        releaseFrame();
+        update({ frame: undefined });
+      }
+      schedulePoll(0);
+    },
     imageLoaded(url: string, width: number, height: number) {
       const frame = view.frame;
       if (stopped || !frame || frame.url !== url || frame.generation !== generation) return;
@@ -362,9 +390,9 @@ function openSurface(scope: Scope, initial: SurfaceInfo, publish: (view: View) =
           : view.frame?.geometryEpoch
         : undefined;
       const sent = watch.input(leaseId, input, epoch);
-      if (sent && view.tier === "server") {
+      if (sent && canPoll()) {
         fastPollUntil = Date.now() + FAST_SNAPSHOT_WINDOW_MS;
-        if (canPoll() && !snapshotInFlight) schedulePoll(FAST_SNAPSHOT_POLL_MS);
+        if (snapshotRequest === undefined) schedulePoll(0);
       }
       return sent;
     },
@@ -460,5 +488,6 @@ export function useLiveSurface(
     handBack: () => session()?.handBack(),
     stop: () => session()?.stop(),
     requestSnapshot: () => session()?.snapshot(),
+    setViewport: (viewport?: SurfaceViewport) => session()?.viewport(viewport),
   };
 }

@@ -1,6 +1,6 @@
 import { join } from "node:path";
 import { z } from "zod";
-import type { LiveBrowserConfig } from "yoke-wire/config";
+import type { DirectSurfaceConfig, LiveBrowserConfig } from "yoke-wire/config";
 import { surfaceReleaseMessage } from "yoke-wire/protocol/surface";
 import type { PoolLinkCommand } from "yoke-wire/transport/pool-signal";
 import type { BrowserOwner } from "yoke-wire/transport/peer-owner";
@@ -33,6 +33,7 @@ export class DeviceSurfaces {
     signal: AbortSignal,
     publish: Publish,
     restrictDirectory: (path: string) => void,
+    direct?: { config: DirectSurfaceConfig; origin: string },
   ) {
     this.pool = devicePeerPool(signal);
     if (!config) {
@@ -47,6 +48,7 @@ export class DeviceSurfaces {
       const surface = new LiveSurface(root, hostId, options, signal, publish, restrictDirectory, {
         id,
         title,
+        ...(id === "desktop:primary" && direct && { direct }),
         onEmergencyStop: () => {
           desktopStopped = true;
           surface.disable();

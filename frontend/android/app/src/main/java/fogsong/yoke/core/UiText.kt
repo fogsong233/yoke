@@ -7,6 +7,19 @@ import java.util.Locale
 
 /** Local UI copy only. Keep wire values, user content and server messages unchanged. */
 internal object UiText {
+    val remote_full_screen_alerts get() = if (chinese) "全屏授权提醒设置" else "Full-screen request alerts"
+    val remote_notification_banners get() = if (chinese) "授权通知横幅设置" else "Request notification banners"
+    val remote_landscape get() = if (chinese) "切换至横屏" else "Switch to landscape"
+    val remote_restore_orientation get() = if (chinese) "恢复默认方向" else "Restore default orientation"
+    val remote_quality get() = if (chinese) "画质" else "Image quality"
+    val remote_quality_auto get() = if (chinese) "自动" else "Auto"
+    val remote_quality_original get() = if (chinese) "原画" else "Original"
+    val remote_quality_sharp get() = if (chinese) "清晰" else "Sharp"
+    val remote_quality_smooth get() = if (chinese) "流畅" else "Smooth"
+    val remote_lan get() = if (chinese) "局域网" else "LAN"
+    val remote_direct get() = if (chinese) "直连" else "Direct"
+    val remote_turn get() = if (chinese) "TURN 中继" else "TURN relay"
+    fun remoteNetworkStats(ms: Int, fps: Int) = if (chinese) "$ms 毫秒 · $fps 帧/秒" else "$ms ms · $fps fps"
     val permissions get() = if (chinese) "权限" else "Permissions"
     val agent_permissions get() = if (chinese) "Agent 权限" else "Agent permissions"
     val agent_permission_summary get() = if (chinese) "待审批、临时授权与策略" else "Pending requests, grants and rules"

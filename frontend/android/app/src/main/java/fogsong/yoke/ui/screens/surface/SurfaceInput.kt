@@ -26,20 +26,20 @@ internal fun remoteAddress(address: String): String {
     return if (value.isEmpty() || "://" in value) value else "https://$value"
 }
 
-internal class SurfaceInput(private val submit: (JSONObject) -> Boolean) {
-    fun click(at: Offset, right: Boolean = false) = submit(
+internal class SurfaceInput(private val contains: (Offset) -> Boolean = { true }, private val submit: (JSONObject) -> Boolean) {
+    fun click(at: Offset, right: Boolean = false) = contains(at) && submit(
         JSONObject().put("type", "click").point(at).put("button", if (right) "right" else "left"),
     )
 
-    fun move(at: Offset) = submit(JSONObject().put("type", "move").point(at))
+    fun move(at: Offset) = contains(at) && submit(JSONObject().put("type", "move").point(at))
 
-    fun scroll(at: Offset, delta: Offset) = submit(
+    fun scroll(at: Offset, delta: Offset) = contains(at) && submit(
         JSONObject().put("type", "scroll").point(at)
             .put("deltaX", delta.x.toDouble().coerceIn(-32768.0, 32768.0))
             .put("deltaY", delta.y.toDouble().coerceIn(-32768.0, 32768.0)),
     )
 
-    fun drag(from: Offset, to: Offset, duration: Long) = submit(
+    fun drag(from: Offset, to: Offset, duration: Long) = contains(from) && contains(to) && submit(
         JSONObject().put("type", "swipe")
             .put("x1", from.x.toDouble()).put("y1", from.y.toDouble())
             .put("x2", to.x.toDouble()).put("y2", to.y.toDouble())

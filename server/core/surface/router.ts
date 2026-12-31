@@ -1,8 +1,10 @@
 import {
   sanitizeSurfaceHumanInput,
+  maxSurfacePeers,
   surfaceClientMessage,
   surfaceDeviceMessage,
   surfaceLeaseActive,
+  surfaceLanReply,
   surfaceRegistration,
   surfaceSnapshotReply,
   type SurfaceClientMessage,
@@ -11,6 +13,9 @@ import {
   type SurfaceInputReceipt,
   type SurfaceLease,
   type SurfaceListRequest,
+  type SurfaceLanGrant,
+  type SurfaceLanBinding,
+  type SurfaceLanReply,
   type SurfaceListReply,
   type SurfaceNodeNotification,
   type SurfaceOverlayMessage,
@@ -65,15 +70,23 @@ export interface SurfaceDeviceAccess {
   notify(message: SurfaceNodeNotification): void | Promise<void>;
   grant?(message: Extract<SurfaceNodeNotification, { type: "surface_lease_grant" }>): Promise<void>;
   snapshot(message: SurfaceSnapshotMessage): Promise<SurfaceSnapshotReply>;
+  lan?(message: SurfaceLanGrant): Promise<SurfaceLanReply>;
   close(): void;
 }
 
 type Client = { access: SurfaceClientAccess; includeStandby?: true };
 type Device = { access: SurfaceDeviceAccess; surfaces: Map<string, RegisteredSurface> };
+type BoundPeer = NonNullable<ReturnType<NonNullable<SurfaceClientAccess["bindPeer"]>>>;
 type Watch = {
   tier: SurfaceRouteTier;
-  peer?: ReturnType<NonNullable<SurfaceClientAccess["bindPeer"]>>;
+  peer?: BoundPeer;
+  candidates?: Map<"direct" | "relay", { ref: SurfacePeerRef; peer: BoundPeer }>;
+  lan?: SurfaceLanBinding;
 };
+
+function samePeer(a: SurfacePeerRef, b?: SurfacePeerRef) {
+  return !!b && a.page === b.page && a.link === b.link && a.channel === b.channel;
+}
 type Control = {
   binding?: AgentBinding;
   controller?: SurfaceInfo["controller"];
@@ -356,6 +369,7 @@ export class SurfaceRouter {
         const control = entry.control;
         if (control?.binding && !this.delegationAllowed(control.owner, entry))
           this.release(entry, "access_revoked");
+        this.viewers(device, entry.target.surfaceId);
       }
   }
 
@@ -372,7 +386,8 @@ export class SurfaceRouter {
           this.release(entry, "controller_disconnected");
         if (entry.pendingHuman?.owner === client) entry.pendingHuman.cancelled = true;
         const removed = this.removeWatch(entry, client);
-        if (removed) this.syncTier(entry, !!removed.peer);
+        if (removed)
+          this.syncTier(entry, !!removed.peer || !!removed.candidates?.size || !!removed.lan);
       }
     }
   }
@@ -397,26 +412,49 @@ export class SurfaceRouter {
   }
 
   private syncTier(entry: RegisteredSurface, needsFrame = false) {
-    const tiers = new Set([...entry.viewers.values()].map((watch) => watch.tier));
+    const watches = [...entry.viewers.values()];
+    const tiers = new Set(
+      watches.flatMap((watch) => [watch.tier, ...(watch.candidates?.keys() ?? [])]),
+    );
     const tier = (["relay", "direct", "server"] as const).find((tier) => tiers.has(tier));
     if (tier === entry.tier && !needsFrame) return true;
     entry.tier = tier;
-    const peers = [...entry.viewers.values()].flatMap(({ peer }) => (peer ? [peer.binding] : []));
+    const peers = watches.flatMap(({ peer, candidates }) => [
+      ...(peer ? [peer.binding] : []),
+      ...Array.from(candidates?.values() ?? [], (candidate) => candidate.peer.binding),
+    ]);
+    const lan = watches.flatMap((watch) => (watch.lan ? [watch.lan] : []));
     return this.notify(
       entry,
       tier
-        ? { type: "surface_watch", ...entry.target, tier, ...(peers.length && { peers }) }
+        ? {
+            type: "surface_watch",
+            ...entry.target,
+            tier,
+            ...(peers.length && { peers }),
+            ...(lan.length && { lan }),
+          }
         : { type: "surface_unwatch", ...entry.target },
     );
   }
 
-  private removeWatch(entry: RegisteredSurface, client: Client) {
+  private removeWatch(entry: RegisteredSurface, client: Client, keep?: BoundPeer) {
     const watch = entry.viewers.get(client);
     if (watch) {
       entry.viewers.delete(client);
-      watch.peer?.close();
+      if (watch.peer !== keep) watch.peer?.close();
+      for (const { peer } of watch.candidates?.values() ?? []) if (peer !== keep) peer.close();
     }
     return watch;
+  }
+
+  private hasPeerCapacity(entry: RegisteredSurface) {
+    return (
+      [...entry.viewers.values()].reduce(
+        (used, watch) => used + Number(!!watch.peer) + (watch.candidates?.size ?? 0),
+        0,
+      ) < maxSurfacePeers
+    );
   }
 
   private viewers(device: Device, surfaceId: string) {
@@ -427,7 +465,7 @@ export class SurfaceRouter {
       if (client.access.canWatch(entry.info)) continue;
       if (entry.control?.owner === client) this.release(entry, "access_revoked");
       this.removeWatch(entry, client);
-      removedPeer ||= !!watch.peer;
+      removedPeer ||= !!watch.peer || !!watch.candidates?.size || !!watch.lan;
     }
     if (!this.syncTier(entry, removedPeer)) return [];
     return [...entry.viewers].map(([client, { tier }]) => ({ client: client.access, tier }));
@@ -642,7 +680,8 @@ export class SurfaceRouter {
 
   private async pull(client: Client, entry: RegisteredSurface, request: SurfaceSnapshotMessage) {
     const watch = entry.viewers.get(client);
-    if (watch?.tier !== "server" || !client.access.canWatch(entry.info))
+    const viewport = entry.info.viewport && request.viewport;
+    if (!watch || (watch.tier !== "server" && !viewport) || !client.access.canWatch(entry.info))
       throw Error("Surface snapshot requires a server watch");
     // All authorized viewers ask at once when the phone accepts projection.
     // Share just that in-flight capture, never a cached frame from an older grant.
@@ -662,6 +701,10 @@ export class SurfaceRouter {
       reply.hostId !== request.hostId ||
       reply.meta.surfaceId !== request.surfaceId ||
       reply.meta.tier !== "server" ||
+      (reply.meta.region &&
+        (!viewport ||
+          reply.meta.region.x + reply.meta.region.width > entry.info.width ||
+          reply.meta.region.y + reply.meta.region.height > entry.info.height)) ||
       reply.geometryEpoch !== entry.geometryEpoch
     )
       throw Error("Invalid surface snapshot");
@@ -680,6 +723,8 @@ export class SurfaceRouter {
     }
     const entry = this.get(message);
     switch (message.type) {
+      case "surface_lan":
+        return this.openLan(client, entry, message);
       case "surface_delegate": {
         if (
           !entry.info.agentControl ||
@@ -711,33 +756,92 @@ export class SurfaceRouter {
           { binding, request: message },
         );
       }
-      case "surface_watch":
+      case "surface_watch": {
         if (!client.access.canWatch(entry.info))
           throw new SurfaceWatchFailure("denied", "Surface watch access denied");
         if (!this.clients.has(client)) throw Error("Surface client disconnected");
         const current = entry.viewers.get(client);
+        if (
+          message.lan &&
+          (message.candidate ||
+            message.peer ||
+            message.tier !== "direct" ||
+            message.lan !== current?.lan?.session)
+        )
+          throw new SurfaceWatchFailure("media", "Surface LAN session is unavailable");
+        if (message.lan && current?.lan?.active) {
+          current.lan.renewal++;
+          if (!this.syncTier(entry, true)) throw Error("Surface device disconnected");
+          return;
+        }
+        if (message.candidate) {
+          if (message.tier === "server" || !message.peer)
+            throw new SurfaceWatchFailure("media", "Invalid surface candidate");
+          const watch: Watch = current ?? { tier: "server" };
+          const candidates = (watch.candidates ??= new Map<
+            "direct" | "relay",
+            { ref: SurfacePeerRef; peer: BoundPeer }
+          >());
+          const previous = candidates.get(message.tier);
+          if (previous && samePeer(previous.ref, message.peer)) return;
+          if (!previous && !this.hasPeerCapacity(entry))
+            throw new SurfaceWatchFailure("media", "Surface peer capacity exhausted");
+          const peer = client.access.bindPeer?.(entry.target, message.peer, message.tier);
+          if (!peer) throw new SurfaceWatchFailure("media", "Surface candidate is unavailable");
+          previous?.peer.close();
+          candidates.set(message.tier, { ref: message.peer, peer });
+          entry.viewers.set(client, watch);
+          if (!this.syncTier(entry, true)) throw Error("Surface device disconnected");
+          this.sendState(entry, client);
+          return;
+        }
         // A denied phone prompt leaves other viewers subscribed at the same tier.
         // Only an explicit new watch may ask again, never a state broadcast.
         const retryProjection = message.tier === "server" && entry.info.projection === "idle";
         if (
           !retryProjection &&
+          !current?.candidates?.size &&
+          current?.lan?.session === message.lan &&
           current?.tier === message.tier &&
           current.peer?.binding.link === message.peer?.link &&
           current.peer?.binding.channel === message.peer?.channel
         )
           return;
+        const candidate =
+          message.tier === "server" ? undefined : current?.candidates?.get(message.tier);
+        if (
+          message.peer &&
+          !candidate &&
+          !current?.peer &&
+          !current?.candidates?.size &&
+          !this.hasPeerCapacity(entry)
+        )
+          throw new SurfaceWatchFailure("media", "Surface peer capacity exhausted");
         const peer =
-          message.peer && message.tier !== "server"
-            ? client.access.bindPeer?.(entry.target, message.peer, message.tier)
-            : undefined;
+          candidate && samePeer(candidate.ref, message.peer)
+            ? candidate.peer
+            : message.peer && message.tier !== "server"
+              ? client.access.bindPeer?.(entry.target, message.peer, message.tier)
+              : undefined;
         if (message.peer && !peer)
           throw new SurfaceWatchFailure("media", "Surface peer is unavailable");
-        this.removeWatch(entry, client);
-        entry.viewers.set(client, { tier: message.tier, peer });
-        if (!this.syncTier(entry, retryProjection || message.tier !== "server" || !!current?.peer))
+        this.removeWatch(entry, client, peer);
+        const lan = message.lan ? { session: message.lan, active: true, renewal: 1 } : undefined;
+        entry.viewers.set(client, { tier: message.tier, peer, lan });
+        if (
+          !this.syncTier(
+            entry,
+            retryProjection ||
+              message.tier !== "server" ||
+              !!current?.peer ||
+              !!current?.candidates?.size ||
+              !!current?.lan,
+          )
+        )
           throw Error("Surface device disconnected");
         this.sendState(entry, client);
         return;
+      }
       case "surface_unwatch": {
         const watched = this.removeWatch(entry, client);
         if (entry.pendingHuman?.owner === client) entry.pendingHuman.cancelled = true;
@@ -747,7 +851,8 @@ export class SurfaceRouter {
           !this.release(entry, "viewer_unwatched")
         )
           throw Error("Surface device disconnected");
-        if (watched) this.syncTier(entry, !!watched.peer);
+        if (watched)
+          this.syncTier(entry, !!watched.peer || !!watched.candidates?.size || !!watched.lan);
         return;
       }
       case "surface_lease_grant":
@@ -796,6 +901,49 @@ export class SurfaceRouter {
         return;
       case "surface_snapshot":
         return this.pull(client, entry, message);
+    }
+  }
+
+  private async openLan(
+    client: Client,
+    entry: RegisteredSurface,
+    request: Omit<SurfaceLanGrant, "session">,
+  ) {
+    if (!client.access.canWatch(entry.info))
+      throw new SurfaceWatchFailure("denied", "Surface watch access denied");
+    if (
+      !entry.info.lan ||
+      !entry.device.access.lan ||
+      ([...entry.viewers.values()].filter((watch) => watch.lan).length >= maxSurfacePeers &&
+        !entry.viewers.get(client)?.lan)
+    )
+      throw new SurfaceWatchFailure("media", "Surface LAN is unavailable");
+    const watch = entry.viewers.get(client) ?? { tier: "server" };
+    const binding = { session: crypto.randomUUID(), active: false, renewal: 0 };
+    watch.lan = binding;
+    entry.viewers.set(client, watch);
+    if (!this.syncTier(entry, true)) throw Error("Surface device disconnected");
+    try {
+      const reply = surfaceLanReply.parse(
+        await entry.device.access.lan({ ...request, session: binding.session }),
+      );
+      if (
+        entry.viewers.get(client) !== watch ||
+        watch.lan !== binding ||
+        !client.access.canWatch(entry.info) ||
+        reply.session !== binding.session ||
+        reply.hostId !== request.hostId ||
+        reply.surfaceId !== request.surfaceId ||
+        reply.requestId !== request.requestId
+      )
+        throw new SurfaceWatchFailure("media", "Surface LAN watch ended");
+      return reply;
+    } catch (error) {
+      if (entry.viewers.get(client) === watch && watch.lan === binding) {
+        delete watch.lan;
+        this.syncTier(entry, true);
+      }
+      throw error;
     }
   }
 }

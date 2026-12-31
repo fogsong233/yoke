@@ -16,20 +16,22 @@ import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.layout
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import fogsong.yoke.surface.PeerAnswer
-import org.webrtc.RendererCommon
-import org.webrtc.SurfaceViewRenderer
 import fogsong.yoke.data.model.CenterUiState
 import fogsong.yoke.data.model.RemoteSurfaceInfo
 
 import android.graphics.Bitmap
 import fogsong.yoke.surface.SurfaceVideo
+import fogsong.yoke.surface.TextureVideoView
+import fogsong.yoke.surface.SurfaceFrameRegion
 import me.saket.telephoto.zoomable.DoubleClickToZoomListener
 import me.saket.telephoto.zoomable.ZoomableState
 import me.saket.telephoto.zoomable.zoomable
+import kotlin.math.roundToInt
 
 @Composable
 internal fun SurfaceFrame(
@@ -41,6 +43,7 @@ internal fun SurfaceFrame(
     aspect: Float,
     video: SurfaceVideo?,
     bitmap: Bitmap?,
+    region: SurfaceFrameRegion?,
     onTap: () -> Unit,
 ) {
     val coordW = remote.width
@@ -59,29 +62,32 @@ internal fun SurfaceFrame(
                 AndroidView(
                     modifier = Modifier.fillMaxSize(),
                     factory = { context ->
-                        SurfaceViewRenderer(context).apply {
-                            init(PeerAnswer.renderContext, null)
-                            setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT)
+                        TextureVideoView(context, video).apply {
                             contentDescription = surface.title
-                            video.attach(this)
                         }
                     },
                     onReset = null,
-                    onRelease = { renderer ->
-                        video.detach(renderer)
-                        renderer.release()
-                    },
+                    onRelease = TextureVideoView::dispose,
                 )
-            } else if (bitmap != null) Image(
+            }
+            if (bitmap != null && (video == null || region != null)) Image(
                 bitmap = bitmap.asImageBitmap(),
                 contentDescription = surface.title,
-                contentScale = ContentScale.Fit,
-                modifier = Modifier.fillMaxSize(),
+                contentScale = if (region == null) ContentScale.Fit else ContentScale.FillBounds,
+                modifier = if (region == null) Modifier.fillMaxSize() else Modifier.layout { child, constraints ->
+                    val scaleX = constraints.maxWidth.toFloat() / remote.width
+                    val scaleY = constraints.maxHeight.toFloat() / remote.height
+                    val left = (region.x * scaleX).roundToInt()
+                    val top = (region.y * scaleY).roundToInt()
+                    val width = ((region.x + region.width) * scaleX).roundToInt() - left
+                    val height = ((region.y + region.height) * scaleY).roundToInt() - top
+                    val image = child.measure(Constraints.fixed(width.coerceAtLeast(1), height.coerceAtLeast(1)))
+                    layout(constraints.maxWidth, constraints.maxHeight) { image.place(left, top) }
+                },
             )
-            // Overlay rects / action indicators mapped from surface pixels OR normalized [0..1]
             val accent = MaterialTheme.colorScheme.primary
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                state.surfaceOverlays.forEach { ov ->
+            if (surface.controlMode == "ai") Canvas(modifier = Modifier.fillMaxSize()) {
+                state.surfaceOverlays.lastOrNull()?.let { ov ->
                     if (ov.rectX != null && ov.rectY != null && ov.rectW != null && ov.rectH != null) {
                         val normalized = isNormalizedOverlay(ov.rectX, ov.rectY, ov.rectW, ov.rectH)
                         val left = mapOverlayCoord(ov.rectX, coordW, size.width, normalized)
@@ -89,32 +95,21 @@ internal fun SurfaceFrame(
                         val w = mapOverlayCoord(ov.rectW, coordW, size.width, normalized)
                         val h = mapOverlayCoord(ov.rectH, coordH, size.height, normalized)
                         drawRect(
-                            color = accent.copy(alpha = 0.85f),
+                            color = accent.copy(alpha = 0.65f),
                             topLeft = Offset(left, top),
                             size = Size(w, h),
-                            style = Stroke(width = 2.dp.toPx()),
+                            style = Stroke(width = 1.dp.toPx()),
                         )
                     }
                     if (ov.pointX != null && ov.pointY != null) {
                         val normalized = isNormalizedOverlay(ov.pointX, ov.pointY)
-                        val px = mapOverlayCoord(ov.pointX, coordW, size.width, normalized)
-                        val py = mapOverlayCoord(ov.pointY, coordH, size.height, normalized)
+                        val px = mapOverlayCoord(ov.endX ?: ov.pointX, coordW, size.width, normalized)
+                        val py = mapOverlayCoord(ov.endY ?: ov.pointY, coordH, size.height, normalized)
                         drawCircle(
                             color = accent.copy(alpha = 0.65f),
-                            radius = 12.dp.toPx(),
+                            radius = 3.dp.toPx(),
                             center = Offset(px, py),
-                            style = Stroke(width = 2.dp.toPx()),
                         )
-                        if (ov.endX != null && ov.endY != null) {
-                            val ex = mapOverlayCoord(ov.endX, coordW, size.width, normalized)
-                            val ey = mapOverlayCoord(ov.endY, coordH, size.height, normalized)
-                            drawLine(
-                                color = accent.copy(alpha = 0.75f),
-                                start = Offset(px, py),
-                                end = Offset(ex, ey),
-                                strokeWidth = 2.dp.toPx(),
-                            )
-                        }
                     }
                 }
             }

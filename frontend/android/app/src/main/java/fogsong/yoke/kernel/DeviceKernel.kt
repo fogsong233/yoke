@@ -65,6 +65,7 @@ internal object DeviceKernel {
     const val FILE_LOST = -18
     const val FILE_LIMIT = -19
     const val FILE_RECEIPT = -20
+    const val SURFACE_LAN_LEASE_MS = 20000
     const val LINK_START = 1
     const val LINK_TRAFFIC = 2
     const val LINK_TICK = 3
@@ -204,6 +205,8 @@ internal object DeviceKernel {
     const val VIDEO_READY = 4
     const val VIDEO_INVALID = -1
 
+    external fun lanAddress(address: Int, virtualInterface: Int): Int
+    external fun lanSameSubnet(local: Int, remote: Int, prefix: Int): Int
     external fun centerHandshakeMs(): Int
     external fun peerDialMs(route: Int): Int
     external fun startRoute(size: Int, peer: Int, local: Int, cooling: Int, peerOnly: Int, centerAllowed: Int): Int
@@ -226,9 +229,12 @@ internal object DeviceKernel {
     external fun receivedBlock(writing: Int, bytes: Int, cached: Int, identical: Int): Int
     external fun frameEnd(size: Int, cursor: Int, bytes: Int): Int
     external fun videoExtent(width: Int, height: Int, relay: Int, level: Int, axis: Int): Int
+    external fun videoFrameRate(width: Int, height: Int, level: Int): Int
+    external fun snapshotDelayMs(roundTrip: Int, interactive: Int): Int
     external fun frameCompatible(width: Int, height: Int, sourceWidth: Int, sourceHeight: Int, padded: Int): Int
     external fun videoRetryMs(attempt: Int): Int
     external fun desktopDescription(answer: Int, length: Int, version: Int, sections: Int, video: Int, receive: Int, send: Int): Int
+    external fun viewportEdge(units: Int, extent: Int, trailing: Int): Int
     external fun workspaceRank(online: Int, archived: Int, sameProject: Int, sameHost: Int, rootLength: Int, source: Int): Int
     external fun stepDeviceChannel(state: LongArray, event: Int, a: Long, b: Long, c: Long, d: Long): Int
     external fun stepFileSession(state: LongArray, event: Int, a: Long, b: Long, c: Long, d: Long): Int

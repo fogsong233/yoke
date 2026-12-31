@@ -1,5 +1,9 @@
 import { kernel } from "yoke-wire/kernel/runtime";
-import type { SurfaceInputReceipt, SurfaceWatchFailureCode } from "yoke-wire/protocol/surface";
+import {
+  surfaceRegion,
+  type SurfaceInputReceipt,
+  type SurfaceWatchFailureCode,
+} from "yoke-wire/protocol/surface";
 import { readSurfaceApproval } from "yoke-wire/protocol/surface-approval";
 import { readInputReceipt } from "yoke-wire/protocol/input-receipt";
 import type {
@@ -26,16 +30,22 @@ type FrameHeader = { meta: SurfaceFrameMeta; msgId?: string; geometryEpoch?: num
 const maximumClockSkewMs = 5 * 60_000;
 
 export function surfaceFrameFits(
-  frame: Pick<SurfaceFrameMeta, "width" | "height">,
+  frame: Pick<SurfaceFrameMeta, "width" | "height" | "region">,
   source: Pick<SurfaceInfo, "width" | "height">,
   video = false,
 ) {
+  const { region } = frame;
+  if (
+    region &&
+    (region.x + region.width > source.width || region.y + region.height > source.height)
+  )
+    return false;
   return (
     kernel().frameCompatible(
       frame.width,
       frame.height,
-      source.width,
-      source.height,
+      region?.width ?? source.width,
+      region?.height ?? source.height,
       Number(video),
     ) === 1
   );
@@ -97,6 +107,8 @@ export function isSurfaceInfo(value: unknown): value is SurfaceInfo {
       value.projection === "active") &&
     (value.approval === undefined || readSurfaceApproval(value.approval) !== undefined) &&
     (value.stream === undefined || value.stream === "av" || value.stream === "video") &&
+    (value.viewport === undefined || value.viewport === true) &&
+    (value.lan === undefined || value.lan === true) &&
     (value.controlMode === "idle" || value.controlMode === "ai" || value.controlMode === "human") &&
     (value.leaseExpiresAt === undefined || sequence(value.leaseExpiresAt)) &&
     (value.geometryEpoch === undefined || sequence(value.geometryEpoch)) &&
@@ -112,6 +124,7 @@ function frame(value: unknown): value is SurfaceFrameMeta {
     timestamp(value.timestamp) &&
     (value.mime === "image/webp" || value.mime === "image/jpeg") &&
     dimensions(value) &&
+    (value.region === undefined || surfaceRegion.safeParse(value.region).success) &&
     (value.tier === "direct" || value.tier === "relay" || value.tier === "server") &&
     sequence(value.bytes) &&
     value.bytes > 0

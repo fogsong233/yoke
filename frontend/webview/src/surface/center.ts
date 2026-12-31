@@ -1,5 +1,6 @@
 import { peerId } from "yoke-wire/transport/pooled-client";
 import type { SurfaceCenter } from "./transport";
+import { surfaceLanReply } from "yoke-wire/protocol/surface";
 
 type WireSocket = Pick<WebSocket, "readyState" | "send" | "close">;
 type Receive = Parameters<SurfaceCenter["subscribe"]>[0];
@@ -71,6 +72,28 @@ export function createSurfaceCenter() {
       if (socket !== active) return true;
       if (typeof requestId === "string") {
         const match = pending.get(requestId);
+        if (match?.query.type === "surface_lan") {
+          const parsed = surfaceLanReply.safeParse(message);
+          if (
+            (type === "surface_error" && message.operation === match.query.type) ||
+            (parsed.success &&
+              parsed.data.hostId === match.query.hostId &&
+              parsed.data.surfaceId === match.query.surfaceId)
+          ) {
+            forget(requestId);
+            match.reply(message);
+          }
+          return true;
+        }
+        if (
+          match?.query.type === "surface_snapshot" &&
+          type === "surface_error" &&
+          message.operation === "surface_snapshot"
+        ) {
+          forget(requestId);
+          match.reply(message);
+          return true;
+        }
         if (
           match &&
           ((match.query.type === "surface_list" &&

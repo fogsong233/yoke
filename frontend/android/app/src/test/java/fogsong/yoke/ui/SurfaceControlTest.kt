@@ -1,15 +1,21 @@
 package fogsong.yoke.ui
 
+import android.content.ComponentName
+import android.content.pm.ActivityInfo
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.unit.IntSize
 import fogsong.yoke.data.model.CenterUiState
+import fogsong.yoke.MainActivity
 import fogsong.yoke.data.model.RemoteSurfaceInfo
 import fogsong.yoke.ui.screens.surface.SurfaceInput
 import fogsong.yoke.ui.screens.surface.SurfaceKey
 import fogsong.yoke.ui.screens.surface.SurfaceMapping
 import fogsong.yoke.ui.screens.surface.SurfaceModifier
 import fogsong.yoke.ui.screens.surface.ownsSurface
+import fogsong.yoke.surface.SurfaceFrameRegion
+import fogsong.yoke.surface.SurfaceQuality
+import fogsong.yoke.surface.surfaceViewport
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -18,11 +24,46 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class SurfaceControlTest {
+    @Test fun mainActivityHandlesRotationAndDisplayResizing() {
+        val context = RuntimeEnvironment.getApplication()
+        val activity = context.packageManager.getActivityInfo(ComponentName(context, MainActivity::class.java), 0)
+        val expected = ActivityInfo.CONFIG_ORIENTATION or ActivityInfo.CONFIG_SCREEN_SIZE or
+            ActivityInfo.CONFIG_SCREEN_LAYOUT or ActivityInfo.CONFIG_SMALLEST_SCREEN_SIZE or ActivityInfo.CONFIG_KEYBOARD_HIDDEN
+        assertEquals(expected, activity.configChanges and expected)
+    }
+
+    @Test fun cropped4kFrameRestrictsInputButKeepsDesktopCoordinates() {
+        val remote = IntSize(3840, 2160)
+        val crop = SurfaceFrameRegion(1920, 1080, 960, 540)
+        val sent = mutableListOf<JSONObject>()
+        val input = SurfaceInput({ crop.contains(it.x, it.y) }) { sent.add(it) }
+        for (bounds in listOf(Rect(-1920f, -1080f, 1920f, 1080f), Rect(-4200f, -2400f, 3480f, 1920f))) {
+            val view = SurfaceMapping(bounds, remote)
+            val target = Offset(2400f, 1350f)
+            val anchor = view.toRemote(view.toView(target))!!
+            val black = view.toRemote(view.toView(Offset(1200f, 1350f)))!!
+            assertTrue(input.click(anchor))
+            assertTrue(input.scroll(anchor, Offset(0f, 20f)))
+            assertTrue(input.drag(anchor, Offset(2405f, 1380f), 50))
+            assertFalse(input.click(black))
+            assertFalse(input.scroll(black, Offset(0f, 20f)))
+            assertFalse(input.drag(anchor, black, 50))
+        }
+        assertEquals(listOf("click", "scroll", "swipe", "click", "scroll", "swipe"), sent.map { it.getString("type") })
+        assertEquals(2400, sent.first().getInt("x"))
+        val cropped = surfaceViewport(Rect(-1920f, -1080f, 1920f, 1080f), IntSize(960, 540), SurfaceQuality.ORIGINAL)!!
+        assertEquals(500000, cropped.region?.left)
+        assertEquals(500000, cropped.region?.top)
+        assertEquals(750000, cropped.region?.right)
+        assertEquals(750000, cropped.region?.bottom)
+    }
+
     @Test fun hidingToolsNeverReenablesRemoteTouchWhilePanning() {
         val controls = fogsong.yoke.ui.screens.surface.SurfaceInteraction(true)
         controls.toggle()

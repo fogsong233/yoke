@@ -136,6 +136,7 @@ it("bundles the shared channel and transports for a browser", () => {
   const browser = graph("frontend/webview/src/transport/peer-transfer.ts", "browser");
   expect(browser.files).toContain("wire/src/transport/client.ts");
   expect(browser.files).not.toContain("wire/src/transport/ice.ts");
+  expect(browser.files).not.toContain("frontend/webview/src/surface/transport.ts");
   expect(browser.external).toEqual([]);
   expect(graph("scripts/start-node.ts").external).toContain("@roamhq/wrtc");
 });
