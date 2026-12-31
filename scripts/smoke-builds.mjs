@@ -196,12 +196,26 @@ try {
   );
 } finally {
   clearTimeout(timeout);
-  for (const child of children.reverse()) {
-    if (child.pid && child.exitCode === null && child.signalCode === null) {
-      const done = once(child, "exit");
+  const leakedChildren = [];
+  const reaped = await Promise.allSettled(
+    children.map(async (child) => {
+      if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
+      const done = once(child, "exit", { signal: AbortSignal.timeout(5000) });
       child.kill();
-      await done;
-    }
-  }
+      try {
+        await done;
+      } catch (error) {
+        if (error.name !== "AbortError") throw error;
+        leakedChildren.push(child.pid);
+        const forced = once(child, "exit", { signal: AbortSignal.timeout(5000) });
+        child.kill("SIGKILL");
+        await forced;
+      }
+    }),
+  );
+  if (process.env.YOKE_BUILD_SMOKE_LEAK_REPORT)
+    writeFileSync(process.env.YOKE_BUILD_SMOKE_LEAK_REPORT, JSON.stringify({ leakedChildren }));
   rmSync(root, { recursive: true, force: true, maxRetries: 3 });
+  assert.deepEqual(leakedChildren, [], "Smoke processes did not exit on shutdown");
+  for (const result of reaped) if (result.status === "rejected") throw result.reason;
 }

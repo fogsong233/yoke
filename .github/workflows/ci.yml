@@ -16,37 +16,166 @@ permissions:
 jobs:
   check:
     runs-on: ubuntu-latest
+    timeout-minutes: 50
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      VITEST_MAX_WORKERS: "2"
     steps:
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 2
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 26
           cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            frontend/desktop/package-lock.json
       - run: rustup target add wasm32-unknown-unknown
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-ci-${{ runner.os }}-${{ hashFiles('wire/rust/Cargo.lock', 'node/desktop-native/Cargo.lock', 'frontend/desktop/src-tauri/Cargo.lock') }}
+          restore-keys: cargo-ci-${{ runner.os }}-
+      - name: Install Linux desktop test dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libx11-dev libxtst-dev libxcb1-dev
       - run: npm ci
-      - run: npm run check
-      - run: npm test
-      - run: cargo test --locked --manifest-path wire/rust/Cargo.toml
-      - run: npm run build
-      - run: npm run build:node
-      - run: npm run build:server
-      - run: npm run smoke:builds
-      - run: npm run cf:verify
-        env:
-          WRANGLER_SEND_METRICS: "false"
+      - run: npm ci --prefix frontend/desktop
+      - run: npm run gate -- --all --base "$(git rev-parse HEAD^1)" --out .yoke/gate-reports/ci-linux.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gate-linux-${{ github.run_attempt }}
+          path: .yoke/gate-reports/ci-linux.json
+          include-hidden-files: true
 
   windows-node-manager:
     runs-on: windows-latest
+    timeout-minutes: 50
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      VITEST_MAX_WORKERS: "2"
     steps:
+      - name: Preserve LF line endings
+        run: git config --global core.autocrlf false
       - uses: actions/checkout@v4
         with:
+          fetch-depth: 2
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 26
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            frontend/desktop/package-lock.json
+      - name: Use canonical long TEMP path
+        shell: bash
+        run: |
+          node --input-type=commonjs -e 'const fs = require("node:fs"); const path = require("node:path"); const dir = path.join(process.env.RUNNER_TEMP, "yoke-tmp"); fs.mkdirSync(dir, { recursive: true }); const real = fs.realpathSync.native(dir); fs.appendFileSync(process.env.GITHUB_ENV, "TEMP=" + real + "\nTMP=" + real + "\n");'
+      - run: rustup target add wasm32-unknown-unknown
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-ci-${{ runner.os }}-${{ hashFiles('wire/rust/Cargo.lock', 'node/desktop-native/Cargo.lock', 'frontend/desktop/src-tauri/Cargo.lock') }}
+          restore-keys: cargo-ci-${{ runner.os }}-
+      - name: Install the FFmpeg test build
+        shell: bash
+        run: |
+          npm install --prefix "$RUNNER_TEMP/yoke-ffmpeg" --no-save --no-audit --no-fund ffmpeg-static@5.3.0
+          node --input-type=commonjs -e 'const path = require("node:path"); const fs = require("node:fs"); const executable = require(path.join(process.env.RUNNER_TEMP, "yoke-ffmpeg/node_modules/ffmpeg-static")); fs.appendFileSync(process.env.GITHUB_ENV, "YOKE_FFMPEG=" + executable + "\n");'
+      - name: Make MSYS2 process tools available
+        run: |
+          $msysTools = 'C:\msys64\usr\bin'
+          foreach ($tool in 'bash.exe', 'ps.exe', 'cat.exe', 'kill.exe') {
+            if (!(Test-Path -LiteralPath (Join-Path $msysTools $tool) -PathType Leaf)) {
+              throw "MSYS2 is required for the process group tests: $tool was not found."
+            }
+          }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $msysTools -Encoding utf8
       - run: npm ci
-      - run: npm run build:node
-      - shell: powershell
-        run: powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts\test-yoke-node.ps1
+      - run: npm ci --prefix frontend/desktop
+      - run: npm run gate -- --all --base (git rev-parse 'HEAD^1') --out .yoke/gate-reports/ci-windows.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: gate-windows-${{ github.run_attempt }}
+          path: .yoke/gate-reports/ci-windows.json
+          include-hidden-files: true
+
+  android:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Check Android scope
+        id: scope
+        run: |
+          if [[ "$GITHUB_EVENT_NAME" == push ]]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+            exit
+          fi
+          git diff --name-only --no-renames HEAD^1 HEAD -- \
+            .github/workflows/ci.yml package.json package-lock.json \
+            frontend/android/ wire/ node/tests/snap/ \
+            server/cloudflare/ server/core/ \
+            ':(glob)**/protocol/**' ':(glob)**/fixtures/**' \
+            frontend/webview/src/fonts/google-sans-flex/ frontend/webview/src/plugin/sandbox/ \
+            frontend/webview/src/panels/vscode-icons.json frontend/webview/public/file-icons/ \
+            > "$RUNNER_TEMP/yoke-android-paths"
+          if [[ -s "$RUNNER_TEMP/yoke-android-paths" ]]; then
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-node@v4
+        if: steps.scope.outputs.run == 'true'
+        with:
+          node-version: 26
+          cache: npm
+      - uses: actions/setup-java@v4
+        if: steps.scope.outputs.run == 'true'
+        with:
+          distribution: zulu
+          java-version: 21
+      - name: Prepare Android SDK and kernel toolchain
+        if: steps.scope.outputs.run == 'true'
+        run: |
+          rustup update stable
+          rustup default stable
+          rustup target add wasm32-unknown-unknown aarch64-linux-android
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          (yes || true) | "$sdkmanager" --licenses > /dev/null
+          "$sdkmanager" "platforms;android-34" "build-tools;34.0.0" > /dev/null
+      - uses: actions/cache@v4
+        if: steps.scope.outputs.run == 'true'
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+            ~/.gradle/robolectric-artifacts
+          key: gradle-android-${{ hashFiles('frontend/android/gradle/wrapper/gradle-wrapper.properties', 'frontend/android/settings.gradle.kts', 'frontend/android/gradle.properties', 'frontend/android/app/build.gradle.kts') }}
+          restore-keys: gradle-android-
+      - run: npm ci
+        if: steps.scope.outputs.run == 'true'
+      - name: Run Android unit tests
+        if: steps.scope.outputs.run == 'true'
+        working-directory: frontend/android
+        env:
+          YOKE_ANDROID_CENTER_PROBE: ${{ github.workspace }}
+        run: ./gradlew testDebugUnitTest --no-daemon
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.scope.outputs.run == 'true'
+        with:
+          name: android-unit-tests-${{ github.run_attempt }}
+          path: frontend/android/app/build/test-results/testDebugUnitTest/*.xml

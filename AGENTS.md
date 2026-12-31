@@ -10,6 +10,8 @@ Yoke 是自托管的 Agent 工作台，支持在本机或远程工作区运行 C
 - 控件、菜单、状态、错误、空态和无障碍标签统一用强类型消息键。词库提供 `en` 和 `zh-CN`，测试逐键核对占位符。协议值、日志和用户正文保持原格式。
 - 改动事件流时从供应商适配器、工作区聚合、WebSocket 到前端聚合和渲染一起复核，回放测试验证两端一致。依赖新的 SDK 帧形状或顺序前先录制。更新快照前须逐行解释差异。
 - 行为改动和修复均带回归测试，界面调整使用 Vitest。跨端规则使用共享场景。发现失败先修根因，禁止用 `.skip`、弱化断言或隔离测试绕过失败。
+- 需求入队时写明可执行的验收旅程或复现测试。新功能与门禁改造并行，最多同时推进 2 个 high 目标、3 个 worker。新需求进队列，运行中的 worker 收尾后再领。
+- 回归夹具复现实际边界，Windows 路径包含真实反斜杠或 UNC 形状，多主机协议夹具保留真实的来源、编号和包顺序。用事件、可控时钟和资源清理回执推进测试，禁止用长 sleep 做否定式断言。
 - SDK 录制和真人账号烟测都消耗用户凭证与配额。优先复用录制，只采当前场景。逐个、间隔执行，禁止短时间成批并发。
 - 尊重现有布局和交互。注释用于难以从代码推断的不变量与外部约束。涉及协议、持久化、重启或 CI 的变更按当次授权执行。
 
@@ -33,7 +35,8 @@ Yoke 是自托管的 Agent 工作台，支持在本机或远程工作区运行 C
 
 使用 Node.js 26+。在根目录运行 `npm ci`。桌面端有独立锁文件，使用 `npm ci --prefix frontend/desktop`。修改 Rust 源码后运行 `npm run build:kernel` 重新生成绑定。
 
-- 本地门禁包括 `npm run check`、`npm test`、`cargo test --manifest-path wire/rust/Cargo.toml` 和 `npm run build`。`check` 校验生成内核、严格 TypeScript、ESLint 和 Prettier。禁止使用 `eslint-disable`，仅在写明原因的调用点允许例外处理 `react-hooks/exhaustive-deps`。
+- 按[测试指南](docs/testing.md)运行 `npm run gate`，交付和独立复核都附 JSON 报告路径。涉及真实进程、网络、浏览器或平台行为时，独立复核运行对应的 L2 旅程，内存探针仅用来定位问题。时序和清理相关改动用 `--repeat` 重跑受影响测试，任何一轮失败都修根因。
+- 全量本地门禁使用 `npm run gate -- --all`，包括 `npm run check`、各工作区的 `npm test` 套件、`cargo test --manifest-path wire/rust/Cargo.toml` 和 `npm run build`。`check` 校验生成内核、严格 TypeScript、ESLint 和 Prettier。禁止使用 `eslint-disable`，仅在写明原因的调用点允许例外处理 `react-hooks/exhaustive-deps`。
 - 发版还需运行 `npm run build:node`、`npm run build:server`、`npm run smoke:builds`、禁用遥测的 `npm run cf:verify`、`npm run test:desktop`、`node --test scripts/installer/installer.test.mjs scripts/installer/runtime.test.mjs`、`npm run build:desktop -- --stage` 和 `npm run smoke:desktop`。在 Windows 与 Linux 验证原生安装包。Android 用 SDK 34、JDK 21 和内核所需 Rust 目标运行 `./gradlew testDebugUnitTest`。
 - 发布前核对工作流版本、附件名与校验值、干净的工作树及 Git 执行权限。只有用户要求时再提交或推送。每次推送前通过 check、test 和 build。
 

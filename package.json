@@ -14,7 +14,7 @@
   "scripts": {
     "build:desktop": "npm --prefix frontend/desktop run build --",
     "smoke:desktop": "npm --prefix frontend/desktop run smoke",
-    "test:desktop": "npm --prefix frontend/desktop test",
+    "test:desktop": "npm --prefix frontend/desktop test --",
     "build:desktop-native": "node scripts/build-desktop-native.mjs",
     "build:kernel": "node wire/rust/build.mjs",
     "build": "npm run build -w avionics && npm run build:frontend && node scripts/build.mjs",
@@ -28,7 +28,8 @@
     "build:cf": "tsc -p server/cloudflare/tsconfig.worker.json && npm run build:frontend -- --mode cloudflare --outDir ../../.yoke/cloudflare/webview && npm exec --yes --package=wrangler@4.173.1 -- wrangler deploy --dry-run --cwd server/cloudflare --config wrangler.jsonc --outdir ../../.yoke/cloudflare/worker",
     "deploy:cf": "node scripts/deploy-cf.mjs",
     "cf:build": "npm run build:cf",
-    "cf:verify": "npm run build:cf && npm exec --yes --package=wrangler@4.173.1 -- node --import tsx --test --test-concurrency=1 server/cloudflare/*.test.ts",
+    "cf:verify": "npm run build:cf && npm exec --yes --package=wrangler@4.173.1 -- node --import tsx --test --test-concurrency=1 --test-reporter=tap server/cloudflare/*.test.ts",
+    "gate": "node scripts/gate.mjs",
     "test": "npm run test -w wire -w node -w server -w frontend/webview -w avionics",
     "typecheck": "npm run build -w avionics && tsc -p tsconfig.json && npm run typecheck --workspaces && npm run typecheck:tests -w server && tsc -p frontend/desktop",
     "lint": "node --max-old-space-size=4096 ./node_modules/eslint/bin/eslint.js .",
@@ -57,7 +58,8 @@
     "tsx": "^4.23.13",
     "typescript": "^5.8.0",
     "typescript-eslint": "^8.69.0",
-    "esbuild": "^0.25.0"
+    "esbuild": "^0.25.0",
+    "zod": "^4.6.5"
   },
   "repository": {
     "type": "git",

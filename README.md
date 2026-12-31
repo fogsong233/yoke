@@ -87,7 +87,7 @@ npm test
 npm run build
 ```
 
-Use `npm run build:node` for an execution node, `npm run build:server` for a center, or follow the [desktop build guide](docs/desktop.md#构建与校验) for native installers. The [development guide](AGENTS.md) lists all release checks.
+Use `npm run build:node` for an execution node, `npm run build:server` for a center, or follow the [desktop build guide](docs/desktop.md#构建与校验) for native installers. See the [testing guide](docs/testing.md) for PR gates and verification reports and the [development guide](AGENTS.md) for release checks.
 
 ## Documentation
 

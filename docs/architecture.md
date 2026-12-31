@@ -61,7 +61,7 @@ Node 的 `LocalHost` 通过 `createNativeHost()` 复用同一套原生驱动注�
 
 [阅读器](../frontend/webview/src/panels/reading.ts)按视角和标签保留正文、滚动和选区。组内换标签、离开项目后回访会静默校验。通过标签栏、文件树或变更列表显式激活标签时，[画布](../frontend/webview/src/layout/Canvas.tsx)根据上一次实际显示的面板判断目标是否被隐藏。隐藏目标先失效再用缓存展示，等待新响应。单纯最大化、改变窗口宽度或切换跟随视角不会使内容失效。[预览资源](../frontend/webview/src/panels/fileResources.ts)只允许引用当前版本已校验的行，手动刷新和重连也遵守这一规则。相同内容保留选区，变化时清除选区。临时失败时显示缓存和重试入口，授权失效时丢弃正文。
 
-运行 [Studio 浏览器检查](../frontend/webview/README.md#checks)可在独立的回环地址验证深浅主题、宽窄布局、刷新时的节点稳定性和沙盒边界。系统授权、实机接管与交还、跨设备断点续传另用测试设备核验。
+运行 [Studio 浏览器检查](../frontend/webview/README.md#checks)可在独立的回环地址验证深浅主题、宽窄布局、刷新时的节点稳定性和沙盒边界。系统授权、实机接管与交还、跨设备断点续传另用测试设备核验。跨平台门禁、回放和验收见[测试指南](testing.md)。
 
 ## 从 Agent 调用到设备执行
 
