@@ -119,6 +119,7 @@ export class ExecutionNode {
       throw Error("Desktop permission unavailable");
     this.desktopBlocked = false;
     this.config.liveBrowser = next.liveBrowser;
+    this.config.direct = next.direct;
     if (this.connected) {
       this.surface?.close();
       this.openSurface();
@@ -305,7 +306,8 @@ export class ExecutionNode {
       const rotate = next.node.token !== this.config.node.token;
       const reroute = next.node.proxy !== this.config.node.proxy;
       const surfaceChanged =
-        JSON.stringify(next.liveBrowser) !== JSON.stringify(this.config.liveBrowser);
+        JSON.stringify(next.liveBrowser) !== JSON.stringify(this.config.liveBrowser) ||
+        JSON.stringify(next.direct) !== JSON.stringify(this.config.direct);
       if (this.desktopEnabled && !next.liveBrowser?.desktop)
         void this.surface?.revokeDesktop().catch(() => {});
       const codexHomeChanged = next.node.codex_home !== this.config.node.codex_home;
@@ -409,6 +411,7 @@ export class ExecutionNode {
     const config = this.config.liveBrowser;
     if (config && !config.enabled && !config.desktop) return;
     const channel = this.channel;
+    const direct = this.config.direct;
     const surface = new DeviceSurfaces(
       this.base,
       this.config.node.id,
@@ -418,6 +421,7 @@ export class ExecutionNode {
         if (channel.connected && this.surface === surface) channel.notify(message.type, message);
       },
       this.services.files.restrictDirectory,
+      direct && { config: direct, origin: direct.origin ?? this.config.node.url },
     );
     this.surface = surface;
   }

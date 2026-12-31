@@ -93,6 +93,8 @@ internal data class RemoteSurfaceInfo(
     val agentControl: Boolean = false,
     val stream: String? = null,
     val geometryEpoch: Long? = null,
+    val viewport: Boolean = false,
+    val lan: Boolean = false,
 ) {
     companion object {
         fun parse(obj: JSONObject?): RemoteSurfaceInfo? {
@@ -112,6 +114,8 @@ internal data class RemoteSurfaceInfo(
                 agentControl = obj.optBoolean("agentControl"),
                 stream = obj.optStringOrNull("stream")?.takeIf { it == "av" || it == "video" },
                 geometryEpoch = obj.optLongOrNull("geometryEpoch"),
+                viewport = obj.optBoolean("viewport"),
+                lan = obj.optBoolean("lan"),
                 controlMode = obj.optString("controlMode", "idle"),
                 leaseHolder = lease?.optStringOrNull("holder") ?: obj.optStringOrNull("leaseHolder"),
                 leaseId = lease?.optStringOrNull("leaseId"),
@@ -199,6 +203,7 @@ internal data class CenterUiState(
     val surfaceFrameWidth: Int = 0,
     val surfaceFrameHeight: Int = 0,
     val surfaceFrameTier: String = "server",
+    val surfaceFrameRegion: fogsong.yoke.surface.SurfaceFrameRegion? = null,
     val surfaceGeometryEpoch: Long = 0L,
     val surfaceOverlays: List<SurfaceOverlayItem> = emptyList(),
     val surfaceError: String? = null,

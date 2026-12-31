@@ -30,7 +30,7 @@ import { mergeLocalCommands } from "./workspace/commands";
 import { Channel, DeviceUnavailable } from "yoke-wire/protocol/channel";
 import type { SurfaceRouter } from "./surface/router";
 import { NodeSync, type PersistNodeMessage } from "./workspace/node-sync";
-import type { SurfaceSnapshotReply } from "yoke-wire/protocol/surface";
+import type { SurfaceLanReply, SurfaceSnapshotReply } from "yoke-wire/protocol/surface";
 import { rtcResponse, type RtcEndpoint } from "yoke-wire/protocol/transfer";
 import { lostReply, mediaSdp } from "yoke-wire/transport/signal";
 
@@ -96,6 +96,7 @@ export class RemoteHost implements Host, RemoteDevice {
               grant: (message) => this.channel.call<void>(message.type, message, 32000),
               snapshot: (message) =>
                 this.channel.call<SurfaceSnapshotReply>(message.type, message, 10000),
+              lan: (message) => this.channel.call<SurfaceLanReply>(message.type, message, 8000),
               agent: (message) => this.channel.call(message.type, message, 30000),
               close: () => this.channel.disconnect(),
             });

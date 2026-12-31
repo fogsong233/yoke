@@ -1,5 +1,5 @@
 import { t as uiText } from "../i18n/runtime";
-import { desktopReceiver, observeVideo } from "./desktop-video";
+import { desktopReceiver, observeVideo, probeVideoFrame, videoStats } from "./desktop-video";
 import type { FileTarget } from "yoke-wire/protocol/shares";
 import { fileQuery } from "../core/file-target";
 import { validAck, windowEnd } from "yoke-wire/transfer/core";
@@ -387,8 +387,9 @@ async function connectSurfaceMedia(
 ) {
   const mediaPool = new PeerPool<string, BrowserPath>();
   const openPath = dial({ surfaceHost: target.hostId }, target.hostId, mediaOffer);
-  const lease = options?.route === "relay" ? undefined : mediaPool.acquire(target.hostId, openPath);
-  let relay: BrowserPath | undefined;
+  const route = options?.route;
+  const lease = route ? undefined : mediaPool.acquire(target.hostId, openPath);
+  let dedicated: BrowserPath | undefined;
   let closed = false;
   let offMedia: (() => void) | undefined;
   let channel: ReturnType<BrowserPath["open"]> | undefined;
@@ -398,17 +399,17 @@ async function connectSurfaceMedia(
     signal.removeEventListener("abort", close);
     channel?.close();
     lease?.close();
-    relay?.close();
+    dedicated?.close();
     mediaPool.close();
     offMedia?.();
     offMedia = undefined;
   };
   signal.addEventListener("abort", close, { once: true });
   try {
-    const path = lease
-      ? await lease.ready(undefined, signal)
-      : (relay = await openPath("relay", signal, () => {}));
-    if (closed) relay?.close();
+    const path = route
+      ? (dedicated = await openPath(route, signal, () => {}))
+      : await lease!.ready(undefined, signal);
+    if (closed) dedicated?.close();
     signal.throwIfAborted();
     options?.selected?.(path.route);
     const label = peerId();
@@ -427,7 +428,10 @@ async function connectSurfaceMedia(
     signal.throwIfAborted();
     return {
       route: path.route,
-      observeVideo: path.video && observeVideo(path.video),
+      observeVideo: observeVideo(path.video ?? path.connection),
+      probeVideo: probeVideoFrame,
+      stats: (report: (rttMs: number, fps: number) => void) =>
+        videoStats(path.video ?? path.connection, report),
       ref: { page: peerClientHeaders()[peerClientHeader], link: path.id, channel: label },
       get media() {
         return path.media;
@@ -469,7 +473,7 @@ export const connectSurfacePeer: ConnectSurfacePeer = (target, receive, lost, si
     ).catch((error: unknown) => {
       signal.throwIfAborted();
       if (!(error instanceof LinkLost || error instanceof PeerUnsupported)) throw error;
-      if (options?.kind === "desktop") throw error;
+      if (options?.kind === "desktop" || options?.route) throw error;
       return pooledSurface(target, receive, lost, signal);
     });
   return pooledSurface(target, receive, lost, signal);

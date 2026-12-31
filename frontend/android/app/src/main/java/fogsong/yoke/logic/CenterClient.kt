@@ -23,6 +23,9 @@ import kotlin.concurrent.thread
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
@@ -30,6 +33,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import okhttp3.FormBody
 import okhttp3.OkHttpClient
@@ -71,6 +75,10 @@ import fogsong.yoke.data.model.RegisteredNode
 import fogsong.yoke.data.model.RemoteSettingsSnapshot
 import fogsong.yoke.data.model.RemoteSurfaceInfo
 import fogsong.yoke.surface.SurfacePeerViewer
+import fogsong.yoke.surface.SurfaceFrameRegion
+import fogsong.yoke.surface.SurfaceViewport
+import fogsong.yoke.surface.SurfaceLanOffer
+import fogsong.yoke.kernel.DeviceKernel
 import fogsong.yoke.data.model.RunState
 import fogsong.yoke.data.model.SearchHit
 import fogsong.yoke.data.model.StreamEvent
@@ -1006,6 +1014,11 @@ internal class CenterClient(
                     }
                 }
             }
+            "surface_lan" -> {
+                val offer = lanOffer ?: return
+                if (msg.optString("requestId") == offer.id)
+                    offer.result.complete(SurfaceLanOffer.read(msg, offer.viewer.host, offer.viewer.surface))
+            }
             "surface_frame", "surface_overlay" -> {
                 val host = msg.optString("hostId")
                 val id = msg.optJSONObject("meta")?.optString("surfaceId")
@@ -1014,7 +1027,7 @@ internal class CenterClient(
                 if (snapshot) {
                     if (pendingSnapshot != msg.optString("requestId") || host != state.value.activeSurfaceHostId ||
                         id != state.value.activeSurfaceId) return
-                    pendingSnapshot = null
+                    completeSurfaceSnapshot()
                 }
                 receiveSurfacePacket(host, id, msg, null, snapshot)
             }
@@ -1022,10 +1035,18 @@ internal class CenterClient(
                 val cur = mutableState.value
                 if (msg.has("hostId") && cur.activeSurfaceHostId != msg.optString("hostId")) return
                 if (msg.has("surfaceId") && cur.activeSurfaceId != msg.optString("surfaceId")) return
+                if (msg.optString("operation") == "surface_lan") {
+                    val offer = lanOffer ?: return
+                    if (msg.optString("requestId") == offer.id) {
+                        if (msg.optString("code") == "denied") offer.viewer.rejectWatch(permissionDenied = true)
+                        offer.result.complete(null)
+                    }
+                    return
+                }
                 if (msg.optString("operation") == "surface_snapshot") {
                     if (pendingSnapshot != msg.optString("requestId")) return
-                    pendingSnapshot = null
-                    if (activePeer.value?.video?.receivedFrame() == true) return
+                    completeSurfaceSnapshot()
+                    if (activePeer.value?.hasFrame() == true) return
                 }
                 val op = msg.string("operation")
                 if (op == "surface_watch" && !handleWatchError(msg)) return
@@ -1543,13 +1564,38 @@ internal class CenterClient(
     }
 
     private var watch: Watch? = null
+    private val snapshotWake = MutableStateFlow(0L)
     private var pendingSnapshot: String? = null
+        set(value) {
+            if (field == value) return
+            field = value
+            snapshotWake.value++
+        }
     private var snapshotStarted = 0L
+    private var snapshotRtt = 250L
+    private var snapshotInteractiveUntil = 0L
+    @Volatile private var surfaceViewport: SurfaceViewport? = null
     private val peerBound: Boolean get() = activePeer.value != null
     private val activePeer = MutableStateFlow<SurfacePeerViewer?>(null)
     val surfacePeer = activePeer.asStateFlow()
+    private data class SurfaceCandidate(val requestId: String, val ref: JSONObject? = null, val lan: String? = null)
+    private data class LanRequest(val id: String, val viewer: SurfacePeerViewer, val result: CompletableDeferred<SurfaceLanOffer?>)
+    private var lanOffer: LanRequest? = null
+    private val surfaceCandidates = mutableMapOf<SurfacePeerViewer, SurfaceCandidate>()
 
     private fun handleWatchError(msg: JSONObject): Boolean {
+        val candidate = surfaceCandidates.entries.firstOrNull { it.value.requestId == msg.string("requestId") }
+        if (candidate != null) {
+            val media = msg.string("code") == "media"
+            surfaceCandidates.remove(candidate.key)
+            candidate.key.rejectWatch(permissionDenied = !media)
+            if (!media) {
+                watch = Watch.Denied
+                pendingSnapshot = null
+                clearInputs()
+            }
+            return !media
+        }
         val current = watch as? Watch.Active ?: return false
         if (msg.string("requestId") != current.requestId) return false
         val code = msg.string("code")
@@ -1575,13 +1621,62 @@ internal class CenterClient(
         return false
     }
 
-    fun desktopFrameReady(viewer: SurfacePeerViewer) {
-        main.post {
-            if (activePeer.value === viewer) {
-                pendingSnapshot = null
-                mutableState.update { it.copy(desktopVideoFallback = false, surfaceError = null) }
-            }
+    fun prepareSurfaceCandidate(viewer: SurfacePeerViewer, ref: JSONObject): Boolean {
+        val current = state.value
+        if (watch == Watch.Denied || !current.connected || current.activeSurfaceId != viewer.surface ||
+            current.activeSurfaceHostId != viewer.host || activePeer.value != null ||
+            current.surfaces.none { it.hostId == viewer.host && it.id == viewer.surface && it.available }) return false
+        val id = UUID.randomUUID().toString()
+        if (!sendJson(surfacePeerWatch(viewer, id, ref).put("candidate", true))) return false
+        surfaceCandidates[viewer] = SurfaceCandidate(id, ref)
+        return true
+    }
+
+    suspend fun prepareSurfaceLan(viewer: SurfacePeerViewer): SurfaceLanOffer? {
+        val current = state.value
+        if (watch == Watch.Denied || !current.connected || current.activeSurfaceId != viewer.surface ||
+            current.activeSurfaceHostId != viewer.host || activePeer.value != null || lanOffer != null) return null
+        val request = LanRequest(UUID.randomUUID().toString(), viewer, CompletableDeferred())
+        lanOffer = request
+        try {
+            if (!sendJson(JSONObject().put("type", "surface_lan").put("requestId", request.id)
+                    .put("hostId", viewer.host).put("surfaceId", viewer.surface))) return null
+            val offer = withTimeoutOrNull(DeviceKernel.peerDialMs(DeviceKernel.DIRECT).toLong()) {
+                request.result.await()
+            } ?: return null
+            if (state.value.surfaceWatchRevision != current.surfaceWatchRevision || lanOffer !== request) return null
+            surfaceCandidates[viewer] = SurfaceCandidate(request.id, lan = offer.session)
+            return offer
+        } finally {
+            if (lanOffer === request) lanOffer = null
         }
+    }
+
+    fun promoteSurfaceCandidate(viewer: SurfacePeerViewer): Boolean {
+        val candidate = surfaceCandidates[viewer] ?: return false
+        if (watch == Watch.Denied || activePeer.value != null || !viewer.hasFrame()) return false
+        val id = UUID.randomUUID().toString()
+        if (!sendJson(surfacePeerWatch(viewer, id, candidate.ref).put("lan", candidate.lan))) return false
+        surfaceCandidates.clear()
+        watch = Watch.Active(id)
+        pendingSnapshot = null
+        activePeer.value = viewer
+        snapshotWake.value++
+        viewer.markSelected()
+        mutableState.update { it.copy(desktopVideoFallback = false, surfaceError = null) }
+        return true
+    }
+
+    private fun surfacePeerWatch(viewer: SurfacePeerViewer, request: String, ref: JSONObject?) =
+        JSONObject().put("type", "surface_watch").put("hostId", viewer.host).put("requestId", request)
+            .put("surfaceId", viewer.surface).put("tier", viewer.route.wire).put("peer", ref)
+
+    fun renewSurfaceLan(viewer: SurfacePeerViewer, session: String): Boolean {
+        if (activePeer.value !== viewer || watch == Watch.Denied) return false
+        val id = UUID.randomUUID().toString()
+        if (!sendJson(surfacePeerWatch(viewer, id, null).put("lan", session))) return false
+        watch = Watch.Active(id)
+        return true
     }
 
     fun desktopVideoFailed(target: RemoteSurfaceInfo, revision: Long, denied: Boolean = false) {
@@ -1595,22 +1690,28 @@ internal class CenterClient(
 
     private fun resetSurfacePeer() {
         watch = null
+        lanOffer?.result?.complete(null)
+        lanOffer = null
+        surfaceCandidates.keys.forEach(SurfacePeerViewer::stop)
+        surfaceCandidates.clear()
         val old = activePeer.value
         activePeer.value = null
+        snapshotWake.value++
         old?.stop()
-        if (old?.desktop == true && old.video.receivedFrame()) {
+        if (old?.desktop == true && old.hasFrame()) {
             pendingSnapshot = null
             mutableState.update { cur ->
                 if (cur.activeSurfaceHostId != old.host || cur.activeSurfaceId != old.surface) cur
                 else cur.copy(
                     surfaceFrameBytes = null, surfaceFrameWidth = 0, surfaceFrameHeight = 0,
-                    surfaceFrameTier = "server", surfaceOverlays = emptyList(),
+                    surfaceFrameTier = "server", surfaceFrameRegion = null, surfaceOverlays = emptyList(),
                 )
             }
         }
     }
 
     fun releaseSurfacePeer(viewer: SurfacePeerViewer) {
+        surfaceCandidates.remove(viewer)
         if (activePeer.value !== viewer) return
         resetSurfacePeer()
         // End the old viewer's manual lease before any desktop redial.
@@ -1626,12 +1727,13 @@ internal class CenterClient(
         if (state.value.activeSurfaceHostId != hostId || state.value.activeSurfaceId != surfaceId) clearInputs()
         resetSurfacePeer()
         pendingSnapshot = null
+        surfaceViewport = null
         mutableState.update {
             it.copy(
                 activeSurfaceHostId = hostId, activeSurfaceId = surfaceId,
                 surfaceWatchRevision = it.surfaceWatchRevision + 1, desktopVideoFallback = false,
                 surfaceFrameBytes = null, surfaceFrameSeq = 0, surfaceFrameTier = tier,
-                surfaceFrameWidth = 0, surfaceFrameHeight = 0,
+                surfaceFrameWidth = 0, surfaceFrameHeight = 0, surfaceFrameRegion = null,
                 surfaceGeometryEpoch = it.surfaces.firstOrNull { info ->
                     info.hostId == hostId && info.id == surfaceId
                 }?.geometryEpoch ?: 0L,
@@ -1644,7 +1746,7 @@ internal class CenterClient(
     fun refreshSurface(hostId: String, surfaceId: String) {
         val surface = state.value.surfaces.firstOrNull { it.hostId == hostId && it.id == surfaceId }
         if (surface?.projection == "idle" ||
-            (surface?.kind == "desktop" && activePeer.value?.video?.receivedFrame() != true)) {
+            (surface?.kind == "desktop" && activePeer.value?.hasFrame() != true)) {
             watchSurface(hostId, surfaceId)
         } else requestSurfaceSnapshot(hostId, surfaceId)
     }
@@ -1689,9 +1791,15 @@ internal class CenterClient(
         if (msg.optString("type") != "surface_frame") return
         val meta = msg.optJSONObject("meta") ?: return
         if (meta.optString("surfaceId") != id) return
+        val rawRegion = meta.optJSONObject("region")
+        val region = rawRegion?.let {
+            val source = cur.surfaces.firstOrNull { it.hostId == host && it.id == id } ?: return
+            SurfaceFrameRegion.read(it, source.width, source.height) ?: return
+        }
         val viewer = activePeer.value
         if (meta.optString("tier") == "server") {
-            if (viewer != null && (!snapshot || !viewer.desktop || viewer.video.receivedFrame())) return
+            if (region != null && surfaceViewport == null) return
+            if (viewer != null && (!snapshot || !viewer.desktop || (region == null && viewer.hasFrame()))) return
         } else if (snapshot || viewer == null) return
         val epoch = msg.optLong("geometryEpoch", cur.surfaceGeometryEpoch)
         if (epoch < cur.surfaceGeometryEpoch) return
@@ -1700,7 +1808,7 @@ internal class CenterClient(
         mutableState.update {
             it.copy(surfaceFrameBytes = bytes, surfaceFrameSeq = meta.optLong("seq", it.surfaceFrameSeq + 1),
                 surfaceFrameWidth = meta.optInt("width"), surfaceFrameHeight = meta.optInt("height"),
-                surfaceFrameTier = meta.optString("tier"), surfaceGeometryEpoch = epoch,
+                surfaceFrameTier = meta.optString("tier"), surfaceGeometryEpoch = epoch, surfaceFrameRegion = region,
                 surfaceOverlays = if (it.surfaceGeometryEpoch == epoch) it.surfaceOverlays else emptyList(),
                 surfaceError = null)
         }
@@ -1710,6 +1818,7 @@ internal class CenterClient(
         if (state.value.activeSurfaceHostId == hostId && state.value.activeSurfaceId == surfaceId) {
             clearInputs()
             pendingSnapshot = null
+            surfaceViewport = null
             resetSurfacePeer()
         }
         sendJson(JSONObject().put("type", "surface_unwatch").put("hostId", hostId).put("surfaceId", surfaceId))
@@ -1720,17 +1829,63 @@ internal class CenterClient(
         }
     }
 
-    fun requestSurfaceSnapshot(hostId: String, surfaceId: String) {
+    fun updateSurfaceViewport(hostId: String, surfaceId: String, viewport: SurfaceViewport?) {
+        val cur = state.value
+        if (cur.activeSurfaceHostId != hostId || cur.activeSurfaceId != surfaceId || surfaceViewport == viewport) return
+        surfaceViewport = viewport
+        if (viewport == null && activePeer.value?.video?.receivedFrame() == true) {
+            mutableState.update { if (it.surfaceFrameRegion == null) it else
+                it.copy(surfaceFrameRegion = null, surfaceFrameBytes = null) }
+        }
+        snapshotWake.value++
+    }
+
+    fun directViewport(viewer: SurfacePeerViewer): JSONObject? = surfaceViewport
+        ?.takeIf { activePeer.value === viewer }
+        ?.wire(state.value.surfaceGeometryEpoch)
+
+    private fun canRequestSnapshot(hostId: String, surfaceId: String): Boolean {
         val cur = mutableState.value
-        if (!cur.connected || !foreground || peerBound || watch == Watch.Denied ||
-            cur.activeSurfaceHostId != hostId || cur.activeSurfaceId != surfaceId) return
+        return cur.connected && foreground && activePeer.value?.lan != true && (!peerBound || surfaceViewport != null) &&
+            watch != Watch.Denied && cur.activeSurfaceHostId == hostId && cur.activeSurfaceId == surfaceId
+    }
+
+    fun requestSurfaceSnapshot(hostId: String, surfaceId: String, interactive: Boolean = false) {
+        if (!canRequestSnapshot(hostId, surfaceId)) return
+        val cur = state.value
         val now = android.os.SystemClock.elapsedRealtime()
+        if (interactive) snapshotInteractiveUntil = now + 2000
         if (pendingSnapshot != null && now - snapshotStarted < 12_000L) return
         val request = "snap-" + ++surfaceRequestCounter
         if (sendJson(JSONObject().put("type", "surface_snapshot").put("requestId", request)
-                .put("hostId", hostId).put("surfaceId", surfaceId))) {
+                .put("hostId", hostId).put("surfaceId", surfaceId).apply {
+                    surfaceViewport?.let { put("viewport", it.wire(cur.surfaceGeometryEpoch)) }
+                })) {
             pendingSnapshot = request
             snapshotStarted = now
+        }
+    }
+
+    private fun completeSurfaceSnapshot() {
+        val elapsed = android.os.SystemClock.elapsedRealtime() - snapshotStarted
+        snapshotRtt = (snapshotRtt * 7 + elapsed.coerceIn(0, 12_000) * 3) / 10
+        pendingSnapshot = null
+    }
+
+    suspend fun pollSurfaceSnapshots(hostId: String, surfaceId: String) {
+        while (currentCoroutineContext().isActive) {
+            val previous = snapshotWake.value
+            if (!canRequestSnapshot(hostId, surfaceId)) {
+                snapshotWake.first { it != previous }
+                continue
+            }
+            requestSurfaceSnapshot(hostId, surfaceId)
+            val request = pendingSnapshot
+            if (request != null && withTimeoutOrNull(12_000) { snapshotWake.first { pendingSnapshot != request } } == null) {
+                snapshotRtt = 12_000
+            }
+            val interactive = android.os.SystemClock.elapsedRealtime() < snapshotInteractiveUntil
+            delay(DeviceKernel.snapshotDelayMs(snapshotRtt.toInt(), if (interactive) 1 else 0).toLong())
         }
     }
 

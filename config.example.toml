@@ -211,3 +211,11 @@
 # user_data_dir = '/home/me/.config/google-chrome' # Discover an existing endpoint for this profile.
 # token = "replace-with-the-CDP-bridge-token"       # Optional bridge credential.
 # target_id = "EXACT_TAB_ID"     # Attach to a specific open HTTP(S) tab. Default opens a blank tab.
+# Optional desktop media and input over one TLS port on eligible local interfaces.
+# Android pins the paired node's certificate. Browsers must already trust it.
+# [direct]
+# port = 46991
+# certificate = 'D:\yoke-tls\desktop.crt'
+# key = 'D:\yoke-tls\desktop.key'
+# hostname = "desktop.example.net"
+# origin = "https://studio.example.net" # Paired Center URL by default.
