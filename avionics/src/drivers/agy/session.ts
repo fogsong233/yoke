@@ -25,7 +25,7 @@ import {
   type ApprovalHandler,
   type ApprovalTool,
 } from "../../acp/permissions";
-import { RpcRequestError, type Transport } from "../../transport/json-rpc";
+import { errorMessage, RpcRequestError, type Transport } from "../../transport/json-rpc";
 import { proxyEnv } from "../../proxy";
 import { acpStdioServers, type NativeLaunch } from "../shared/launch";
 import {
@@ -653,7 +653,7 @@ export class AgySession extends EventEmitter {
         } catch (e) {
           if (rpc !== this.client) throw new Error("agy was replaced while starting.");
           if (isNotFound(e)) {
-            if (this.idleResume) throw e;
+            if (this.idleResume) throw this.lostAfterIdle(e);
             this.discardLostConversation();
           } else if (e instanceof RpcRequestError && RESUME_FAILED.test(e.message)) {
             res = await this.reload(rpc, params);
@@ -733,6 +733,16 @@ export class AgySession extends EventEmitter {
     });
   }
 
+  // Fail this turn rather than silently drop the context the idle reaper put at risk.
+  // The next turn starts a fresh conversation instead of failing on the same lookup forever.
+  private lostAfterIdle(cause: unknown): Error {
+    this.idleResume = false;
+    const reason = typeof cause === "string" ? cause : errorMessage(cause);
+    return new Error(
+      `agy lost this conversation after its idle process stopped (${reason}). The next message starts a fresh conversation without the earlier messages.`,
+    );
+  }
+
   private discardLostConversation(): void {
     this.conversationEpoch++;
     this.warnLostConversation();
@@ -775,7 +785,7 @@ export class AgySession extends EventEmitter {
     } catch (e) {
       if (client !== this.client) throw new Error("agy was replaced while starting.");
       if (isNotFound(e)) {
-        if (this.idleResume) throw e;
+        if (this.idleResume) throw this.lostAfterIdle(e);
         this.discardLostConversation();
         return null;
       }
@@ -785,7 +795,7 @@ export class AgySession extends EventEmitter {
     }
     if (client !== this.client) throw new Error("agy was replaced while starting.");
     if (!conversation(updates).some((i) => i.kind === "user")) {
-      if (this.idleResume) throw Error("agy resumed without the earlier conversation");
+      if (this.idleResume) throw this.lostAfterIdle("the reloaded conversation was empty");
       this.conversationEpoch++;
       this.warnLostConversation();
       this.resetMediaTracking();

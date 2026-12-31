@@ -449,13 +449,20 @@ export class CodexSession extends EventEmitter {
         // MCP startup errors can also contain "thread not found". Only
         // Codex's own missing rollout response warrants a new thread.
         if (
-          this.idleResume ||
           client !== this.client ||
           !(e instanceof RpcRequestError) ||
           e.error.code !== -32600 ||
           e.message !== `no rollout found for thread id ${this.sessionId}`
         )
           throw e;
+        if (this.idleResume) {
+          // Fail this turn rather than silently drop the context the idle reaper put at risk.
+          // The next turn starts a fresh thread instead of failing on the same lookup forever.
+          this.idleResume = false;
+          throw new Error(
+            `The Codex thread was lost after its idle app-server stopped (${e.message}). The next message starts a fresh thread without the earlier conversation.`,
+          );
+        }
         this.closeBridge();
         this.emit("event", {
           kind: "notice",
