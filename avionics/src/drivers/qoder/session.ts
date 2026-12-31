@@ -10,6 +10,7 @@ import { proxyEnv } from "../../proxy";
 import { sdkMcpServers, type NativeLaunch } from "../shared/launch";
 import type { Daemon } from "@qodercn-ai/qodercn-agent-sdk";
 import { qoderTelemetry } from "./telemetry";
+import { withTimeout } from "../../lifetime";
 
 async function startQoderDaemon(launch?: NativeLaunch) {
   if (process.env.VITEST && !launch?.executable) throw new Error("Missing Qoder replay");
@@ -54,10 +55,13 @@ async function startQoderDaemon(launch?: NativeLaunch) {
   );
 }
 
+const USAGE_TIMEOUT_MS = 30_000;
+const USAGE_TIMEOUT = "Qoder CN did not report usage in time";
+
 export async function readQoderUsage(launch?: NativeLaunch) {
   const daemon = await startQoderDaemon(launch);
   try {
-    return await daemon.getUsageInfo();
+    return await withTimeout(daemon.getUsageInfo(), USAGE_TIMEOUT_MS, USAGE_TIMEOUT);
   } finally {
     await daemon.stop();
   }
@@ -112,8 +116,12 @@ export class QoderSession extends EventEmitter {
   setLaunch(launch: NativeLaunch) {
     this.launch = launch;
   }
-  async ready() {
+  async ready(): Promise<void> {
     if ((this.constructor as typeof QoderSession).replay) return;
+    await this.acquire();
+  }
+  // Turns share one daemon until close, restart or the idle reaper retires it.
+  private async acquire(): Promise<Daemon> {
     const generation = this.daemonGeneration;
     const check = () => {
       if (generation !== this.daemonGeneration) throw new Error("Qoder startup was stopped");
@@ -122,7 +130,7 @@ export class QoderSession extends EventEmitter {
     if (previous) {
       const instance = await previous.catch(() => undefined);
       check();
-      if (instance?.state === "ready") return;
+      if (instance?.state === "ready") return instance;
       if (this.daemon === previous) {
         this.daemon = undefined;
         await instance?.stop().catch(() => {});
@@ -142,6 +150,7 @@ export class QoderSession extends EventEmitter {
         this.starts++;
       }
       this.reaper.refresh();
+      return instance;
     } catch (error) {
       if (this.daemon === next) await this.stopped().catch(() => {});
       throw error;
@@ -170,16 +179,22 @@ export class QoderSession extends EventEmitter {
     s.usage = { ...state.usage };
     return s;
   }
+  // Like the other harnesses, abort ends the process too: hosts tear sessions down with it.
   abort() {
     this.active?.abort();
+    void this.stopped().catch(() => {});
   }
+  // An interrupt stops the turn and keeps the warm daemon for the next one.
   interrupt() {
     const running = this.isRunning;
-    this.abort();
+    this.active?.abort();
     return Promise.resolve(running);
   }
   async getUsageInfo() {
-    const info = await readQoderUsage(this.launch);
+    const warm = this.verified?.state === "ready" ? this.verified : undefined;
+    const info = warm
+      ? await withTimeout(warm.getUsageInfo(), USAGE_TIMEOUT_MS, USAGE_TIMEOUT)
+      : await readQoderUsage(this.launch);
     if (!info) return null;
     return {
       subscription_type: ["Qoder CN", info.userType].filter(Boolean).join(" "),
@@ -203,49 +218,38 @@ export class QoderSession extends EventEmitter {
     );
 
     if (abortController.signal.aborted) return;
-    if (this.daemon) await this.ready();
+    const daemon = await this.acquire();
     if (abortController.signal.aborted) return;
-    const retained = this.daemon;
-    const daemon = await (retained ??
-      this.reaper.start(
-        () => startQoderDaemon(this.launch),
-        () => !abortController.signal.aborted,
-      ));
-    try {
-      if (abortController.signal.aborted) return;
-      const q = query({
-        prompt,
-        options: {
-          daemon,
-          cwd,
-          abortController,
-          permissionMode: "bypassPermissions",
-          allowDangerouslySkipPermissions: true,
-          model: model?.slice("qoder/".length),
-          resume: this.sessionId ?? undefined,
-          includePartialMessages: true,
-          systemPrompt: {
-            type: "preset",
-            preset: "qodercli",
-            append: [systemPrompt, panel?.instructions].filter(Boolean).join("\n\n"),
-          },
-          mcpServers: tools
-            ? {
-                ...sdkMcpServers(this.launch?.mcpServers),
-                panel: createSdkMcpServer({ name: "panel", tools }),
-              }
-            : sdkMcpServers(this.launch?.mcpServers),
-          allowedTools: panel?.tools.map((t) => "mcp__panel__" + t.name),
-          disallowedTools: panel?.tools.some((t) => t.subagentRefusal) ? ["Agent"] : undefined,
+    const q = query({
+      prompt,
+      options: {
+        daemon,
+        cwd,
+        abortController,
+        permissionMode: "bypassPermissions",
+        allowDangerouslySkipPermissions: true,
+        model: model?.slice("qoder/".length),
+        resume: this.sessionId ?? undefined,
+        includePartialMessages: true,
+        systemPrompt: {
+          type: "preset",
+          preset: "qodercli",
+          append: [systemPrompt, panel?.instructions].filter(Boolean).join("\n\n"),
         },
-      });
-      try {
-        yield* q;
-      } finally {
-        await q.close();
-      }
+        mcpServers: tools
+          ? {
+              ...sdkMcpServers(this.launch?.mcpServers),
+              panel: createSdkMcpServer({ name: "panel", tools }),
+            }
+          : sdkMcpServers(this.launch?.mcpServers),
+        allowedTools: panel?.tools.map((t) => "mcp__panel__" + t.name),
+        disallowedTools: panel?.tools.some((t) => t.subagentRefusal) ? ["Agent"] : undefined,
+      },
+    });
+    try {
+      yield* q;
     } finally {
-      if (!retained) await daemon.stop();
+      await q.close();
     }
   }
   async send(message: string) {

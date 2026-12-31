@@ -1,10 +1,16 @@
 import { afterEach, expect, it, vi } from "vitest";
 import { query, startDaemon } from "@qodercn-ai/qodercn-agent-sdk";
-import { QoderSession } from "../src/drivers/qoder/session";
+import { QoderSession, readQoderUsage } from "../src/drivers/qoder/session";
 
 vi.mock("@qodercn-ai/qodercn-agent-sdk", () => ({
   qodercliAuth: () => ({}),
-  startDaemon: vi.fn(() => Promise.resolve({ stop: vi.fn() })),
+  startDaemon: vi.fn(() =>
+    Promise.resolve({
+      state: "ready",
+      stop: vi.fn(() => Promise.resolve()),
+      getUsageInfo: vi.fn(() => Promise.resolve({ userQuota: { remaining: 3, total: 5 } })),
+    }),
+  ),
   query: vi.fn(() => Object.assign([], { close: vi.fn() })),
   tool: vi.fn(),
   createSdkMcpServer: vi.fn(),
@@ -78,6 +84,60 @@ it.each([null, "existing"])(
     });
   },
 );
+
+it("keeps one daemon across turns and usage reads until the session stops it", async () => {
+  vi.stubEnv("VITEST", undefined);
+  const session = new QoderSession({ cwd: process.cwd(), backend: "qoder", model: "qoder/auto" });
+  await session.send("First");
+  await session.send("Second");
+  await expect(session.getUsageInfo()).resolves.toMatchObject({ credits_remaining: 3 });
+  expect(startDaemon).toHaveBeenCalledOnce();
+  expect(query).toHaveBeenCalledTimes(2);
+  const daemon = (await vi.mocked(startDaemon).mock.results[0]?.value) as {
+    stop: ReturnType<typeof vi.fn>;
+  };
+  expect(vi.mocked(query).mock.calls.map(([call]) => call.options?.daemon)).toEqual([
+    daemon,
+    daemon,
+  ]);
+  expect(daemon.stop).not.toHaveBeenCalled();
+  await session.stopped();
+  expect(daemon.stop).toHaveBeenCalledOnce();
+  await session.send("After restart");
+  expect(startDaemon).toHaveBeenCalledTimes(2);
+});
+
+it("stops the warm daemon on abort but keeps it through an interrupt", async () => {
+  vi.stubEnv("VITEST", undefined);
+  const session = new QoderSession({ cwd: process.cwd(), backend: "qoder", model: "qoder/auto" });
+  await session.send("First");
+  const daemon = (await vi.mocked(startDaemon).mock.results[0]?.value) as {
+    stop: ReturnType<typeof vi.fn>;
+  };
+  await session.interrupt();
+  expect(daemon.stop).not.toHaveBeenCalled();
+  session.abort();
+  await vi.waitFor(() => expect(daemon.stop).toHaveBeenCalledOnce());
+});
+
+it("gives up on a usage read that never answers and still stops its daemon", async () => {
+  vi.stubEnv("VITEST", undefined);
+  const stop = vi.fn(() => Promise.resolve());
+  vi.mocked(startDaemon).mockResolvedValueOnce({
+    state: "ready",
+    stop,
+    getUsageInfo: () => new Promise(() => {}),
+  } as unknown as Awaited<ReturnType<typeof startDaemon>>);
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const reading = expect(readQoderUsage()).rejects.toThrow("did not report usage in time");
+    await vi.advanceTimersByTimeAsync(30_000);
+    await reading;
+    expect(stop).toHaveBeenCalledOnce();
+  } finally {
+    vi.useRealTimers();
+  }
+});
 
 it("keeps restricted panel tools on the parent and respects an explicit shell path policy", async () => {
   expect(vi.isMockFunction(startDaemon)).toBe(true);
