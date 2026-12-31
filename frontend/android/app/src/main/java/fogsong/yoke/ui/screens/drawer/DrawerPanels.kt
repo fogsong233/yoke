@@ -326,7 +326,6 @@ internal fun DrawerDevicesPanel(
                                 color = bloom.ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
                             )
                             val meta = buildList {
-                                if (host.id != host.label) add(host.id)
                                 if (online) host.metrics?.let { m ->
                                     add("CPU ${m.cpuUsage.toInt()}%")
                                     if (m.memTotal > 0L) add("${UiText.mem} ${(100.0 * m.memUsed / m.memTotal).toInt()}%")
@@ -1139,7 +1138,7 @@ private fun DrawerSubpanelHeader(
 ) {
     val bloom = LocalBloomColors.current
     Row(
-        modifier = Modifier.fillMaxWidth().padding(start = 26.dp, end = 14.dp, top = 6.dp, bottom = 8.dp),
+        modifier = Modifier.fillMaxWidth().padding(start = 26.dp, end = 12.dp, top = 4.dp, bottom = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {

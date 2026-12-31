@@ -265,12 +265,14 @@ internal fun BloomSelectPill(
 internal fun NewChatDialog(
     state: CenterUiState,
     defaultProjectId: String?,
+    onListDirs: (String, String) -> Unit,
+    onCreateInFolder: (name: String, path: String, hostId: String) -> Boolean,
     onCreate: (name: String, hostId: String, model: String, projectId: String?, effort: String?) -> Boolean,
     onRefresh: (String) -> Unit,
     onDismiss: () -> Unit,
 ) {
     val bloom = LocalBloomColors.current
-    val onlineHosts = state.taskHosts(defaultProjectId)
+    val onlineHosts = if (defaultProjectId == null) state.workspaceHosts(null) else state.taskHosts(defaultProjectId)
     val project = state.projects.find { it.id == defaultProjectId }
     val preferred = project?.hostId ?: state.workspaces.find { it.id == project?.leadWorkspaceId }?.hostId
     var name by remember { mutableStateOf("") }
@@ -278,6 +280,8 @@ internal fun NewChatDialog(
     LaunchedEffect(onlineHosts.map { it.id }) {
         if (selectedHostId.isEmpty()) selectedHostId = onlineHosts.singleOrNull()?.id.orEmpty()
     }
+    var directory by remember(selectedHostId) { mutableStateOf("") }
+    val withFolder = defaultProjectId == null && directory.isNotBlank()
     val selectedHost: HostInfo? = onlineHosts.firstOrNull { it.id == selectedHostId }
     val models = remember(selectedHost, state.models) {
         selectedHost?.taskModels(state.models).orEmpty()
@@ -339,10 +343,14 @@ internal fun NewChatDialog(
                     }
                 }
             }
+            if (defaultProjectId == null && selectedHost != null) {
+                ChatFolder(state, selectedHostId, directory, state.connected, optional = selectedHost.taskChat, onListDirs) { directory = it }
+            }
             when {
                 !state.connected -> Text(UiText.disconnected, color = bloom.error)
                 onlineHosts.isEmpty() -> Text(UiText.no_online_device_supports_temporary_conversations, color = bloom.error)
                 selectedHost == null -> Text(UiText.select_a_device, color = bloom.dim)
+                withFolder || !selectedHost.taskChat -> Unit
                 else -> {
                     val refreshing = selectedHostId in state.refreshingModels
                     BloomSelectPill(if (refreshing) UiText.refreshing else UiText.refresh_models, false) {
@@ -351,7 +359,7 @@ internal fun NewChatDialog(
                     if (models.isEmpty()) Text(UiText.no_compatible_model_available, color = bloom.error)
                 }
             }
-            if (models.isNotEmpty()) {
+            if (!withFolder && models.isNotEmpty()) {
                 Text(UiText.model, style = MaterialTheme.typography.labelLarge, color = bloom.accent)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     models.forEach { m ->
@@ -360,7 +368,7 @@ internal fun NewChatDialog(
                 }
             }
             val efforts = selectedModel?.effortLevels.orEmpty()
-            if (efforts.isNotEmpty()) {
+            if (!withFolder && efforts.isNotEmpty()) {
                 Text(UiText.reasoning_effort, style = MaterialTheme.typography.labelLarge, color = bloom.accent)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     BloomSelectPill(UiText.model_default, selectedEffort == null) { selectedEffort = null }
@@ -384,12 +392,15 @@ internal fun NewChatDialog(
                     }
                 }
                 Button(
-                    enabled = state.connected && selectedHost != null && selectedModel != null,
+                    enabled = state.connected && selectedHost != null && (withFolder || selectedModel != null),
                     shape = CircleShape,
                     colors = ButtonDefaults.buttonColors(containerColor = bloom.accent, contentColor = bloom.on),
                     onClick = {
-                        if (onCreate(
-                            name.trim().ifEmpty { if (project == null) UiText.temporary_conversation else UiText.worker },
+                        val title = name.trim().ifEmpty { if (project == null) UiText.temporary_conversation else UiText.worker }
+                        if (withFolder) {
+                            if (onCreateInFolder(title, directory.trim(), selectedHostId)) onDismiss()
+                        } else if (onCreate(
+                            title,
                             selectedHostId,
                             selectedModelId,
                             defaultProjectId,
@@ -404,6 +415,68 @@ internal fun NewChatDialog(
                     },
                     modifier = Modifier.weight(1.4f).height(48.dp),
                 ) { Text(UiText.start, fontWeight = FontWeight.SemiBold) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChatFolder(
+    state: CenterUiState,
+    hostId: String,
+    path: String,
+    online: Boolean,
+    optional: Boolean,
+    onListDirs: (String, String) -> Unit,
+    onPath: (String) -> Unit,
+) {
+    val bloom = LocalBloomColors.current
+    LaunchedEffect(path, hostId, online) {
+        if (online && path.isNotBlank()) {
+            kotlinx.coroutines.delay(120)
+            onListDirs(path, hostId)
+        }
+    }
+
+    Surface(shape = BloomShape(18.dp), color = bloom.pane, modifier = Modifier.fillMaxWidth()) {
+        Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp)) {
+            if (path.isEmpty()) Text(if (optional) UiText.folder_path_optional else UiText.folder_path, style = MaterialTheme.typography.bodyLarge, color = bloom.mute)
+            BasicTextField(
+                value = path,
+                onValueChange = onPath,
+                singleLine = true,
+                textStyle = MaterialTheme.typography.bodyLarge.copy(color = bloom.ink, fontFamily = FontFamily.Monospace),
+                cursorBrush = SolidColor(bloom.accent),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+    if (!online) Text(UiText.select_an_online_device, color = bloom.error)
+    val parent = parentFolder(path)
+    if (parent != path) BloomSelectPill("↑ $parent", false) { onPath(parent) }
+    if (online && (state.dirHostId == null || state.dirHostId == hostId) &&
+        state.dirPrefix == path && state.dirSuggestions.isNotEmpty()) {
+        Column(
+            modifier = Modifier.fillMaxWidth().heightIn(max = 170.dp).verticalScroll(rememberScrollState()),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
+        ) {
+            val dirs = state.dirSuggestions
+            dirs.forEachIndexed { idx, dir ->
+                Surface(
+                    onClick = { onPath(dir) },
+                    shape = bloomSplicedShape(idx, dirs.size, outer = 18.dp, inner = 5.dp),
+                    color = bloom.pane,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Icon(Icons.Rounded.Folder, contentDescription = null, modifier = Modifier.size(16.dp), tint = bloom.accent)
+                        Text(dir, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = bloom.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    }
+                }
             }
         }
     }
@@ -439,13 +512,6 @@ internal fun NewProjectDialog(
     }
 
     val online = state.connected && onlineHosts.any { it.id == hostId }
-    LaunchedEffect(path, hostId, online) {
-        if (online) {
-            kotlinx.coroutines.delay(120)
-            onListDirs(path, hostId)
-        }
-    }
-
     ModalBottomSheet(
         sheetState = androidx.compose.material3.rememberModalBottomSheetState(skipPartiallyExpanded = true),
         onDismissRequest = onDismiss,
@@ -463,8 +529,8 @@ internal fun NewProjectDialog(
             Text(
                 text = when {
                     folder == null -> UiText.new_project
-                    !folder.projectName.isNullOrBlank() -> "${UiText.new_workspace} · ${folder.projectName}"
-                    else -> UiText.new_workspace
+                    !folder.projectName.isNullOrBlank() -> "${UiText.new_conversation} · ${folder.projectName}"
+                    else -> UiText.new_conversation
                 },
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.SemiBold,
@@ -501,22 +567,7 @@ internal fun NewProjectDialog(
                     }
                 }
             }
-            Surface(shape = BloomShape(18.dp), color = bloom.pane, modifier = Modifier.fillMaxWidth()) {
-                Box(modifier = Modifier.padding(horizontal = 14.dp, vertical = 14.dp)) {
-                    if (path.isEmpty()) Text(UiText.folder_path, style = MaterialTheme.typography.bodyLarge, color = bloom.mute)
-                    BasicTextField(
-                        value = path,
-                        onValueChange = { path = it },
-                        singleLine = true,
-                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = bloom.ink, fontFamily = FontFamily.Monospace),
-                        cursorBrush = SolidColor(bloom.accent),
-                        modifier = Modifier.fillMaxWidth(),
-                    )
-                }
-            }
-            if (!online) Text(UiText.select_an_online_device, color = bloom.error)
-            val parent = parentFolder(path)
-            if (parent != path) BloomSelectPill("↑ $parent", false) { path = parent }
+            ChatFolder(state, hostId, path, online, optional = false, onListDirs) { path = it }
             val normalized = path.trim().replace('\\', '/').trimEnd('/')
             fun contains(host: String, path: String): Boolean {
                 val root = path.replace('\\', '/').trimEnd('/')
@@ -542,35 +593,6 @@ internal fun NewProjectDialog(
                     BloomSelectPill(UiText.retry, false) { onListDirs(path, hostId) }
                 }
             }
-            if (online && (state.dirHostId == null || state.dirHostId == hostId) &&
-                state.dirPrefix == path && state.dirSuggestions.isNotEmpty()) {
-                Column(
-                    modifier = Modifier.fillMaxWidth().heightIn(max = 170.dp).verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(3.dp),
-                ) {
-                    val dirs = state.dirSuggestions
-                    dirs.forEachIndexed { idx, dir ->
-                        Surface(
-                            onClick = {
-                                path = dir
-
-                            },
-                            shape = bloomSplicedShape(idx, dirs.size, outer = 18.dp, inner = 5.dp),
-                            color = bloom.pane,
-                            modifier = Modifier.fillMaxWidth(),
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            ) {
-                                Icon(Icons.Rounded.Folder, contentDescription = null, modifier = Modifier.size(16.dp), tint = bloom.accent)
-                                Text(dir, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace, color = bloom.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            }
-                        }
-                    }
-                }
-            }
             Row(
                 modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -594,7 +616,7 @@ internal fun NewProjectDialog(
                         if (onCreate(title, path.trim(), hostId, projectName.trim().takeIf { newProject }, targetProjectId)) onDismiss()
                     },
                     modifier = Modifier.weight(1.4f).height(48.dp),
-                ) { Text(if (folder == null) UiText.create_project else UiText.create_workspace, fontWeight = FontWeight.SemiBold) }
+                ) { Text(if (folder == null) UiText.create_project else UiText.start, fontWeight = FontWeight.SemiBold) }
             }
         }
     }

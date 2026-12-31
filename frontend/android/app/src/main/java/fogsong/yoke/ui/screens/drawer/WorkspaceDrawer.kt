@@ -103,14 +103,12 @@ import fogsong.yoke.data.model.RemoteSurfaceInfo
 import fogsong.yoke.data.model.RunState
 import fogsong.yoke.data.model.WorkspaceInfo
 import fogsong.yoke.logic.CenterClient
-import fogsong.yoke.ui.screens.permissions.PermissionEntryPoint
 import fogsong.yoke.ui.components.BloomActivityGlyph
 import fogsong.yoke.ui.components.BloomArtIcon
 import fogsong.yoke.ui.components.BloomUsagePanel
 import fogsong.yoke.ui.components.YokeLogo
 import fogsong.yoke.ui.components.classifyActivityPhase
 import fogsong.yoke.ui.screens.chat.components.BloomSheetDragHandle
-import fogsong.yoke.ui.screens.chat.components.BloomStartEntryCard
 import fogsong.yoke.ui.screens.chat.components.formatDate
 import fogsong.yoke.ui.screens.chat.components.formatRelativeTime
 import fogsong.yoke.ui.screens.surface.DeviceRoot
@@ -144,7 +142,6 @@ internal fun WorkspaceDrawerSheet(
     onCloseDrawer: () -> Unit = {},
     onOpenSurfaces: () -> Unit = {},
     onOpenSettings: () -> Unit,
-    onOpenPermissions: () -> Unit = {},
     onOpenBoard: (String) -> Unit,
     onPurgeArchived: (String?) -> Unit,
     onRenameProject: (String, String) -> Unit = { _, _ -> },
@@ -213,7 +210,6 @@ internal fun WorkspaceDrawerSheet(
     var showConversations by remember { mutableStateOf(true) }
     var showShelved by remember { mutableStateOf(false) }
     var showArchived by remember { mutableStateOf(false) }
-    var showStartMenu by remember { mutableStateOf(false) }
 
     var removal by remember { mutableStateOf<PendingRemoval?>(null) }
     removal?.let { RemovalConfirmation(it) { removal = null } }
@@ -227,9 +223,8 @@ internal fun WorkspaceDrawerSheet(
         val pid = activeWs?.projectLink?.projectId ?: return@remember null
         state.projects.firstOrNull { it.id == pid && it.taskProject && !it.isArchived }
     }
-    val activeHostMetrics = remember(state.hosts, activeWs?.hostId) {
-        state.hostById(activeWs?.hostId)?.metrics ?: state.hosts.firstOrNull { it.connected && it.metrics != null }?.metrics
-    }
+    val activeHost = state.hostById(activeWs?.hostId)
+    val useCenter = activeWs == null || activeWs.hostId == "local" || activeHost?.type == "local"
 
     Surface(
         modifier = Modifier.fillMaxSize(),
@@ -292,8 +287,6 @@ internal fun WorkspaceDrawerSheet(
                 )
             }
 
-            PermissionEntryPoint(state, onOpenPermissions)
-
             // 2. 1:1 Synchronized Horizontal Swipe Body across the 5 embedded panels.
             // Keep active + both circular neighbors mounted with stable key(slotIndex) so rolling
             // in either direction runs at locked frame rate with zero mid-drag LazyColumn rebuilds.
@@ -354,8 +347,6 @@ internal fun WorkspaceDrawerSheet(
                                         activeWorkspaceId = activeWorkspaceId,
                                         searchQuery = searchQuery,
                                         onSearchQueryChange = { searchQuery = it },
-                                        showStartMenu = showStartMenu,
-                                        onToggleStartMenu = { showStartMenu = !showStartMenu },
                                         conversations = conversations,
                                         activeProjects = activeProjects,
                                         shelvedProjects = shelvedProjects,
@@ -459,11 +450,11 @@ internal fun WorkspaceDrawerSheet(
 
             // 3. Persistent Unrolling Ring-to-Bar CPU / Mem / Quota `BloomUsagePanel`
             BloomUsagePanel(
-                hostQuota = state.hostById(activeWs?.hostId)?.quota.orEmpty(),
-                status = state.systemStatus,
-                activeMetrics = activeHostMetrics,
-                accounts = state.accounts,
-                defaultAccount = state.defaultAccount,
+                hostQuota = activeHost?.quota.orEmpty(),
+                status = state.systemStatus.takeIf { useCenter && state.connected },
+                activeMetrics = activeHost?.takeIf { state.connected && it.connected }?.metrics,
+                accounts = if (useCenter) state.accounts else activeHost?.accounts.orEmpty(),
+                defaultAccount = if (useCenter) state.defaultAccount else activeHost?.defaultAccount,
                 onSetDefaultAccount = onSetDefaultAccount,
                 modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
             )
@@ -616,8 +607,6 @@ private fun DrawerSessionsBody(
     activeWorkspaceId: String?,
     searchQuery: String,
     onSearchQueryChange: (String) -> Unit,
-    showStartMenu: Boolean,
-    onToggleStartMenu: () -> Unit,
     conversations: List<WorkspaceInfo>,
     activeProjects: List<ProjectInfo>,
     shelvedProjects: List<ProjectInfo>,
@@ -646,7 +635,6 @@ private fun DrawerSessionsBody(
 ) {
     val bloom = LocalBloomColors.current
     Column(Modifier.fillMaxSize()) {
-        // Inline Search bar (`BasicTextField`) + `46dp` `17dp`-radius `--accent` `+` Start button
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -686,56 +674,21 @@ private fun DrawerSessionsBody(
                 }
             }
 
-            val createInteraction = remember { MutableInteractionSource() }
-            val plusRotate by animateFloatAsState(
-                targetValue = if (showStartMenu) 45f else 0f,
-                animationSpec = tween(260, easing = BloomEase),
-                label = "create_rot",
-            )
+            IconButton(
+                onClick = onNewProject,
+                modifier = Modifier.size(44.dp).semantics { contentDescription = UiText.new_project },
+            ) {
+                BloomArtIcon("project", size = 21.dp, tint = bloom.dim)
+            }
             Surface(
-                onClick = onToggleStartMenu,
-                interactionSource = createInteraction,
-                shape = BloomShape(17.dp),
+                onClick = { onNewChat(null) },
+                shape = BloomShape(16.dp),
                 color = bloom.accent,
-                contentColor = bloom.on,
-                modifier = Modifier.size(46.dp).bloomPressScale(createInteraction, 0.90f),
+                modifier = Modifier.size(44.dp).semantics { contentDescription = UiText.new_conversation },
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    BloomArtIcon("add", size = 23.dp, tint = bloom.on, modifier = Modifier.rotate(plusRotate))
+                    BloomArtIcon("add", size = 22.dp, tint = bloom.on)
                 }
-            }
-        }
-
-        AnimatedVisibility(
-            visible = showStartMenu,
-            enter = expandVertically(tween(260, easing = BloomUnrollEase), expandFrom = Alignment.Top) + fadeIn(tween(180)),
-            exit = shrinkVertically(tween(180, easing = BloomUnrollEase), shrinkTowards = Alignment.Top) + fadeOut(tween(120)),
-        ) {
-            Column(
-                modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
-                verticalArrangement = Arrangement.spacedBy(3.dp),
-            ) {
-                BloomStartEntryCard(
-                    shape = BloomShape(topStart = 22.dp, topEnd = 22.dp, bottomStart = 6.dp, bottomEnd = 6.dp),
-                    iconName = "conversation",
-                    title = UiText.new_conversation,
-                    subtitle = UiText.chat_without_a_folder,
-                    onClick = { onToggleStartMenu(); onNewChat(null) },
-                )
-                BloomStartEntryCard(
-                    shape = BloomShape(6.dp),
-                    iconName = "folder_open",
-                    title = UiText.new_workspace,
-                    subtitle = UiText.work_in_a_folder_on_a_device,
-                    onClick = { onToggleStartMenu(); onNewFolder(FolderStart()) },
-                )
-                BloomStartEntryCard(
-                    shape = BloomShape(topStart = 6.dp, topEnd = 6.dp, bottomStart = 22.dp, bottomEnd = 22.dp),
-                    iconName = "project",
-                    title = UiText.new_project,
-                    subtitle = UiText.share_a_board_and_notes_across_sessions,
-                    onClick = { onToggleStartMenu(); onNewProject() },
-                )
             }
         }
 
@@ -833,15 +786,13 @@ private fun DrawerSessionsBody(
                                     Text("${conversations.size}", fontSize = 11.sp, color = bloom.dim)
                                 }
                             }
-                            IconButton(onClick = { onNewChat(null) }, modifier = Modifier.size(30.dp)) {
-                                BloomArtIcon("add", size = 18.dp, tint = bloom.dim)
-                            }
+
                         }
                     }
                     if (showConversations) {
                         items(conversations, key = { "conv_${it.id}" }) { ws ->
                             val host = state.hostById(ws.hostId)
-                            val subtitle = (host?.label ?: ws.hostId) + if (!state.connected || host?.connected == false) UiText.offline_label else ""
+                            val subtitle = if (!state.connected || host?.connected == false) UiText.offline else null
                             BloomConversationPill(
                                 ws = ws,
                                 subtitle = subtitle,
@@ -1058,7 +1009,7 @@ private fun BloomConversationPill(
         color = if (selected) bloom.sel else Color.Transparent,
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 50.dp)
+            .heightIn(min = if (subtitle.isNullOrBlank()) 44.dp else 50.dp)
             .bloomPressScale(interaction, 0.97f)
             .clip(shape)
             .combinedClickable(

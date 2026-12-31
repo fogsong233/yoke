@@ -129,7 +129,6 @@ internal fun ChatComposer(
     memberAgent: AgentInfo? = null,
     recipientId: String? = null,
     onSelectRecipient: (String?) -> Unit = {},
-    sending: Boolean,
     expanded: Boolean = false,
     onExpandedChange: (Boolean) -> Unit = {},
     onRefreshFab: () -> Unit = {},
@@ -484,7 +483,7 @@ internal fun ChatComposer(
                                     )
                                 }
 
-                                val canSend = hasContent && !sending && (recipientId == null || selected != null)
+                                val canSend = hasContent && (recipientId == null || selected != null)
                                 if (busy) {
                                     ComposerAction("queue", UiText.queue_send_after_the_current_response,
                                         if (canSend) bloom.ink.copy(alpha = .08f) else Color.Transparent,

@@ -8,16 +8,14 @@ import kotlin.math.sign
 /**
  * Five-slot cyclic ring of panels embedded in the workspace drawer.
  * Centered around [SESSIONS] (0):
- * - Immediate left (`-1`, index 4): [FILES]
- * - Immediate right (`+1`, index 1): [DOWNLOADS]
- * - Adjacent pairs: `CHANGES` (3) <-> `FILES` (4) <-> `SESSIONS` (0) <-> `DOWNLOADS` (1) <-> `DEVICES` (2)
+ * - Devices, Downloads, Sessions, Files, Changes from left to right.
  */
 internal enum class DrawerMode(val index: Int, val iconName: String) {
     SESSIONS(0, "chat_bubble"),
-    DOWNLOADS(1, "download"),
-    DEVICES(2, "devices"),
-    CHANGES(3, "changes"),
-    FILES(4, "folder_open");
+    FILES(1, "folder_open"),
+    CHANGES(2, "changes"),
+    DEVICES(3, "devices"),
+    DOWNLOADS(4, "download");
 
     companion object {
         const val SLOT_COUNT: Int = 5

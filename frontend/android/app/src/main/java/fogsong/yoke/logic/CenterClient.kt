@@ -1201,6 +1201,7 @@ internal class CenterClient(
     suspend fun sendDraft(
         wsId: String, content: String, quote: JSONObject? = null, deliveryMode: String? = null,
         target: String? = null,
+        stableId: String = UUID.randomUUID().toString(),
         upload: suspend () -> List<MessageImage>? = { emptyList() },
     ): Boolean {
         val connection = socket
@@ -1216,7 +1217,7 @@ internal class CenterClient(
         if (!available()) return false
         val images = upload() ?: return false
         if (!available()) return false
-        val clientId = if (needsSendAck(wsId)) UUID.randomUUID().toString() else null
+        val clientId = if (needsSendAck(wsId)) stableId else null
         val key = clientId ?: "echo:$wsId"
         // Local project plugins publish a system result instead of echoing the
         // command. Supply the request ID ourselves so only its result can confirm it.
@@ -1225,7 +1226,7 @@ internal class CenterClient(
             state.value.pluginStates[wsId]?.commands?.any { command ->
                 content.trimStart().drop(1).takeWhile { !it.isWhitespace() } == command.name
             } == true
-        ) UUID.randomUUID().toString() else null
+        ) stableId else null
         val pending = when {
             clientId != null -> PendingSend(wsId)
             pluginId != null -> PendingSend(wsId) { it.kind == "system" && it.id == "plugin:$pluginId" && it.status == MessageStatus.DONE }

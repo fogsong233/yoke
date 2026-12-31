@@ -161,6 +161,22 @@ internal class CenterCookieJar(
         return cookies.joinToString("; ") { "${it.name}=${it.value}" }
     }
 
+    /** Scope local recovery data to this login without exposing a credential to the UI. */
+    @Synchronized
+    fun outboxSession(origin: String): String? {
+        val url = origin.toHttpUrlOrNull() ?: return null
+        val sessions = loadForRequest(url).filter { isSessionCookieName(it.name) }.sortedBy { it.name }
+        if (sessions.isEmpty()) return null
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        sessions.forEach {
+            digest.update(it.name.toByteArray())
+            digest.update(0)
+            digest.update(it.value.toByteArray())
+            digest.update(0)
+        }
+        return java.util.Base64.getEncoder().encodeToString(digest.digest())
+    }
+
     @Synchronized
     fun hasSessionCookie(origin: String): Boolean {
         val url = origin.toHttpUrlOrNull() ?: return false

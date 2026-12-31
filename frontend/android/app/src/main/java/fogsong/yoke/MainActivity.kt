@@ -60,7 +60,7 @@ import fogsong.yoke.ui.screens.stage.StagePane
 import fogsong.yoke.ui.screens.stage.StageSide
 import fogsong.yoke.ui.screens.stage.StageStateController
 import fogsong.yoke.ui.screens.stage.StageStore
-import fogsong.yoke.ui.screens.permissions.PermissionSheet
+import fogsong.yoke.ui.screens.permissions.PermissionPrompt
 import fogsong.yoke.ui.screens.stage.StageTab
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SnackbarHost
@@ -82,7 +82,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
 import fogsong.yoke.app.NativeAppContainer
 import fogsong.yoke.app.singleViewModelFactory
-import fogsong.yoke.data.model.MessageImage
 import fogsong.yoke.data.model.resolveViewTitle
 import fogsong.yoke.logic.FileTargetResolver
 import fogsong.yoke.logic.ResolvedFileTarget
@@ -263,7 +262,6 @@ internal class MainActivity : ComponentActivity() {
                         }
                         else -> {
                             var showLookSheet by remember { mutableStateOf(false) }
-                            var showPermissions by remember(centerAddress?.origin) { mutableStateOf(false) }
                             var highlight by remember { mutableStateOf<HighlightTarget?>(null) }
                             LaunchedEffect(activeWorkspaceId) {
                                 if (highlight?.messageFor(activeWorkspaceId) == null) highlight = null
@@ -342,7 +340,7 @@ internal class MainActivity : ComponentActivity() {
                                 drawerState = drawerState,
                                 rotaryController = rotaryController,
                                 gesturesEnabled = !drawerGesturesBlocked &&
-                                    !showLookSheet && !showPermissions && !uiState.showNewChat && !uiState.showNewProject,
+                                    !showLookSheet && !uiState.showNewChat && !uiState.showNewProject,
                                 drawerContent = { closeDrawer, isTablet ->
                                     WorkspaceDrawerSheet(
                                         state = centerState,
@@ -384,7 +382,6 @@ internal class MainActivity : ComponentActivity() {
                                         onOpenAppearance = {
                                             showLookSheet = true
                                         },
-                                        onOpenPermissions = { showPermissions = true },
                                         onCloseDrawer = closeDrawer,
                                         onOpenSurfaces = {
                                             rotaryController.selectMode(DrawerMode.DEVICES)
@@ -436,7 +433,7 @@ internal class MainActivity : ComponentActivity() {
                                         onRestoreWorkspace = centerClient::unarchiveWorkspace,
                                         onDeleteWorkspace = centerClient::deleteWorkspace,
                                         onSetReporting = centerClient::setReporting,
-                                        onSetDefaultAccount = { acc -> centerClient.setDefaultAccount(acc) },
+                                        onSetDefaultAccount = { acc -> centerClient.setDefaultAccount(acc, currentWs?.hostId) },
                                     )
                                 },
                                 chatContent = { openDrawer, _ ->
@@ -446,6 +443,7 @@ internal class MainActivity : ComponentActivity() {
                                         prefs = prefs,
                                         imageLoader = imageLoader,
                                         draftText = draftText,
+                                        onDraftSubmitted = { draftText = "" },
                                         recipientFor = viewModel::recipientFor,
                                         saveRecipient = viewModel::saveRecipient,
                                         highlightTarget = highlight,
@@ -455,7 +453,6 @@ internal class MainActivity : ComponentActivity() {
                                             viewModel.saveDraft(activeWorkspaceId, next)
                                         },
                                         onOpenDrawer = openDrawer,
-                                        onOpenPermissions = { showPermissions = true },
                                         onOpenBoard = { pid ->
                                             val projName = centerState.projectById(pid)?.name ?: UiText.project_board
                                             stageController.openTab(activeWorkspaceId, StageTab.Board(pid, projName), focusStageOnMobile = true)
@@ -497,10 +494,6 @@ internal class MainActivity : ComponentActivity() {
                                         stageTabCount = activeStageState.tabs.size,
                                         managePluginViewInStage = true,
                                         onOpenWorkspace = { wsId -> viewModel.selectWorkspace(wsId) },
-                                        onOpenSurfaces = {
-                                            rotaryController.selectMode(DrawerMode.DEVICES)
-                                            openDrawer()
-                                        },
                                         onNewChat = { viewModel.openNewChat(null) },
                                         onNewProject = viewModel::openNewProject,
                                         onLoadOlder = { wsId, before -> centerClient.loadMessages(wsId, before) },
@@ -511,19 +504,9 @@ internal class MainActivity : ComponentActivity() {
                                         onLoadMessageDetails = centerClient::loadMessageDetails,
                                         onLoadSubagentEvents = centerClient::loadSubagentEvents,
                                         onCancelSubagent = centerClient::cancelSubagent,
-                                        onSendMessage = { ws, text, atts, quote, mode, recipient ->
-                                            centerClient.sendDraft(ws.id, text, quote, mode, recipient) {
-                                                val uploaded = ArrayList<MessageImage>()
-                                                for (att in atts) {
-                                                    val res = centerClient.uploadImage(this@MainActivity, att.uri, att.name)
-                                                    val img = res.getOrNull() ?: run {
-                                                        toast(res.exceptionOrNull()?.message ?: UiText.image_upload_failed)
-                                                        return@sendDraft null
-                                                    }
-                                                    uploaded.add(img)
-                                                }
-                                                uploaded
-                                            }
+                                        outbox = app.outbox,
+                                        outboxSession = remember(centerState.centerOrigin, centerState.initCount) {
+                                            centerState.centerOrigin?.let(app.cookieJar::outboxSession)
                                         },
                                         onPluginRequest = centerClient::sendJson,
                                         pluginReplies = centerClient.pluginReplies,
@@ -643,9 +626,6 @@ internal class MainActivity : ComponentActivity() {
                                     }
                                 },
                             )
-                            if (showPermissions) {
-                                PermissionSheet(centerState, centerClient) { showPermissions = false }
-                            }
                             if (showLookSheet) {
                                 BloomLookSheet(
                                     prefs = prefs,
@@ -677,6 +657,13 @@ internal class MainActivity : ComponentActivity() {
                     NewChatDialog(
                         state = centerState,
                         defaultProjectId = uiState.newChatProjectId,
+                        onListDirs = { prefix, hId -> centerClient.listDirs(prefix, hId) },
+                        onCreateInFolder = { name, path, hId ->
+                            viewModel.expectCreation(
+                                CreationTarget(name, hId, false),
+                                centerClient.createWorkspace(name, path, hId, null, null),
+                            )
+                        },
                         onRefresh = centerClient::refreshModels,
                         onCreate = { name, hId, model, pId, effort ->
                             viewModel.expectCreation(CreationTarget(name, hId, true, pId),
@@ -700,6 +687,7 @@ internal class MainActivity : ComponentActivity() {
                         onDismiss = viewModel::dismissNewProject,
                     )
                 }
+                if (consentPrompt == null) PermissionPrompt(lifecycle, centerClient, app.permissionPrompts)
             }
         }
 

@@ -30,9 +30,12 @@ import fogsong.yoke.data.auth.CenterCookieJar
 import fogsong.yoke.data.auth.SessionCipher
 import fogsong.yoke.logic.CenterClient
 import fogsong.yoke.ui.screens.chat.ChatScreen
+import fogsong.yoke.ui.screens.chat.ChatOutbox
 import fogsong.yoke.ui.screens.surface.deviceRoots
 import fogsong.yoke.ui.screens.chat.presenceAgents
-import fogsong.yoke.ui.screens.chat.presenceLabels
+import fogsong.yoke.ui.screens.chat.presence
+import fogsong.yoke.ui.screens.chat.ChatPresence
+import fogsong.yoke.ui.screens.chat.BloomChatHeader
 import fogsong.yoke.ui.screens.chat.livePhase
 import fogsong.yoke.ui.components.bloomSheetScroll
 import fogsong.yoke.ui.screens.chat.additionalAgents
@@ -446,8 +449,8 @@ class BloomRenderTest {
         val waiting = agent.copy(id = "idle", state = RunState.WAITING)
         val thread = ws.copy(agents = listOf(waiting, active))
         assertEquals(listOf(active), thread.presenceAgents())
-        assertEquals(listOf("Working", "Waiting", agent.model), thread.presenceLabels(null, true))
-        assertEquals(listOf(agent.model), ws.presenceLabels(null, true))
+        assertEquals(ChatPresence(agent.model, listOf("Working", "Waiting")), thread.presence(null, true))
+        assertEquals(ChatPresence(agent.model, listOf()), ws.presence(null, true))
         val host = state.copy(workspaces = listOf(ws.copy(cwd = "/repo"), ws.copy(id = "folder", cwd = "/folder"),
             ws.copy(id = "other", hostId = "other"), ws.copy(id = "task", task = true)))
         assertEquals(setOf("folder", "p"), host.deviceRoots("pc").filterNot { it.device }.map { it.id }.toSet())
@@ -466,12 +469,58 @@ class BloomRenderTest {
         assertTrue(host.copy(workspaces = emptyList()).deviceRoots("pc").none { it.device })
     }
 
+    @Test fun expandedBannerTitleCollapsesOnSingleTap() {
+        draw(null, after = { view ->
+            repeat(2) { index ->
+                val center = drawerTextNodes(view).getValue("Skill").center
+                press(view, center.x, center.y)
+                settleLayout(view)
+                assertEquals(index == 0, drawerTextNodes(view).keys.any { "More detail" in it })
+            }
+        }) {
+            fogsong.yoke.ui.screens.chat.components.BannerItem(
+                StreamEvent("notice", "First line\nMore detail", level = NoticeLevel.SKILL),
+            )
+        }
+    }
+
+    @Test fun chatHeaderShowsModelAndStateOnTheFirstFrameAfterReturning() {
+        val active = ws.copy(agents = listOf(agent.copy(model = "Model A", busy = true)))
+        val other = ws.copy(id = "other", agents = listOf(agent.copy(model = "Model B", busy = false, state = RunState.IDLE)))
+        val shown = androidx.compose.runtime.mutableStateOf(active)
+        draw(null, after = { view ->
+            fun checkFrame(expected: String, absent: String, working: Boolean) {
+                settleLayout(view, frames = 2)
+                val labels = drawerTextNodes(view)
+                assertTrue(labels.toString(), expected in labels)
+                assertFalse(absent in labels)
+                assertEquals(working, "Working" in labels)
+            }
+            repeat(3) {
+                checkFrame("Model A", "Model B", true)
+                shown.value = other
+                checkFrame("Model B", "Model A", false)
+                shown.value = active
+            }
+            checkFrame("Model A", "Model B", true)
+            shadowOf(Looper.getMainLooper()).idleFor(2700, TimeUnit.MILLISECONDS)
+            checkFrame("Model A", "Model B", true)
+        }) {
+            BloomChatHeader(
+                state = state, workspace = shown.value, hostConnected = true,
+                member = null, onOpenDrawer = {}, onOpenAgents = {}, onOpenBoard = {},
+                onOpenSentMessages = {}, onOpenStage = {}, stageTabCount = 0,
+                onTaskSearch = {}, onUpgrade = {}, onArchive = {}, viewMode = null, onViewMode = {},
+            )
+        }
+    }
+
     @Test fun headerCountsExtraAgentsAndKeepsModel() {
         val thread = ws.copy(agents = List(5) { agent.copy(id = it.toString(), busy = true) })
         assertEquals(2, thread.additionalAgents())
         assertEquals(3, thread.presenceAgents().size)
-        assertEquals(listOf("5 working", agent.model), thread.presenceLabels(null, true))
-        assertEquals(listOf("Offline", agent.model), thread.presenceLabels(null, false))
+        assertEquals(ChatPresence(agent.model, listOf("5 working")), thread.presence(null, true))
+        assertEquals(ChatPresence(agent.model, listOf("Offline")), thread.presence(null, false))
     }
 
     @Test fun boardNarrowTabs() = draw("board") {
@@ -507,6 +556,7 @@ class BloomRenderTest {
         draw("drawerDevices", after = { view ->
             val nodes = drawerTextNodes(view)
             assertTrue(nodes.keys.containsAll(listOf("Studio", "Phone", UiText.offline)))
+            assertFalse(nodes.keys.any { it == "pc" || it == "mobile" })
             assertFalse(state.workspaces.any { it.name in nodes })
             for (label in listOf("Desktop", UiText.browse_files)) {
                 val center = nodes.getValue(label).center
@@ -575,6 +625,31 @@ class BloomRenderTest {
         }
     }
 
+    @Test fun drawerQuotaDoesNotSubstituteCenterMetricsOrAccountsForRemoteDevice() {
+        val remote = state.hosts.single().copy(metrics = null, accounts = listOf("remote-account"))
+        val center = SystemStatus(cpuUsage = 67.0, quota = listOf(QuotaEntry("Codex", fiveHour = QuotaWindow(.54, 0))))
+        val snapshot = state.copy(hosts = listOf(remote), accounts = listOf("center-account"), systemStatus = center)
+        var account: String? = null
+        draw(null, after = { view ->
+            press(view, 310f, 1530f)
+            settleLayout(view)
+            val labels = drawerTextNodes(view)
+            assertFalse("67%" in labels || "54%" in labels || "center-account" in labels)
+            val option = labels.getValue("remote-account").center
+            press(view, option.x, option.y)
+            settleLayout(view)
+            assertEquals("remote-account", account)
+        }) {
+            BloomExpressiveTheme(AppearancePrefs(tone = BloomTone.MONO), false) {
+                BloomDrawer(androidx.compose.runtime.remember { BloomDrawerState().apply { drag(1f) } }, true, {
+                    WorkspaceDrawerSheet(snapshot, "w", emptyList(),
+                        onSelectWorkspace = {}, onNewChat = {}, onNewProject = {}, onNewFolder = {},
+                        onOpenSettings = {}, onOpenBoard = {}, onPurgeArchived = {}, onSetDefaultAccount = { account = it })
+                }) { Box(Modifier.fillMaxSize().background(LocalBloomColors.current.pane)) }
+            }
+        }
+    }
+
     @Test fun drawerQuotaTracksShareBothEdges() {
         val host = state.hosts.single().copy(
             metrics = DeviceMetrics(32.0, 34_000_000_000, 29_240_000_000),
@@ -633,7 +708,7 @@ class BloomRenderTest {
     }) {
         Column(Modifier.fillMaxSize().background(LocalBloomColors.current.bg)) {
             val running = ws.copy(agents = listOf(agent.copy(busy = true)))
-            ChatComposer(running, state, "Review the changes", emptyList(), null, sending = false, expanded = true,
+            ChatComposer(running, state, "Review the changes", emptyList(), null, expanded = true,
                 onDraftChange = {}, onClearQuote = {}, onPickImages = {}, onRemoveAttachment = {},
                 onSend = {}, onSteer = {}, onStop = {})
             Spacer(Modifier.weight(1f))
@@ -708,7 +783,7 @@ class BloomRenderTest {
                 androidx.compose.ui.platform.LocalSoftwareKeyboardController provides keyboard,
             ) {
                 Box(Modifier.fillMaxSize().background(LocalBloomColors.current.pane), contentAlignment = androidx.compose.ui.Alignment.BottomEnd) {
-                    ChatComposer(ws, state, "", emptyList(), null, sending = false, expanded = open.value,
+                    ChatComposer(ws, state, "", emptyList(), null, expanded = open.value,
                         onExpandedChange = { open.value = it }, onDraftChange = {}, onClearQuote = {},
                         onPickImages = {}, onRemoveAttachment = {}, onSend = {}, onSteer = {}, onStop = {})
                 }
@@ -737,7 +812,7 @@ class BloomRenderTest {
             assertEquals("/review my file", draft.value)
         }) {
             Box(Modifier.fillMaxSize(), contentAlignment = androidx.compose.ui.Alignment.BottomEnd) {
-                ChatComposer(ws, commands, draft.value, emptyList(), null, sending = false, expanded = true,
+                ChatComposer(ws, commands, draft.value, emptyList(), null, expanded = true,
                     onExpandedChange = {}, onDraftChange = { draft.value = it }, onClearQuote = {},
                     onPickImages = {}, onRemoveAttachment = {}, onSend = {}, onSteer = {}, onStop = {})
             }
@@ -1179,7 +1254,7 @@ class BloomRenderTest {
             assertEquals(null, recipient.value)
         }) {
             Box(Modifier.fillMaxSize().background(LocalBloomColors.current.pane)) {
-                ChatComposer(workspace, state, draft.value, emptyList(), null, sending = false, expanded = true,
+                ChatComposer(workspace, state, draft.value, emptyList(), null, expanded = true,
                     recipientId = recipient.value, onSelectRecipient = { recipient.value = it },
                     onDraftChange = { draft.value = it }, onClearQuote = {}, onPickImages = {},
                     onRemoveAttachment = {}, onSend = {}, onSteer = {}, onStop = {})
@@ -1191,7 +1266,7 @@ class BloomRenderTest {
         Column(Modifier.fillMaxSize().background(LocalBloomColors.current.pane)) {
             MarkdownView("**Release** · `android-v0.8.0` and `main`\n\n1. `Project Plugin` and `<repo>/.yoke/plugin.toml`",
                 Modifier.padding(17.dp))
-            ChatComposer(ws, state, "", emptyList(), null, sending = false, expanded = true,
+            ChatComposer(ws, state, "", emptyList(), null, expanded = true,
                 onDraftChange = {}, onClearQuote = {}, onPickImages = {}, onRemoveAttachment = {},
                 onSend = {}, onSteer = {}, onStop = {})
         }
@@ -1354,17 +1429,17 @@ class BloomRenderTest {
             rotary.endWheelDrag(0f)
             rotary.startWheelDrag()
             rotary.onWheelDragDelta(-5f)
-            assertEquals(listOf(DrawerMode.DOWNLOADS), feedback)
+            assertEquals(listOf(DrawerMode.FILES), feedback)
             rotary.endWheelDrag(-600f)
             rotary.startWheelDrag()
             rotary.onWheelDragDelta(2f)
             rotary.cancelWheelDrag()
-            rotary.selectMode(DrawerMode.FILES, withHaptic = false)
+            rotary.selectMode(DrawerMode.DOWNLOADS, withHaptic = false)
             rotary.startWheelDrag()
             rotary.onWheelDragDelta(17f)
             rotary.endWheelDrag(900f)
             settleLayout(view)
-            assertEquals(listOf(DrawerMode.DOWNLOADS, DrawerMode.SESSIONS, DrawerMode.SESSIONS), feedback)
+            assertEquals(listOf(DrawerMode.FILES, DrawerMode.SESSIONS, DrawerMode.SESSIONS), feedback)
         }) {
             val scope = androidx.compose.runtime.rememberCoroutineScope()
             rotary = androidx.compose.runtime.remember {
@@ -1752,9 +1827,9 @@ class BloomRenderTest {
         }
     }
 
-    @Test fun sendKeepsDraftOnFailureAndProtectsEditsMadeBeforeAcknowledgement() {
+    @Test fun sendClearsImmediatelyAndProtectsEditsAcrossFailureAndAcknowledgement() {
         val draft = androidx.compose.runtime.mutableStateOf("first")
-        val responses = List(3) { kotlinx.coroutines.CompletableDeferred<Boolean>() }
+        val responses = List(4) { kotlinx.coroutines.CompletableDeferred<Boolean>() }
         val sent = mutableListOf<String>()
         draw(null, after = { view ->
             fun submit() {
@@ -1763,19 +1838,35 @@ class BloomRenderTest {
             }
             submit()
             assertEquals(listOf("first"), sent)
-            responses[0].complete(false)
+            assertEquals("", draft.value)
+            assertTrue(UiText.sending in drawerTextNodes(view))
+            draft.value = "second"
             settleLayout(view)
-            assertEquals("first", draft.value)
             submit()
+            assertEquals("", draft.value)
             draft.value = "next draft"
             settleLayout(view)
+            responses[0].complete(false)
+            settleLayout(view)
+            assertEquals(listOf("first", "second"), sent)
+            assertEquals("next draft", draft.value)
             responses[1].complete(true)
             settleLayout(view)
             assertEquals("next draft", draft.value)
-            submit()
+            val retry = drawerTextNodes(view).getValue(UiText.retry).center
+            press(view, retry.x, retry.y)
+            settleLayout(view)
+            assertEquals(listOf("first", "second", "first"), sent)
+            assertEquals("next draft", draft.value)
             responses[2].complete(true)
             settleLayout(view)
-            assertEquals(listOf("first", "first", "next draft"), sent)
+            assertFalse(UiText.sending in drawerTextNodes(view))
+            assertFalse(UiText.retry in drawerTextNodes(view))
+            submit()
+            assertEquals("", draft.value)
+            responses[3].complete(true)
+            settleLayout(view)
+            assertEquals(listOf("first", "second", "first", "next draft"), sent)
             assertEquals("", draft.value)
         }) {
             chatFixture(ws.copy(messagesLoaded = true), draft.value, { draft.value = it }, send = {
@@ -1887,11 +1978,13 @@ class BloomRenderTest {
         val loader = androidx.compose.runtime.remember {
             ImageLoader(org.robolectric.RuntimeEnvironment.getApplication(), { okhttp3.OkHttpClient() }, { null })
         }
-        ChatScreen(state, thread, AppearancePrefs(), loader, draft, onDraftChange = change, onOpenDrawer = {},
+        val scope = androidx.compose.runtime.rememberCoroutineScope()
+        val outbox = androidx.compose.runtime.remember { ChatOutbox(scope) { item, _ -> send(item.draft.text) } }
+        ChatScreen(state, thread, AppearancePrefs(), loader, draft, onDraftChange = change, onDraftSubmitted = { change("") }, onOpenDrawer = {},
             onOpenBoard = {}, onOpenFiles = { _, _, _ -> }, onNewChat = {}, onNewProject = {},
             onLoadOlder = { _, before -> older(before) }, onRefreshMessages = {}, onLoadMessageDetails = { _, _ -> },
             onLoadSubagentEvents = { _, _, _ -> }, onCancelSubagent = { _, _, _ -> },
-            onSendMessage = { _, text, _, _, _, _ -> send(text) }, onForwardMessage = { _, _, _ -> },
+            outbox = outbox, onForwardMessage = { _, _, _ -> },
             onAddAgent = { _, _, _, _, _, _ -> }, onRemoveAgent = { _, _ -> }, onClearContext = { _, _ -> },
             onGrantSearch = { _, _, _ -> }, onCancelSearch = {}, onRetrySearch = {}, onOpenShared = { _, _ -> },
             onExtractImages = { _, _, _ -> }, onAgentCommand = { _, _, _ -> }, onRefreshModels = {},

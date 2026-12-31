@@ -6,7 +6,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AdminPanelSettings
 import androidx.compose.material.icons.rounded.ArrowDropDown
-import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -20,6 +19,8 @@ import fogsong.yoke.data.model.*
 import fogsong.yoke.logic.CenterClient
 import fogsong.yoke.ui.components.BloomSelectPill
 import fogsong.yoke.ui.screens.chat.components.BloomSheetDragHandle
+import fogsong.yoke.ui.theme.SettingsGroupCard
+import fogsong.yoke.ui.theme.SettingsNavRow
 import fogsong.yoke.ui.theme.BloomShape
 import fogsong.yoke.ui.theme.LocalBloomColors
 import kotlinx.coroutines.delay
@@ -27,7 +28,6 @@ import java.text.DateFormat
 import java.util.Date
 
 private fun label(zh: String, en: String) = if (UiText.chinese) zh else en
-private val permissionsTitle get() = label("Agent 权限", "Agent permissions")
 private val pendingTitle get() = label("待审批", "Pending")
 private val activeTitle get() = label("临时授权", "Active grants")
 private val rulesTitle get() = label("权限策略", "Rules")
@@ -66,29 +66,19 @@ private fun AccessScope.title(state: CenterUiState) = listOfNotNull(
 ).joinToString("  /  ")
 
 @Composable
-internal fun PermissionEntryPoint(state: CenterUiState, open: () -> Unit, pendingOnly: Boolean = false) {
+internal fun AgentPermissionsRow(client: CenterClient) {
+    val state by client.state.collectAsState()
+    var open by remember(state.centerOrigin) { mutableStateOf(false) }
     val count = state.permissions?.pending?.size ?: 0
-    if (pendingOnly && count == 0) return
-    val bloom = LocalBloomColors.current
-    Surface(
-        onClick = open,
-        color = if (count > 0) bloom.accent.copy(alpha = 0.1f) else bloom.pane,
-        shape = BloomShape(14.dp),
-        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
-    ) {
-        Row(
-            Modifier.heightIn(min = 44.dp).padding(horizontal = 12.dp, vertical = 6.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(Icons.Rounded.AdminPanelSettings, null, tint = bloom.accent)
-            Text(permissionsTitle, Modifier.weight(1f), style = MaterialTheme.typography.labelLarge, color = bloom.ink)
-            if (count > 0) {
-                Text("$count $pendingTitle", color = bloom.accent, fontWeight = FontWeight.Bold)
-            }
-            Icon(Icons.Rounded.ChevronRight, null, tint = bloom.dim)
-        }
+    SettingsGroupCard {
+        SettingsNavRow(
+            icon = Icons.Rounded.AdminPanelSettings,
+            title = UiText.agent_permissions,
+            summary = if (count > 0) UiText.pending_permissions(count) else UiText.agent_permission_summary,
+            onClick = { open = true },
+        )
     }
+    if (open) PermissionSheet(state, client) { open = false }
 }
 
 private enum class Section { ACCESS, RULES }
@@ -206,7 +196,7 @@ private fun RuleEditor(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-internal fun PermissionSheet(state: CenterUiState, client: CenterClient, dismiss: () -> Unit) {
+private fun PermissionSheet(state: CenterUiState, client: CenterClient, dismiss: () -> Unit) {
     val bloom = LocalBloomColors.current
     var section by remember { mutableStateOf(Section.ACCESS) }
     val snapshot = state.permissions
@@ -220,7 +210,7 @@ internal fun PermissionSheet(state: CenterUiState, client: CenterClient, dismiss
     ) {
         Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(permissionsTitle, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, color = bloom.ink)
+                Text(UiText.agent_permissions, Modifier.weight(1f), style = MaterialTheme.typography.titleLarge, color = bloom.ink)
                 IconButton(enabled = state.connected, onClick = { client.refreshPermissions() }) {
                     Icon(Icons.Rounded.Refresh, label("刷新权限", "Refresh permissions"), tint = bloom.accent)
                 }
@@ -288,6 +278,15 @@ internal fun PermissionSheet(state: CenterUiState, client: CenterClient, dismiss
     }
 }
 
+@Composable
+internal fun AccessDetails(state: CenterUiState, entry: AccessEntry) {
+    val bloom = LocalBloomColors.current
+    Text(entry.action.title(), style = MaterialTheme.typography.titleMedium, color = bloom.ink)
+    Text("${entry.agentName} · ${state.workspaceById(entry.workspaceId)?.name ?: entry.workspaceId}", color = bloom.strong)
+    Text(state.deviceName(entry.hostId), color = bloom.dim, style = MaterialTheme.typography.bodySmall)
+    Text(entry.target, color = bloom.ink)
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun AccessList(state: CenterUiState, snapshot: AgentPermissions, client: CenterClient) {
@@ -318,21 +317,17 @@ private fun AccessList(state: CenterUiState, snapshot: AgentPermissions, client:
                 val time = DateFormat.getTimeInstance(DateFormat.MEDIUM).format(Date(entry.expiresAt))
                 Surface(color = bloom.pane, shape = BloomShape(18.dp)) {
                     Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(entry.action.title(), style = MaterialTheme.typography.titleMedium, color = bloom.ink)
-                        Text("${entry.agentName} · ${state.workspaceById(entry.workspaceId)?.name ?: entry.workspaceId}",
-                            color = bloom.strong)
-                        Text(state.deviceName(entry.hostId), color = bloom.dim, style = MaterialTheme.typography.bodySmall)
-                        Text(entry.target, color = bloom.ink)
+                        AccessDetails(state, entry)
                         Text(if (enabled) label("$time 到期", "Expires at $time") else label("已过期", "Expired"),
                             color = bloom.dim, style = MaterialTheme.typography.labelMedium)
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             if (pending) {
                                 Button(enabled = enabled, onClick = { client.decidePermission(entry.id, AccessDecision.ONCE) }) {
-                                    Text(label("允许一次", "Allow once"))
+                                    Text(UiText.allow_once)
                                 }
                                 OutlinedButton(enabled = enabled, onClick = {
                                     client.decidePermission(entry.id, AccessDecision.QUARTER_HOUR)
-                                }) { Text(label("允许 15 分钟", "Allow 15 min")) }
+                                }) { Text(UiText.allow_15_minutes) }
                                 TextButton(enabled = enabled, onClick = {
                                     client.decidePermission(entry.id, AccessDecision.DENY)
                                 }) { Text(label("拒绝", "Deny"), color = bloom.error) }

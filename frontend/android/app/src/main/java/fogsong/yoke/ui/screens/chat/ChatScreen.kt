@@ -26,10 +26,6 @@ import androidx.compose.animation.BoundsTransform
 import androidx.compose.foundation.gestures.scrollBy
 import androidx.compose.ui.draw.blur
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.width
 import fogsong.yoke.ui.theme.BloomUnrollEase
@@ -69,6 +65,7 @@ import androidx.compose.foundation.layout.asPaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.navigationBars
@@ -76,6 +73,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.interaction.collectIsDraggedAsState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import fogsong.yoke.ui.screens.chat.components.HistoryPager
@@ -123,7 +121,6 @@ import androidx.compose.ui.unit.sp
 import fogsong.yoke.data.auth.AppearancePrefs
 import fogsong.yoke.data.media.ImageLoader
 import fogsong.yoke.data.model.CenterUiState
-import fogsong.yoke.ui.screens.permissions.PermissionEntryPoint
 import fogsong.yoke.data.model.WorkspaceInfo
 import fogsong.yoke.ui.components.BloomArtIcon
 import fogsong.yoke.ui.components.BloomSprite
@@ -163,8 +160,8 @@ internal fun ChatScreen(
     highlightTarget: HighlightTarget? = null,
     onClearHighlight: () -> Unit = {},
     onDraftChange: (String) -> Unit,
+    onDraftSubmitted: () -> Unit,
     onOpenDrawer: () -> Unit,
-    onOpenPermissions: () -> Unit = {},
     onOpenBoard: (String) -> Unit,
     onOpenFiles: (String, String?, Int) -> Unit,
     onOpenPluginView: (String) -> Unit = {},
@@ -172,7 +169,6 @@ internal fun ChatScreen(
     stageTabCount: Int = 0,
     managePluginViewInStage: Boolean = false,
     onOpenWorkspace: (String) -> Unit = {},
-    onOpenSurfaces: () -> Unit = {},
     onNewChat: () -> Unit,
     onNewProject: () -> Unit,
     onLoadOlder: (String, Long) -> Unit,
@@ -180,7 +176,8 @@ internal fun ChatScreen(
     onLoadMessageDetails: (String, String) -> Unit,
     onLoadSubagentEvents: (String, String, String) -> Unit,
     onCancelSubagent: (String, String, String) -> Unit,
-    onSendMessage: suspend (WorkspaceInfo, String, List<PendingAttachment>, JSONObject?, String?, String?) -> Boolean,
+    outbox: ChatOutbox,
+    outboxSession: String? = null,
     recipientFor: (String) -> String? = { null },
     saveRecipient: (String, String?) -> Unit = { _, _ -> },
     onPluginRequest: (JSONObject) -> Boolean = { false },
@@ -255,8 +252,9 @@ internal fun ChatScreen(
     }
     var showUpgradeSheet by remember(workspace?.id) { mutableStateOf(false) }
     var refreshing by remember(workspace?.id) { mutableStateOf(false) }
-    var sending by remember(workspace?.id) { mutableStateOf(false) }
-    val sendScope = androidx.compose.runtime.key(workspace?.id) { rememberCoroutineScope() }
+    val outgoing by outbox.messages.collectAsState()
+    val destination = workspace?.let { ChatDestination(state.centerOrigin, it.id, outboxSession) }
+    val pending = remember(outgoing, destination) { outgoing.forDestination(destination) }
     val latestDraft by androidx.compose.runtime.rememberUpdatedState(draftText)
     var holdFeedback by remember { mutableStateOf<String?>(null) }
 
@@ -285,16 +283,23 @@ internal fun ChatScreen(
         }
     }
 
+    var replacing by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
     val imagePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.OpenMultipleDocuments(),
     ) { uris ->
+        val retryId = replacing
+        replacing = null
         if (uris.isNotEmpty()) {
-            val next = uris.map { uri ->
+            val next = uris.distinct().take(8).map { uri ->
                 val name = resolveDisplayName(context, uri) ?: "image-${System.currentTimeMillis()}.jpg"
                 PendingAttachment(uri, name)
             }
-            chatViewModel.addAttachments(next)
-            composerExpanded = true
+            if (retryId == null) {
+                chatViewModel.addAttachments(next)
+                composerExpanded = true
+            } else {
+                pending.firstOrNull { it.id == retryId }?.let { outbox.retry(it, next) }
+            }
         }
     }
 
@@ -333,7 +338,7 @@ internal fun ChatScreen(
         }
         when (val landing = workspace?.searchLanding(target, lastRequested)) {
             is SearchLanding.Found -> {
-                listState.scrollToItem(landing.index)
+                listState.scrollToItem(landing.index + pending.size)
                 delay(2200L)
                 onClearHighlight()
             }
@@ -354,8 +359,9 @@ internal fun ChatScreen(
         derivedStateOf { listState.firstVisibleItemIndex == 0 && listState.firstVisibleItemScrollOffset == 0 }
     }
 
-    LaunchedEffect(listState.isScrollInProgress) {
-        if (listState.isScrollInProgress && composerExpanded && draftText.isEmpty() && attachments.isEmpty() && quotedMessage == null) {
+    val dragging by listState.interactionSource.collectIsDraggedAsState()
+    LaunchedEffect(dragging) {
+        if (dragging && composerExpanded && draftText.isEmpty() && attachments.isEmpty() && quotedMessage == null) {
             composerExpanded = false
         }
     }
@@ -377,42 +383,24 @@ internal fun ChatScreen(
         holdFeedback = UiText.markdown_copied
     }
 
-    fun dispatchSend(deliveryMode: String?) {
-        if (workspace == null || sending) return
-        val text = draftText.trim()
-        val files = attachments
-        if (text.isEmpty() && files.isEmpty()) return
-        val selected = recipientId
-        val target = selected ?: filteredAgent?.id?.takeUnless { text.startsWith("/") }
-        val quoteJson = quotedMessage?.let {
-            JSONObject()
-                .put("messageId", it.id)
-                .put("agentId", it.agentId ?: JSONObject.NULL)
-                .put("content", it.content)
-        }
-        sending = true
-        sendScope.launch {
-            val ok = try {
-                onSendMessage(workspace, draftText, files, quoteJson, deliveryMode, target)
-            } finally {
-                sending = false
-            }
-            if (ok) {
-                following = true
-                onClearHighlight()
-                val unchanged = latestDraft == draftText && recipientId == selected
-                if (unchanged) {
-                    onDraftChange("")
-                    selectRecipient(null)
-                }
-                chatViewModel.clearAfterSend(files, quotedMessage)
-                val remaining = chatViewModel.uiState.value
-                if (unchanged && remaining.pendingAttachments.isEmpty() && remaining.quotedMessage == null) {
-                    composerExpanded = false
-                }
-                listState.animateScrollToItem(0)
-            }
-        }
+    fun dispatchSend(mode: DeliveryMode) {
+        if (destination == null || (draftText.isBlank() && attachments.isEmpty())) return
+        val target = recipientId ?: filteredAgent?.id?.takeUnless { draftText.trimStart().startsWith("/") }
+        outbox.send(OutgoingDraft(
+            destination = destination,
+            text = draftText,
+            files = attachments,
+            quote = quotedMessage?.let { DraftQuote(it.id, it.agentId, it.content) },
+            mode = mode,
+            recipient = target,
+        ))
+        onDraftSubmitted()
+        recipientId = null
+        chatViewModel.clearAfterSend(attachments, quotedMessage)
+        composerExpanded = true
+        following = true
+        onClearHighlight()
+        scope.launch { listState.scrollToItem(0) }
     }
 
     var sharedId by remember(workspace?.id) { mutableStateOf<String?>(null) }
@@ -450,41 +438,40 @@ internal fun ChatScreen(
                 .onSizeChanged { stageWidthPx = it.width.toFloat().coerceAtLeast(1f) },
         ) {
             Column(modifier = Modifier.fillMaxSize()) {
-                BloomChatHeader(
-                    state = state,
-                    workspace = workspace,
-                    hostLabel = host?.label,
-                    hostConnected = state.connected && (host?.connected != false),
-                    onOpenDrawer = onOpenDrawer,
-                    member = filteredAgent?.name,
-                    onOpenAgents = { chatViewModel.setShowAgentsSheet(true) },
-                    onOpenBoard = { pid -> onOpenBoard(pid) },
-                    onOpenSentMessages = {
-                        portalSnapshot = null
-                        sharedId = null
-                        chatViewModel.setShowSentOverlay(true)
-                    },
-                    onOpenStage = {
-                        if (stageTabCount > 0) onOpenStage()
-                        else workspace?.let { onOpenPluginView(it.id) }
-                    },
-                    stageTabCount = stageTabCount,
-                    onOpenDevices = onOpenSurfaces,
-                    onTaskSearch = { showSearchSheet = true },
-                    onUpgrade = { showUpgradeSheet = true },
-                    onArchive = { workspace?.let(onToggleArchive) },
-                    viewMode = viewMode,
-                    onViewMode = { showPluginChat = it },
-                    pluginTitle = if (fullPage) resolvedPluginTitle else null,
-                    onRefreshPlugin = if (workspace != null && viewMode != null) {
-                        {
-                            pluginReloadTick += 1
-                            onPluginRequest(JSONObject().put("type", "plugin_state").put("workspaceId", workspace.id))
-                        }
-                    } else null,
-                )
+                key(workspace?.id) {
+                    BloomChatHeader(
+                        state = state,
+                        workspace = workspace,
+                        hostConnected = state.connected && (host?.connected != false),
+                        onOpenDrawer = onOpenDrawer,
+                        member = filteredAgent?.name,
+                        onOpenAgents = { chatViewModel.setShowAgentsSheet(true) },
+                        onOpenBoard = { pid -> onOpenBoard(pid) },
+                        onOpenSentMessages = {
+                            portalSnapshot = null
+                            sharedId = null
+                            chatViewModel.setShowSentOverlay(true)
+                        },
+                        onOpenStage = {
+                            if (stageTabCount > 0) onOpenStage()
+                            else workspace?.let { onOpenPluginView(it.id) }
+                        },
+                        stageTabCount = stageTabCount,
+                        onTaskSearch = { showSearchSheet = true },
+                        onUpgrade = { showUpgradeSheet = true },
+                        onArchive = { workspace?.let(onToggleArchive) },
+                        viewMode = viewMode,
+                        onViewMode = { showPluginChat = it },
+                        pluginTitle = if (fullPage) resolvedPluginTitle else null,
+                        onRefreshPlugin = if (workspace != null && viewMode != null) {
+                            {
+                                pluginReloadTick += 1
+                                onPluginRequest(JSONObject().put("type", "plugin_state").put("workspaceId", workspace.id))
+                            }
+                        } else null,
+                    )
+                }
 
-                PermissionEntryPoint(state, onOpenPermissions, pendingOnly = true)
                 if (fullPage) {
                     HorizontalDivider(thickness = 1.dp, color = bloom.rule)
                 }
@@ -515,7 +502,7 @@ internal fun ChatScreen(
                                 online = pluginOnline,
                                 send = onPluginRequest,
                                 sendChat = if (standalone) null else { text, explicit ->
-                                    if (explicit) onSendMessage(workspace, text, emptyList(), null, null, null)
+                                    if (explicit) outbox.sendPlugin(ChatDestination(state.centerOrigin, workspace.id, outboxSession), text)
                                     else {
                                         onDraftChange(listOf(latestDraft.trimEnd(), text).filter { it.isNotEmpty() }.joinToString("\n\n"))
                                         showPluginChat = true
@@ -623,7 +610,7 @@ internal fun ChatScreen(
                                     enabled = composerExpanded && draftText.isEmpty() && attachments.isEmpty() && quotedMessage == null,
                                 ) { composerExpanded = false },
                         ) {
-                            if (!workspace.messagesLoaded && messages.isEmpty()) {
+                            if (!workspace.messagesLoaded && messages.isEmpty() && pending.isEmpty()) {
                                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                                         CircularProgressIndicator(strokeWidth = 2.5.dp, color = bloom.accent)
@@ -657,7 +644,16 @@ internal fun ChatScreen(
                                         ),
                                         verticalArrangement = Arrangement.spacedBy(if (prefs.compactMode) 12.dp else 13.dp, Alignment.Top),
                                     ) {
-                                        if (messages.isEmpty()) {
+                                        itemsIndexed(pending.asReversed(), key = { _, it -> it.id }) { _, item ->
+                                            OutgoingBubble(item, workspace.agents, imageLoader, outbox,
+                                                reselect = {
+                                                    replacing = item.id
+                                                    imagePicker.launch(arrayOf("image/*"))
+                                                },
+                                                onCopied = { label -> holdFeedback = label },
+                                            )
+                                        }
+                                        if (messages.isEmpty() && pending.isEmpty()) {
                                             item(key = "empty_chat") {
                                                 Box(
                                                     modifier = Modifier.fillMaxWidth().padding(vertical = 84.dp),
@@ -865,7 +861,6 @@ internal fun ChatScreen(
                                 memberAgent = filteredAgent,
                                 recipientId = recipientId,
                                 onSelectRecipient = ::selectRecipient,
-                                sending = sending,
                                 expanded = composerExpanded,
                                 onExpandedChange = { composerExpanded = it },
                                 onRefreshFab = {
@@ -874,11 +869,11 @@ internal fun ChatScreen(
                                 },
                                 onDraftChange = onDraftChange,
                                 onClearQuote = { chatViewModel.setQuotedMessage(null) },
-                                onPickImages = { imagePicker.launch(arrayOf("image/*")) },
+                                onPickImages = { replacing = null; imagePicker.launch(arrayOf("image/*")) },
                                 onRemoveAttachment = { chatViewModel.removeAttachment(it) },
-                                onSend = { dispatchSend(null) },
-                                onSteer = { dispatchSend("steer") },
-                                onQueue = { dispatchSend("queue") },
+                                onSend = { dispatchSend(DeliveryMode.SEND) },
+                                onSteer = { dispatchSend(DeliveryMode.STEER) },
+                                onQueue = { dispatchSend(DeliveryMode.QUEUE) },
                                 onStop = { agentId -> onInterrupt(workspace.id, agentId) },
                                 modifier = Modifier.align(Alignment.BottomCenter).onSizeChanged {
                                     composerHeight = with(density) { it.height.toDp() }
@@ -916,7 +911,7 @@ internal fun ChatScreen(
                     onAlignChatForJump = { msgId, anchorScreenY ->
                         val idx = messages.indexOfFirst { it.id == msgId }
                         if (idx >= 0) {
-                            val targetItem = messages.lastIndex - idx
+                            val targetItem = pending.size + messages.lastIndex - idx
                             listState.scrollToItem(targetItem)
                             repeat(2) {
                                 withFrameNanos {}
@@ -1009,10 +1004,9 @@ internal fun ChatScreen(
  * Navigation and project actions sit above the agents, device or Git details and session actions.
  */
 @Composable
-private fun BloomChatHeader(
+internal fun BloomChatHeader(
     state: CenterUiState,
     workspace: WorkspaceInfo?,
-    hostLabel: String?,
     hostConnected: Boolean,
     onOpenDrawer: () -> Unit,
     member: String?,
@@ -1021,7 +1015,6 @@ private fun BloomChatHeader(
     onOpenSentMessages: () -> Unit,
     onOpenStage: () -> Unit,
     stageTabCount: Int,
-    onOpenDevices: () -> Unit,
     onTaskSearch: () -> Unit,
     onUpgrade: () -> Unit,
     onArchive: () -> Unit,
@@ -1172,7 +1165,7 @@ private fun BloomChatHeader(
             }
         }
 
-        // Agents, device or Git details and session actions.
+        // Agents, Git details and session actions.
         if (workspace != null && !fullPage && viewMode != "fullscreen") {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -1186,7 +1179,7 @@ private fun BloomChatHeader(
                     interactionSource = agentsInteraction,
                     shape = BloomShape(16.dp),
                     color = bloom.pane,
-                    modifier = Modifier.widthIn(min = 42.dp, max = if (workspace.additionalAgents() > 0) 157.dp else if (workspace.git != null) 132.dp else 145.dp).height(32.dp).bloomPressScale(agentsInteraction, 0.94f),
+                    modifier = Modifier.widthIn(min = 42.dp, max = if (workspace.git == null) 224.dp else 178.dp).heightIn(min = 36.dp).bloomPressScale(agentsInteraction, 0.94f),
                 ) {
                     Row(
                         modifier = Modifier.padding(horizontal = 12.dp),
@@ -1207,48 +1200,21 @@ private fun BloomChatHeader(
                             Text("+" + workspace.additionalAgents(), fontSize = 11.sp, color = bloom.dim,
                                 fontWeight = FontWeight.SemiBold, maxLines = 1)
                         }
-                        val labels = workspace.presenceLabels(member, state.connected)
-                        var page by remember(labels) { mutableStateOf(0) }
-                        LaunchedEffect(labels) {
-                            while (labels.size > 1) {
-                                delay(2600)
-                                page = (page + 1) % labels.size
+                        val presence = workspace.presence(member, hostConnected)
+                        Column(Modifier.weight(1f, fill = false)) {
+                            Text(presence.model, fontSize = 12.sp, lineHeight = 15.sp,
+                                fontWeight = FontWeight.Medium, color = bloom.ink,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (presence.statuses.isNotEmpty()) {
+                                Text(presence.statuses.joinToString(" · "), fontSize = 10.sp,
+                                    lineHeight = 13.sp, color = bloom.dim,
+                                    maxLines = 1, overflow = TextOverflow.Ellipsis)
                             }
-                        }
-                        AnimatedContent(labels[page], modifier = Modifier.weight(1f, fill = false), transitionSpec = {
-                            (slideInVertically(tween(310, easing = BloomUnrollEase)) { it } + fadeIn()) togetherWith
-                                (slideOutVertically(tween(310, easing = BloomUnrollEase)) { -it } + fadeOut())
-                        }, label = "agent_status") { label ->
-                            Text(label, fontSize = 12.sp, fontWeight = FontWeight.Medium,
-                                color = bloom.ink, maxLines = 1, overflow = TextOverflow.Ellipsis)
                         }
                     }
                 }
 
-                // Temporary conversations show the device in place of Git details.
-                if (workspace.task) {
-                    Surface(
-                        onClick = onOpenDevices,
-                        shape = BloomShape(16.dp),
-                        color = bloom.pane,
-                        modifier = Modifier.widthIn(max = 115.dp).height(32.dp),
-                    ) {
-                        Row(
-                            modifier = Modifier.padding(horizontal = 9.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            BloomArtIcon("devices", size = 15.dp, tint = if (hostConnected) bloom.dim else bloom.error)
-                            Text(
-                                text = (hostLabel ?: workspace.hostId) + if (!hostConnected) UiText.offline_label else "",
-                                fontSize = 11.5.sp,
-                                color = if (hostConnected) bloom.dim else bloom.error,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
-                        }
-                    }
-                } else {
+                if (!workspace.task) {
                     Row(Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.End),
                         verticalAlignment = Alignment.CenterVertically) {
                     workspace.git?.branch?.let { branch ->

@@ -91,8 +91,24 @@ class CenterAuthAndModelsTest {
         assertEquals(1, jar2.loadForRequest(urlA).size)
         assertEquals(0, jar2.loadForRequest(urlB).size)
 
+        val scope = requireNotNull(jar1.outboxSession("https://a.example"))
+        assertEquals(scope, jar2.outboxSession("https://a.example"))
+        assertFalse(scope.contains("secret-token"))
+        assertTrue(jar2.outboxSession("https://b.example") == null)
+        val replacement = Cookie.Builder()
+            .name("__Host-agent_team_session")
+            .value("another-session")
+            .hostOnlyDomain("a.example")
+            .path("/")
+            .secure()
+            .httpOnly()
+            .expiresAt(now + 60_000L)
+            .build()
+        jar2.saveFromResponse(urlA, listOf(replacement))
+        assertFalse(scope == jar2.outboxSession("https://a.example"))
         now += 120_000L
         assertFalse(jar2.hasSessionCookie("https://a.example"))
+        assertTrue(jar2.outboxSession("https://a.example") == null)
     }
 
     @Test

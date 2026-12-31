@@ -275,6 +275,7 @@ internal fun UserMessageBubble(
     onBubbleBounds: ((Rect) -> Unit)? = null,
     bubbleModifier: Modifier = Modifier,
     sentQuery: String? = null,
+    pendingFiles: List<String> = emptyList(),
 ) {
     val bloom = LocalBloomColors.current
     if (message.from != null) {
@@ -371,6 +372,10 @@ internal fun UserMessageBubble(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 message.forwardRef?.let { ForwardQuoteBar(it, onSelSurface = true) }
+                pendingFiles.forEach { name ->
+                    Text(name, style = MaterialTheme.typography.labelMedium, color = bloom.selink,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
                 message.images.forEach { img ->
                     MarkdownImageCard(img.name, img.url, imageLoader, onDownloadUrl)
                 }

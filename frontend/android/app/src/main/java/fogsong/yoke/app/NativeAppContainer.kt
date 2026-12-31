@@ -6,6 +6,11 @@ import fogsong.yoke.logic.CenterClient
 import fogsong.yoke.data.auth.CenterCookieJar
 import fogsong.yoke.data.download.DownloadStore
 import fogsong.yoke.data.media.ImageLoader
+import fogsong.yoke.ui.screens.permissions.PermissionPrompts
+import fogsong.yoke.ui.screens.chat.ChatOutbox
+import fogsong.yoke.ui.screens.chat.OutboxJournal
+import fogsong.yoke.ui.screens.chat.deliverTo
+import kotlinx.coroutines.MainScope
 
 /**
  * Process-local singleton container shared by MainActivity and SettingsActivity
@@ -14,13 +19,22 @@ import fogsong.yoke.data.media.ImageLoader
  */
 internal class NativeAppContainer private constructor(context: Context) {
     private val appContext = context.applicationContext
+    val permissionPrompts = PermissionPrompts()
     val appearanceStore = AppearanceStore.create(appContext)
     val cookieJar = CenterCookieJar.create(appContext)
     lateinit var imageLoader: ImageLoader
         private set
-    val centerClient = CenterClient(
+    val outbox: ChatOutbox by lazy {
+        ChatOutbox(MainScope(), OutboxJournal.open(appContext), drafts = appearanceStore) { item, rememberImages ->
+            item.deliverTo(centerClient, appContext, rememberImages)
+        }
+    }
+    val centerClient: CenterClient = CenterClient(
         cookieJar = cookieJar,
-        onLoggedOut = { if (::imageLoader.isInitialized) imageLoader.clearCache() },
+        onLoggedOut = {
+            outbox.clear()
+            if (::imageLoader.isInitialized) imageLoader.clearCache()
+        },
     )
     val downloadStore = DownloadStore(
         context = appContext,

@@ -188,13 +188,16 @@ class RotaryDetentEngineTest {
         assertEquals(2, shortestCycleDelta(4, 1, 5))
 
         val engine = RotaryDetentEngine(initialSlot = 0)
-        // Left of SESSIONS (0) is FILES (4 -> -1 step); right of SESSIONS (0) is DOWNLOADS (1 -> +1 step).
-        assertEquals(-1, engine.selectSlot(DrawerMode.FILES.index))
-        assertEquals(DrawerMode.FILES.index, engine.activeIndex)
+        assertEquals(
+            listOf(DrawerMode.DEVICES, DrawerMode.DOWNLOADS, DrawerMode.SESSIONS, DrawerMode.FILES, DrawerMode.CHANGES),
+            (-2..2).map(DrawerMode::fromIndex),
+        )
+        assertEquals(-1, engine.selectSlot(DrawerMode.DOWNLOADS.index))
+        assertEquals(DrawerMode.DOWNLOADS.index, engine.activeIndex)
         assertEquals(-1, engine.unwrappedIndex)
 
-        assertEquals(2, engine.selectSlot(DrawerMode.DOWNLOADS.index))
-        assertEquals(DrawerMode.DOWNLOADS.index, engine.activeIndex)
+        assertEquals(2, engine.selectSlot(DrawerMode.FILES.index))
+        assertEquals(DrawerMode.FILES.index, engine.activeIndex)
         assertEquals(1, engine.unwrappedIndex)
     }
 

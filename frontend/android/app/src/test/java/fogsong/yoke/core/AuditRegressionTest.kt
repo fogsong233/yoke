@@ -381,6 +381,55 @@ class AuditRegressionTest {
         }
     }
 
+    @Test fun lostReceiptRetryReusesTheSameClientIdAndUploadedReferences() = runBlocking {
+        val server = MockWebServer()
+        val frames = CopyOnWriteArrayList<JSONObject>()
+        server.enqueue(MockResponse().withWebSocketUpgrade(object : WebSocketListener() {
+            override fun onOpen(webSocket: WebSocket, response: Response) {
+                webSocket.send(baseInitJson())
+            }
+            override fun onMessage(webSocket: WebSocket, text: String) {
+                val frame = JSONObject(text)
+                if (frame.optString("type") != "send_message") return
+                frames.add(frame)
+                if (frames.size == 2) webSocket.send(json(
+                    "type" to "send_ack", "clientId" to frame.getString("clientId"),
+                    "workspaceId" to "w1", "ok" to true,
+                ).toString())
+            }
+            override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
+                webSocket.close(code, reason)
+            }
+        }))
+        server.start()
+        val client = CenterClient(CenterCookieJar({ null }, {}, FakeCipher()))
+        try {
+            client.configure(CenterAddress.parse(server.url("/").toString().trimEnd('/')))
+            awaitCondition { client.state.value.initialized }
+            val id = java.util.UUID.randomUUID().toString()
+            val image = fogsong.yoke.data.model.MessageImage("note.png", "/uploads/one")
+            fun attempt() = async(Dispatchers.Unconfined) {
+                client.sendDraft("w1", "once", stableId = id) { listOf(image) }
+            }
+            val lost = attempt()
+            awaitCondition { frames.size == 1 }
+            lost.cancel()
+            lost.join()
+            val retry = attempt()
+            awaitCondition { retry.isCompleted }
+            assertTrue(retry.await())
+            assertEquals(2, frames.size)
+            frames.forEach {
+                assertEquals(id, it.getString("clientId"))
+                assertEquals(image.url, it.getJSONArray("images").getJSONObject(0).getString("url"))
+            }
+        } finally {
+            client.close()
+            shadowOf(Looper.getMainLooper()).idle()
+            server.shutdown()
+        }
+    }
+
     @Test fun draftWaitsForMatchingReceiptAndSurvivesRejectionOrDisconnect() = runBlocking {
         val server = MockWebServer()
         val sent = CopyOnWriteArrayList<JSONObject>()

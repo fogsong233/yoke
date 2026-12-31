@@ -38,11 +38,13 @@ internal fun WorkspaceInfo.searchLanding(id: String, lastRequested: Long?): Sear
     return SearchLanding.Earlier(before)
 }
 
-internal fun WorkspaceInfo.presenceLabels(member: String?, connected: Boolean): List<String> {
-    if (agents.isEmpty()) return listOf(UiText.no_agents)
-    val model = (agents.find { it.name == member } ?: defaultAgent)?.model.orEmpty()
-    return buildList {
-        if (!member.isNullOrBlank()) add("@$member")
+internal data class ChatPresence(val model: String, val statuses: List<String>)
+
+internal fun WorkspaceInfo.presence(member: String?, connected: Boolean): ChatPresence {
+    if (agents.isEmpty()) return ChatPresence(UiText.no_agents, emptyList())
+    val agent = agents.find { it.name == member } ?: defaultAgent
+    val model = agent?.model?.takeIf { it.isNotBlank() } ?: agent?.name ?: UiText.no_agents
+    val statuses = buildList {
         if (!connected) add(UiText.offline)
         else {
             val working = agents.count { it.busy || it.state == RunState.WORKING }
@@ -54,9 +56,9 @@ internal fun WorkspaceInfo.presenceLabels(member: String?, connected: Boolean): 
             if (scheduled > 0) add(if (scheduled == 1) UiText.scheduled else UiText.scheduled_label(scheduled))
             if (tasks > 0) add(UiText.background(tasks))
         }
-        if (model.isNotBlank()) add(model)
-        if (isEmpty()) add(UiText.idle)
+        if (!member.isNullOrBlank()) add("@$member")
     }
+    return ChatPresence(model, statuses)
 }
 
 internal fun WorkspaceInfo.presenceAgents(): List<AgentInfo> =

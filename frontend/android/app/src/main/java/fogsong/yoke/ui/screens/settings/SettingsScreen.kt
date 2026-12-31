@@ -192,6 +192,7 @@ import fogsong.yoke.ui.theme.SettingsDivider
 import fogsong.yoke.ui.theme.SettingsGroupCard
 import fogsong.yoke.ui.theme.SettingsIconBadge
 import fogsong.yoke.ui.theme.SettingsNavRow
+import fogsong.yoke.ui.screens.permissions.AgentPermissionsRow
 import fogsong.yoke.ui.theme.SettingsSectionHeader
 import fogsong.yoke.ui.theme.SettingsSliderRow
 import fogsong.yoke.ui.theme.SettingsSwitchRow
@@ -269,6 +270,7 @@ internal fun SettingsRootScreen(
             SettingsPage.DEVICES -> DevicesSettingsPage(centerClient, onCopyText, onBack)
             SettingsPage.P2P -> P2PSettingsPage(centerClient, onBack)
             SettingsPage.PERMISSIONS -> PermissionsSettingsPage(
+                centerClient = centerClient,
                 state = nodeState,
                 developerHint = developerHint,
                 onBack = onBack,
@@ -424,7 +426,7 @@ private fun RootSettingsPage(
                 } ?: UiText.accessibility_emergency_stop_and_file_access
                 SettingsNavRow(
                     icon = Icons.Rounded.Security,
-                    title = UiText.screen_sharing_and_permissions,
+                    title = UiText.permissions,
                     summary = permSummary,
                     onClick = { onNavigate(SettingsPage.PERMISSIONS) },
                 )
@@ -1211,6 +1213,7 @@ private fun P2PSettingsPage(
 
 @Composable
 private fun PermissionsSettingsPage(
+    centerClient: CenterClient,
     state: SettingsSnapshot?,
     developerHint: String?,
     onBack: () -> Unit,
@@ -1228,7 +1231,8 @@ private fun PermissionsSettingsPage(
     val permissions = state?.permissions
     val audioSupported = Build.VERSION.SDK_INT >= 29
     var chooseAiScope by remember { mutableStateOf(false) }
-    SettingsSubScaffold(UiText.screen_sharing_and_permissions, onBack) {
+    SettingsSubScaffold(UiText.permissions, onBack) {
+        AgentPermissionsRow(centerClient)
         if (permissions == null) {
             LinearProgressIndicator(Modifier.fillMaxWidth())
             return@SettingsSubScaffold

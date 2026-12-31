@@ -83,16 +83,38 @@ internal class AppearanceStore(private val prefs: SharedPreferences) {
             }.apply()
         }
 
-    fun recipient(workspaceId: String): String? = prefs.getString("recipient_$workspaceId", null)
+    // Hide the submitted values in this process until the encrypted outbox owns them.
+    // Editing either key immediately invalidates that handoff, even for identical text.
+    private val handoffs = mutableMapOf<String, String>()
+
+    fun beginHandoff(workspaceId: String, messageId: String, text: String, recipient: String?) {
+        val draftKey = DRAFT_PREFIX + workspaceId
+        val recipientKey = "recipient_$workspaceId"
+        if (prefs.getString(draftKey, null) == text.take(32_000)) handoffs[draftKey] = messageId
+        if (recipient != null && prefs.getString(recipientKey, null) == recipient) handoffs[recipientKey] = messageId
+    }
+
+    fun finishHandoff(workspaceId: String, messageId: String) {
+        val editor = prefs.edit()
+        for (key in listOf(DRAFT_PREFIX + workspaceId, "recipient_$workspaceId")) {
+            if (handoffs.remove(key, messageId)) editor.remove(key)
+        }
+        editor.apply()
+    }
+
+    fun recipient(workspaceId: String): String? =
+        if ("recipient_$workspaceId" in handoffs) null else prefs.getString("recipient_$workspaceId", null)
 
     fun saveRecipient(workspaceId: String, id: String?) {
+        handoffs.remove("recipient_$workspaceId")
         prefs.edit().putString("recipient_$workspaceId", id).apply()
     }
 
     fun draft(workspaceId: String): String =
-        prefs.getString(DRAFT_PREFIX + workspaceId, "").orEmpty()
+        if (DRAFT_PREFIX + workspaceId in handoffs) "" else prefs.getString(DRAFT_PREFIX + workspaceId, "").orEmpty()
 
     fun saveDraft(workspaceId: String, text: String) {
+        handoffs.remove(DRAFT_PREFIX + workspaceId)
         prefs.edit().apply {
             if (text.isEmpty()) remove(DRAFT_PREFIX + workspaceId)
             else putString(DRAFT_PREFIX + workspaceId, text.take(32_000))

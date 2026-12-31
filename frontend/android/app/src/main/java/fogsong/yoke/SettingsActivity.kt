@@ -171,6 +171,7 @@ import kotlinx.coroutines.launch
 import org.json.JSONArray
 import org.json.JSONObject
 import fogsong.yoke.app.singleViewModelFactory
+import fogsong.yoke.ui.screens.permissions.PermissionPrompt
 import fogsong.yoke.ui.screens.settings.SettingsPage
 import fogsong.yoke.ui.screens.settings.SettingsRootScreen
 import fogsong.yoke.ui.screens.settings.SettingsViewModel
@@ -278,6 +279,7 @@ internal class SettingsActivity : ComponentActivity() {
                         toast(UiText.image_cache_cleared)
                     },
                 )
+                PermissionPrompt(lifecycle, centerClient, app.permissionPrompts)
             }
         }
     }
