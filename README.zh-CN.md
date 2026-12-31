@@ -41,7 +41,7 @@ curl.exe -fsSL $url -o "$env:TEMP\install-yoke.ps1"
 powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\install-yoke.ps1" -InstallDir 'D:\Apps\Yoke' -DataDir 'D:\Yoke Data'
 ```
 
-**Android ARM64**。从 [Yoke Android 2.0.2](https://github.com/fogsong233/yoke/releases/tag/android-v2.0.2) 下载签名 APK。
+**Android ARM64**。从 [Yoke Android 2.0.3](https://github.com/fogsong233/yoke/releases/tag/android-v2.0.3) 下载签名 APK。
 
 [桌面发布页](https://github.com/fogsong233/yoke/releases/latest)也提供 Windows EXE、MSI，Linux AppImage、deb，以及附校验值的桌面和 CLI 归档。桌面包和 CLI 包自带 Node.js。Linux 桌面需要 WebKitGTK 4.1 和系统托盘运行库。离线安装参见[安装指南](docs/install.md)。
 

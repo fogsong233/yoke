@@ -36,10 +36,10 @@ val hasReleaseSigning =
 
 val resolvedVersionName = providers.gradleProperty("versionName").orNull
     ?.takeIf { it.isNotBlank() }
-    ?: "2.0.2"
+    ?: "2.0.3"
 val resolvedVersionCode = providers.gradleProperty("versionCode").orNull
     ?.toIntOrNull()
-    ?: 20002
+    ?: 20003
 
 val kernelSource = rootProject.file("../../wire/rust")
 val kernelJni = layout.buildDirectory.dir("generated/kernel/jniLibs")
