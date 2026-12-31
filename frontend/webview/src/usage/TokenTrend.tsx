@@ -1,18 +1,43 @@
-import { Fragment, useMemo, useState, type PointerEvent } from "react";
-import type { UsagePeriod, UsageResult, UsageScope } from "yoke-wire/protocol/usage";
+import { Fragment, useEffect, useMemo, useState, type PointerEvent } from "react";
+import { z } from "zod";
+import {
+  usagePeriod,
+  type UsagePeriod,
+  type UsageResult,
+  type UsageScope,
+} from "yoke-wire/protocol/usage";
+import { readSetting, writeSetting } from "../core/settings";
 import { t, useLocale } from "../i18n";
 import type { UsageClient } from "../state/usage-client";
 import type { Workspace } from "../state/useServer";
 import { useUsageLedger } from "./useModelUsage";
 
-type ScopeTab = "session" | "project" | "all";
-type UsageMetric =
-  | "total"
-  | "inputTokens"
-  | "cacheReadTokens"
-  | "cacheCreationTokens"
-  | "outputTokens"
-  | "reasoningTokens";
+const scopes = z.enum(["session", "project", "all"]);
+const metrics = z.enum([
+  "total",
+  "inputTokens",
+  "cacheReadTokens",
+  "cacheCreationTokens",
+  "outputTokens",
+  "reasoningTokens",
+]);
+const filters = z
+  .object({
+    scope: scopes.catch("session"),
+    period: usagePeriod.catch("today"),
+    metric: metrics.catch("total"),
+  })
+  .catch({ scope: "session", period: "today", metric: "total" });
+const filtersKey = "yoke.usage.filters";
+type UsageMetric = z.infer<typeof metrics>;
+
+function readFilters() {
+  try {
+    return filters.parse(JSON.parse(readSetting(filtersKey) ?? "null"));
+  } catch {
+    return filters.parse(null);
+  }
+}
 type Totals = UsageResult["totals"];
 
 const count = new Intl.NumberFormat("en-US");
@@ -193,12 +218,14 @@ function Chart({
 
 export function TokenTrend({ client, active }: { client: UsageClient; active?: Workspace }) {
   useLocale();
-  const [picked, setScope] = useState<ScopeTab>("session");
-  const [period, setPeriod] = useState<UsagePeriod>("today");
-  const [metric, setMetric] = useState<UsageMetric>("total");
+  const [settings, setFilters] = useState(readFilters);
+  const { scope: picked, period, metric } = settings;
+  useEffect(() => {
+    writeSetting(filtersKey, JSON.stringify(settings));
+  }, [settings]);
   const [expandedRow, setExpandedRow] = useState<string>();
   const projectId = active?.projectLink?.projectId;
-  const scopeTab: ScopeTab = picked === "project" && !projectId ? "session" : picked;
+  const scopeTab = picked === "project" && !projectId ? "session" : picked;
   const ledgerScope = useMemo<UsageScope | undefined>(() => {
     if (scopeTab === "all") return { kind: "all" };
     if (scopeTab === "project") return projectId ? { kind: "project", projectId } : undefined;
@@ -224,34 +251,24 @@ export function TokenTrend({ client, active }: { client: UsageClient; active?: W
           aria-label={t("usageMetric")}
           value={metric}
           onChange={(e) => {
-            const value = e.target.value;
-            if (
-              value === "total" ||
-              value === "inputTokens" ||
-              value === "cacheReadTokens" ||
-              value === "cacheCreationTokens" ||
-              value === "outputTokens" ||
-              value === "reasoningTokens"
-            ) {
-              setMetric(value);
-            }
+            const choice = metrics.safeParse(e.target.value);
+            if (choice.success) setFilters((current) => ({ ...current, metric: choice.data }));
           }}
         >
-          <option value="total">{metricName("total")}</option>
-          <option value="inputTokens">{metricName("inputTokens")}</option>
-          <option value="cacheReadTokens">{metricName("cacheReadTokens")}</option>
-          <option value="cacheCreationTokens">{metricName("cacheCreationTokens")}</option>
-          <option value="outputTokens">{metricName("outputTokens")}</option>
-          <option value="reasoningTokens">{metricName("reasoningTokens")}</option>
+          {metrics.options.map((value) => (
+            <option value={value} key={value}>
+              {metricName(value)}
+            </option>
+          ))}
         </select>
         <div className="usage-tabs">
-          {(["session", "project", "all"] as const).map((s) => (
+          {scopes.options.map((s) => (
             <button
               key={s}
               disabled={s === "project" && !projectId}
               type="button"
               aria-pressed={scopeTab === s}
-              onClick={() => setScope(s)}
+              onClick={() => setFilters((current) => ({ ...current, scope: s }))}
             >
               {t(s === "all" ? "usageAll" : s)}
             </button>
@@ -269,9 +286,10 @@ export function TokenTrend({ client, active }: { client: UsageClient; active?: W
           className="usage-select"
           aria-label={t("usagePeriod")}
           value={period}
-          onChange={(e) =>
-            setPeriod(e.target.value === "7d" ? "7d" : e.target.value === "30d" ? "30d" : "today")
-          }
+          onChange={(e) => {
+            const choice = usagePeriod.safeParse(e.target.value);
+            if (choice.success) setFilters((current) => ({ ...current, period: choice.data }));
+          }}
         >
           <option value="today">{t("sessionToday")}</option>
           <option value="7d">{t("usageWeek")}</option>

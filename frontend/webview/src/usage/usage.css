@@ -9,6 +9,12 @@
 .device-gauge path[fill] {
   transition: clip-path 0.42s ease-out;
 }
+.usage-gauge[data-tone="warning"] {
+  color: var(--warning);
+}
+.usage-gauge[data-tone="critical"] {
+  color: var(--error);
+}
 .usage-panel {
   container: usage / inline-size;
   color: var(--text-primary);
@@ -42,8 +48,32 @@
   font-size: var(--fs-meta);
   color: var(--text-muted);
 }
+.usage-pool {
+  padding: 10px 12px;
+  border: 1px solid var(--border-hairline);
+  border-radius: 6px;
+  margin-top: 8px;
+}
+.usage-pool[data-current] {
+  border-color: var(--border);
+  background: var(--bg-selection);
+}
+.usage-line.usage-pool-title > strong {
+  flex: 1;
+  margin-left: 0;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.usage-pool-title small:last-child {
+  flex-shrink: 1;
+  text-align: end;
+}
 .usage-window {
   margin-top: 14px;
+}
+.usage-window-name {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 .usage-window [role="meter"] {
   font-weight: 500;
@@ -58,6 +88,12 @@
 .usage-track > div {
   height: 100%;
   background: color-mix(in srgb, var(--text-primary) 75%, transparent);
+}
+.usage-window[data-tone="warning"] .usage-track > div {
+  background: var(--warning);
+}
+.usage-window[data-tone="critical"] .usage-track > div {
+  background: var(--error);
 }
 .usage-account {
   margin-top: 14px;

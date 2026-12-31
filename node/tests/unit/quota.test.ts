@@ -307,8 +307,8 @@ describe("QuotaMonitor", () => {
       answer(parseAgyQuota(AGY_QUOTA));
       await flush();
       expect(q.entries.map((e) => [e.label, e.source])).toEqual([
-        ["Gemini", "agy"],
-        ["agy Claude/GPT", "agy"],
+        ["Gemini Models", "agy"],
+        ["Claude and GPT models", "agy"],
       ]);
       vi.setSystemTime(Date.now() + 9 * 60_000);
       q.refreshIfStale();
@@ -389,40 +389,80 @@ const AGY_USAGE_JSON = JSON.stringify({
 });
 
 describe("parseAgyQuota", () => {
-  it("parses agy usage --json fractions and skips buckets without a reset_time", () => {
-    const entries = parseAgyQuota(AGY_USAGE_JSON, 9);
-    expect(entries).toHaveLength(1);
-    expect(entries[0].label).toBe("Gemini");
+  it("parses agy usage --json fractions including unspent buckets without a reset time", () => {
+    const entries = parseAgyQuota("\uFEFF" + AGY_USAGE_JSON + "\r\n", 9);
+    expect(entries).toHaveLength(2);
+    expect(entries[0].label).toBe("Gemini Models");
     expect(entries[0].source).toBe("agy");
     expect(entries[0].fetchedAt).toBe(9);
     expect(entries[0].fiveHour?.utilization).toBeCloseTo(0.103, 6);
     expect(entries[0].fiveHour?.resetsAt).toBe(Date.parse("2026-12-10T07:10:53Z") / 1000);
     expect(entries[0].sevenDay?.utilization).toBeCloseTo(0.573, 6);
     expect(entries[0].sevenDay?.resetsAt).toBe(Date.parse("2026-12-13T02:54:32Z") / 1000);
+    expect(entries[1]).toMatchObject({
+      label: "Claude and GPT models",
+      fiveHour: { utilization: 0 },
+      sevenDay: { utilization: 0 },
+      windows: [
+        { id: "3p-weekly", period: "weekly" },
+        { id: "3p-5h", period: "5h" },
+      ],
+    });
+    expect(entries[1].fiveHour?.resetsAt).toBeUndefined();
+  });
+
+  it("preserves a new pool, its model mapping and distinct windows with the same duration", () => {
+    const json = JSON.stringify({
+      command: {
+        data: {
+          groups: [
+            {
+              id: "partner",
+              name: "Partner models",
+              primary: true,
+              models: ["partner/nova"],
+              buckets: [
+                { id: "standard", name: "Standard", window: "daily", remaining_fraction: 1 },
+                { id: "burst", name: "Burst", window: "daily", remaining_fraction: 0.25 },
+              ],
+            },
+          ],
+        },
+      },
+    });
+    expect(parseAgyQuota(json, 9)).toMatchObject([
+      {
+        id: "partner",
+        label: "Partner models",
+        primary: true,
+        models: ["partner/nova"],
+        windows: [
+          { id: "standard", name: "Standard", period: "daily", utilization: 0 },
+          { id: "burst", name: "Burst", period: "daily", utilization: 0.75 },
+        ],
+      },
+    ]);
   });
 
   it("turns agy's remaining percentages into used fractions with their resets", () => {
     const [gemini, other] = parseAgyQuota(AGY_QUOTA, 5);
-    expect(gemini).toEqual({
-      label: "Gemini",
+    expect(gemini).toMatchObject({
+      label: "Gemini Models",
       source: "agy",
       fiveHour: { utilization: 0.38, resetsAt: Date.parse("2026-11-14T09:24:36Z") / 1000 },
       sevenDay: { utilization: 0, resetsAt: Date.parse("2026-11-21T04:24:36Z") / 1000 },
       fetchedAt: 5,
     });
-    expect(other.label).toBe("agy Claude/GPT");
+    expect(other.label).toBe("Claude and GPT models");
   });
 
-  it("skips what it does not know: other lines, other pools, other windows", () => {
+  it("accepts unfamiliar legacy pools and windows, ignoring invalid usage values", () => {
     expect(parseAgyQuota("Error: not logged in\n")).toEqual([]);
     expect(parseAgyQuota("{not json")).toEqual([]);
     expect(parseAgyQuota("{}")).toEqual([]);
-    expect(parseAgyQuota("Other pool\tWeekly Limit Remaining\t5%\t2026-11-21T04:24:36Z")).toEqual(
-      [],
-    );
-    expect(parseAgyQuota("Gemini Models\tDaily Limit Remaining\t5%\t2026-11-21T04:24:36Z")).toEqual(
-      [],
-    );
+    expect(parseAgyQuota("Other pool\tDaily Limit Remaining\t5%")).toMatchObject([
+      { label: "Other pool", windows: [{ name: "Daily Limit Remaining", utilization: 0.95 }] },
+    ]);
     expect(
       parseAgyQuota(
         JSON.stringify({
@@ -447,6 +487,6 @@ describe("parseAgyQuota", () => {
           },
         }),
       ),
-    ).toEqual([]);
+    ).toMatchObject([{ label: "Gemini Models", windows: [{ period: "5h", utilization: 0.5 }] }]);
   });
 });

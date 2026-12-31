@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { useServer, type HostInfo, type QuotaEntry, type Workspace } from "../src/state/useServer";
 import { UsageClient, type UsageRequest } from "../src/state/usage-client";
-import { orderedLimits, type UsageProps } from "../src/usage/quota";
+import { orderedLimits, quotaSelection, type UsageProps } from "../src/usage/quota";
 import { UsagePanel, UsageIcon } from "../src/usage/UsagePanel";
 import { DeviceIcon, DeviceLoad } from "../src/usage/DeviceLoad";
 import { mockOutbox } from "./ack-store";
@@ -89,7 +89,7 @@ it("orders real quota windows by utilization, bounds outliers and discards inval
   ]);
 });
 
-it("does not pick a model pool by utilization when a backend exposes multiple pools", () => {
+it("shows all model pools and drives the gauge from the current conversation's pool", () => {
   const agent = {
     id: "a",
     name: "A",
@@ -99,29 +99,88 @@ it("does not pick a model pool by utilization when a backend exposes multiple po
     model: "agy/gemini-4-carbon",
   };
   const quota: QuotaEntry[] = [
-    { ...claude, source: "agy", label: "Gemini", fiveHour: { utilization: 0.15, resetsAt } },
-    { ...claude, source: "agy", label: "Other" },
+    { ...claude, source: "agy", label: "Gemini Models", fiveHour: { utilization: 0.15, resetsAt } },
+    {
+      ...claude,
+      source: "agy",
+      label: "Claude and GPT models",
+      windows: [
+        { id: "weekly", name: "Weekly", utilization: 0 },
+        { id: "daily", name: "Daily", utilization: 0.95 },
+      ],
+    },
   ];
   const session = {
     ...props.session,
     device: { ...local, quota },
     deviceModels: [{ id: agent.model, label: "Gemini", backend: "agy" as const }],
   };
-  render(
+  const view = (targetAgent: typeof agent) => (
     <>
-      <UsagePanel {...props} session={session} targetAgent={agent} />
-      <UsageIcon {...props} session={session} targetAgent={agent} />
-    </>,
+      <UsagePanel {...props} session={session} targetAgent={targetAgent} />
+      <UsageIcon {...props} session={session} targetAgent={targetAgent} />
+    </>
   );
-  expect(screen.queryByRole("meter")).toBeNull();
-  expect(screen.getByRole("img").getAttribute("aria-label")).not.toContain("95%");
-  const picker = screen.getByRole<HTMLSelectElement>("combobox", { name: "Quota account" });
-  const option = within(picker).getByRole<HTMLOptionElement>("option", { name: /Gemini/ });
-  fireEvent.change(picker, { target: { value: option.value } });
-  expect(screen.getByRole("meter").textContent).toBe("15%");
+  const { rerender } = render(view(agent));
+  const pools = () => screen.getAllByRole("group");
+  expect(pools()[0].getAttribute("aria-label")).toContain("Gemini");
+  expect(within(pools()[0]).getByText("Current pool")).toBeTruthy();
+  expect(screen.getAllByRole("meter").map((meter) => meter.textContent)).toEqual([
+    "15% used",
+    "95% used",
+    "0% used",
+  ]);
+  expect(
+    screen.getByRole("img").querySelector("[pathLength]")?.getAttribute("stroke-dasharray"),
+  ).toBe("15 100");
+  expect(screen.queryByRole("combobox", { name: "Quota account" })).toBeNull();
+
+  for (const name of ["agy/claude-sonnet", "agy/gpt-future"]) {
+    rerender(view({ ...agent, model: name }));
+    expect(pools()[0].getAttribute("aria-label")).toContain("Claude and GPT models");
+    expect(within(pools()[0]).getByText("Current pool")).toBeTruthy();
+    expect(screen.getByRole("img").getAttribute("data-tone")).toBe("critical");
+    expect(screen.getByRole("img").getAttribute("aria-label")).toContain("95%");
+  }
+  rerender(view({ ...agent, model: "agy/unknown" }));
+  expect(within(pools()[0]).getByText("Estimated pool match")).toBeTruthy();
+  expect(screen.getByRole("img").getAttribute("aria-label")).toContain("Estimated pool match");
 });
 
-it("follows the active account, allows inspection, and refreshes reset times only in the mounted panel", () => {
+it("prefers explicit model mappings and falls back to the declared primary pool", () => {
+  const targetAgent = {
+    id: "a",
+    name: "A",
+    avatar: "",
+    color: "",
+    isDefault: true,
+    model: "agy/nova",
+  };
+  const primary: QuotaEntry = { ...codex, source: "agy", label: "Primary", primary: true };
+  const pools: QuotaEntry[] = [
+    { ...claude, source: "agy", label: "Nova" },
+    primary,
+    { ...codex, source: "agy", label: "Partner", models: ["nova"] },
+  ];
+  const session = { ...props.session, device: { ...local, quota: pools } };
+  expect(quotaSelection({ ...props, session, targetAgent })).toMatchObject({
+    current: pools[2],
+    inferred: false,
+  });
+  expect(
+    quotaSelection({ ...props, session, targetAgent: { ...targetAgent, model: "agy/unknown" } }),
+  ).toMatchObject({ current: primary, inferred: true });
+  const emptyPrimary = { ...primary, windows: [] };
+  expect(
+    quotaSelection({
+      ...props,
+      session: { ...session, device: { ...local, quota: [emptyPrimary, pools[0], pools[2]] } },
+      targetAgent: { ...targetAgent, model: "agy/unknown" },
+    }),
+  ).toMatchObject({ current: pools[0], currentLimit: { utilization: 0.95 }, inferred: true });
+});
+
+it("follows the active account and refreshes all reset times only in the mounted panel", () => {
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
   vi.setSystemTime(fetchedAt);
   const primary = {
@@ -145,14 +204,11 @@ it("follows the active account, allows inspection, and refreshes reset times onl
   );
   rerender(panel(primary));
   expect(screen.getByRole("meter", { name: "Claude · studio · 5h" }).dataset.tone).toBe("critical");
-  expect(screen.getByText("Resets 2h")).toBeTruthy();
+  expect(screen.getAllByText("Resets 2h")).toHaveLength(3);
   act(() => {
     vi.advanceTimersByTime(60000);
   });
-  expect(screen.getByText("Resets 1h59m")).toBeTruthy();
-  const picker = () => screen.getByRole<HTMLSelectElement>("combobox", { name: "Quota account" });
-  const option = within(picker()).getByRole<HTMLOptionElement>("option", { name: "Qoder CN" });
-  fireEvent.change(picker(), { target: { value: option.value } });
+  expect(screen.getAllByText("Resets 1h59m")).toHaveLength(3);
   expect(screen.getByRole("meter", { name: "Qoder CN · Credits" }).textContent).toContain(
     "33 / 600 left",
   );
@@ -161,10 +217,10 @@ it("follows the active account, allows inspection, and refreshes reset times onl
   expect(screen.getByRole("img").getAttribute("aria-label")).toContain("80%");
   expect(screen.getByRole("meter", { name: "Codex · 5h" }).dataset.tone).toBe("warning");
   expect(screen.getByRole("meter", { name: "Codex · 7d" }).dataset.tone).toBeUndefined();
-  expect(screen.getAllByText("Resets 1h59m")).toHaveLength(2);
+  expect(screen.getAllByText("Resets 1h59m")).toHaveLength(3);
   rerender(panel({ ...primary, account: "not-present" }));
-  expect(screen.getByRole("img").getAttribute("aria-label")).not.toContain("95%");
-  expect(screen.queryByRole("meter")).toBeNull();
+  expect(screen.getByRole("img").getAttribute("aria-label")).toContain("Estimated pool match");
+  expect(screen.getAllByRole("meter")).toHaveLength(4);
   unmount();
   expect(vi.getTimerCount()).toBe(0);
 });
@@ -320,6 +376,40 @@ it("queries the usage ledger across scopes, periods, metrics, costs, and wires l
   expect(sent.at(-1)?.type).toBe("fingerprint_run");
   view.unmount();
   client.disconnect();
+});
+
+it("remembers scope, period and metric after remounting without a project", () => {
+  const active: Workspace = {
+    id: "ws-saved",
+    name: "Main",
+    project: "Yoke",
+    hostId: "local",
+    cwd: "D:\\projects\\yoke",
+    createdAt: 0,
+    agents: [],
+    messages: [],
+    projectLink: { role: "lead", projectId: "proj-saved" },
+  };
+  const panel = (activeWs: Workspace) => (
+    <UsagePanel {...props} session={{ ...props.session, activeWs }} />
+  );
+  const first = render(panel(active));
+  fireEvent.click(screen.getByRole("button", { name: "Project" }));
+  fireEvent.change(screen.getByRole("combobox", { name: "Time range" }), {
+    target: { value: "30d" },
+  });
+  fireEvent.change(screen.getByRole("combobox", { name: "Token metric" }), {
+    target: { value: "outputTokens" },
+  });
+  first.unmount();
+  const second = render(panel({ ...active, projectLink: undefined }));
+  expect(screen.getByRole("button", { name: "Session" }).getAttribute("aria-pressed")).toBe("true");
+  expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "Time range" }).value).toBe("30d");
+  expect(screen.getByRole<HTMLSelectElement>("combobox", { name: "Token metric" }).value).toBe(
+    "outputTokens",
+  );
+  second.rerender(panel(active));
+  expect(screen.getByRole("button", { name: "Project" }).getAttribute("aria-pressed")).toBe("true");
 });
 
 function ConnectedUsage({ hostId }: { hostId: string }) {

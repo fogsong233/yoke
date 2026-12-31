@@ -15,7 +15,9 @@ import type { z } from "zod";
 import type { SearchGrant, SearchRun } from "yoke-wire/protocol/task-search";
 import type { PdfResult } from "yoke-wire/protocol/task-pdf";
 import type { ModelOption } from "yoke-wire/presets";
+import type { QuotaEntry } from "yoke-wire/protocol/device";
 export type { ModelOption } from "yoke-wire/presets";
+export type { QuotaEntry } from "yoke-wire/protocol/device";
 import { Outbox, isExpired } from "./outbox";
 import { mergeWorkspace, reconcile, reconcileRows, updateRow } from "./reconcile";
 import { Delivery, type MessageDelivery } from "./delivery";
@@ -409,21 +411,6 @@ export interface Workspace {
   loadingOlder?: boolean;
   latestPageTick?: number;
   detailRequests?: ReadonlyMap<string, symbol>;
-}
-
-export interface QuotaWindow {
-  utilization: number;
-  resetsAt: number;
-}
-
-export interface QuotaEntry {
-  label: string;
-  // Absent: a Claude login (a server from before it was sent).
-  source?: "claude" | "codex" | "agy" | "qoder";
-  credits?: { remaining: number; total: number; resetsAt?: number };
-  fiveHour: QuotaWindow | null;
-  sevenDay: QuotaWindow | null;
-  fetchedAt: number;
 }
 
 export interface DeviceMetrics {

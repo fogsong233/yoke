@@ -8,62 +8,76 @@ import { TokenTrend } from "./TokenTrend";
 import "./usage.css";
 
 const percentage = (limit: Limit) => Math.round(limit.utilization * 100);
-const windowName = (limit: Limit) => (limit.period === "Credits" ? t("credits") : limit.period);
+const used = (limit: Limit) => t("quotaUtilization", { percent: percentage(limit) + "%" });
+const windowName = (limit: Limit) =>
+  limit.kind === "credits" ? t("credits") : (limit.period ?? t("quotaWindow"));
+const tone = (limit: Limit) =>
+  limit.utilization >= 0.95 ? "critical" : limit.utilization >= 0.8 ? "warning" : undefined;
 
 export function UsageIcon(props: UsageProps) {
   useLocale();
-  const { online, current, limits } = quotaSelection(props);
-  const matching = limits.filter((l) => l.entry === current);
-  const limit = matching.find((l) => l.period === "5h") ?? matching[0];
-  const angle = limit ? (limit.utilization - 0.5) * 224 : 0;
-  const label = !online
-    ? t("offline4")
-    : limit
-      ? t("usageGauge", {
+  const { online, currentLimit: limit, inferred } = quotaSelection(props);
+  const label = limit
+    ? [
+        t("usageGauge", {
           account: accountName(limit.entry),
           window: windowName(limit),
-          percent: percentage(limit) + "%",
-        })
-      : t("noQuotaDataAvailable");
+          usage: used(limit),
+        }),
+        inferred && t("quotaEstimatedPool"),
+        !online && t("offlineLastKnownUsage"),
+      ]
+        .filter(Boolean)
+        .join(" · ")
+    : t(online ? "noQuotaDataAvailable" : "offline4");
   return (
     <svg
       className="usage-gauge"
       role="img"
       aria-label={label}
+      data-tone={limit && tone(limit)}
       width="16"
       height="16"
       viewBox="0 0 16 16"
       fill="none"
-      stroke="currentColor"
-      strokeLinecap="round"
-      strokeLinejoin="round"
-      strokeWidth="1.1"
     >
       <title>{label}</title>
-      <path d="M2.4 12.45a6.4 6.4 0 1 1 11.2 0Q13.3 13 12.6 13H3.4q-.7 0-1-.55Z" />
-      <path d="M4.13 6.25l.68.47M8 4.22v.88M11.87 6.25l-.68.47" />
-      {online && limit ? (
-        <>
-          <path d="M8 9.41V6.14" transform={`rotate(${angle} 8 9.41)`} />
-          <circle cx="8" cy="9.41" r=".92" stroke="none" fill="currentColor" />
-        </>
-      ) : (
-        <path d="M6.6 9.5h2.8" />
+      <circle
+        cx="8"
+        cy="8"
+        r="6"
+        stroke="currentColor"
+        strokeWidth="2.5"
+        opacity={limit ? 0.3 : 0.55}
+        strokeDasharray={limit ? undefined : "2 2"}
+      />
+      {limit && (
+        <circle
+          cx="8"
+          cy="8"
+          r="6"
+          pathLength="100"
+          stroke="currentColor"
+          strokeWidth="2.5"
+          transform="rotate(-90 8 8)"
+          strokeDasharray={`${limit.utilization * 100} 100`}
+        />
       )}
+      {limit && tone(limit) && <circle cx="8" cy="8" r="1.4" fill="currentColor" />}
     </svg>
   );
 }
 
 function WindowMeter({ limit, now }: { limit: Limit; now: number }) {
-  const { entry, period, utilization, resetAt } = limit;
-  const credits = period === "Credits" && entry.credits;
+  const { entry, kind, utilization, resetAt } = limit;
+  const credits = kind === "credits" && entry.credits;
   const amount = credits
     ? t("creditsRemaining", { remaining: credits.remaining, total: credits.total })
-    : percentage(limit) + "%";
+    : used(limit);
   return (
-    <div className="usage-window">
+    <div className="usage-window" data-tone={tone(limit)}>
       <div className="usage-line">
-        <span>{windowName(limit)}</span>
+        <span className="usage-window-name">{windowName(limit)}</span>
         {resetAt != null && Number.isFinite(resetAt) && (
           <small>
             {t("resets")} {formatResetTime(resetAt, now)}
@@ -76,58 +90,53 @@ function WindowMeter({ limit, now }: { limit: Limit; now: number }) {
           aria-valuemax={100}
           aria-valuenow={percentage(limit)}
           aria-valuetext={amount}
-          data-tone={utilization >= 0.95 ? "critical" : utilization >= 0.8 ? "warning" : undefined}
+          data-tone={tone(limit)}
         >
           {amount}
         </span>
       </div>
       <div className="usage-track">
-        <div style={{ width: percentage(limit) + "%" }} />
+        <div style={{ width: utilization * 100 + "%" }} />
       </div>
     </div>
   );
 }
+
 type Quota = ReturnType<typeof quotaSelection>;
 function QuotaWindows({ quota, now }: { quota: Quota; now: number }) {
-  const { entries, current, online, limits } = quota;
-  const [selected, setSelected] = useState<Limit["entry"]>();
-  const chosen =
-    (selected && entries.find((e) => e.label === selected.label && e.source === selected.source)) ??
-    current;
-  const visible = limits.filter((l) => l.entry === chosen);
-  const order = { "5h": 0, "7d": 1, Credits: 2 };
+  const { entries, current, online, limits, inferred } = quota;
+  const visible = current ? [current, ...entries.filter((entry) => entry !== current)] : entries;
   return (
     <>
       {!online && <small>{t("offlineLastKnownUsage")}</small>}
-      {!!entries.length && (
-        <div className="usage-line">
-          {entries.length === 1 && current ? (
-            <strong>{accountName(current)}</strong>
-          ) : (
-            <select
-              className="usage-select"
-              aria-label={t("usageAccount")}
-              value={chosen ? entries.indexOf(chosen) : -1}
-              onChange={(e) => setSelected(entries[e.target.selectedIndex - (current ? 0 : 1)])}
-            >
-              {!current && <option value={-1}>{t("usageMissing")}</option>}
-              {entries.map((entry, i) => (
-                <option value={i} key={i}>
-                  {accountName(entry)}
-                </option>
-              ))}
-            </select>
-          )}
-          <small>{t("usageUsed")}</small>
-        </div>
-      )}
-      {visible.length ? (
-        visible
-          .sort((a, b) => order[a.period] - order[b.period])
-          .map((l) => <WindowMeter key={l.period} limit={l} now={now} />)
-      ) : (
-        <small>{t("noQuotaDataAvailable")}</small>
-      )}
+      {visible.length === 0 && <small>{t("noQuotaDataAvailable")}</small>}
+      {visible.map((entry) => {
+        const name = accountName(entry);
+        const windows = limits.filter((limit) => limit.entry === entry);
+        return (
+          <div
+            className="usage-pool"
+            key={JSON.stringify([entry.source, entry.id ?? entry.label])}
+            data-current={(entry === current && !!quota.agent) || undefined}
+            role="group"
+            aria-label={name}
+          >
+            <div className="usage-line usage-pool-title">
+              <strong>{name}</strong>
+              {entry === current && quota.agent && (
+                <small>{t(inferred ? "quotaEstimatedPool" : "quotaCurrentPool")}</small>
+              )}
+            </div>
+            {windows.length ? (
+              windows.map((limit, index) => (
+                <WindowMeter key={limit.id ?? index} limit={limit} now={now} />
+              ))
+            ) : (
+              <small>{t("noQuotaDataAvailable")}</small>
+            )}
+          </div>
+        );
+      })}
     </>
   );
 }
@@ -144,18 +153,8 @@ export function UsagePanel(props: UsageProps) {
   }, []);
   return (
     <div className="usage-panel" role="region" aria-label={t("usage")}>
-      <section>
-        <QuotaWindows
-          key={JSON.stringify([
-            session.device?.id,
-            session.activeWs?.id,
-            agent?.id,
-            agent?.model,
-            agent?.account,
-          ])}
-          quota={quota}
-          now={now}
-        />
+      <section aria-label={t("usageUsed")}>
+        <QuotaWindows quota={quota} now={now} />
         {!!accounts.length && (
           <label className="usage-line usage-account">
             <small>{t("defaultAccount")}</small>

@@ -8,13 +8,23 @@ import type { ModelOption } from "../presets";
 import { builtinHarnessIds, harnessId } from "./harness";
 export interface QuotaWindow {
   utilization: number;
-  resetsAt: number;
+  resetsAt?: number;
+}
+
+export interface NamedQuotaWindow extends QuotaWindow {
+  id?: string;
+  name?: string;
+  period?: string;
 }
 
 export interface QuotaEntry {
   label: string;
   // Absent: a Claude login (entries from before it was added).
   source?: "claude" | "codex" | "agy" | "qoder";
+  id?: string;
+  primary?: boolean;
+  models?: string[];
+  windows?: NamedQuotaWindow[];
   credits?: { remaining: number; total: number; resetsAt?: number };
   fiveHour: QuotaWindow | null;
   sevenDay: QuotaWindow | null;

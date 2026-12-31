@@ -1,4 +1,5 @@
-import type { QuotaEntry } from "yoke-wire/protocol/device";
+import type { NamedQuotaWindow, QuotaEntry } from "yoke-wire/protocol/device";
+import { z } from "zod";
 import { spawn } from "child_process";
 import * as fs from "fs";
 import * as http from "http";
@@ -19,103 +20,106 @@ const QUOTA_INTERVAL_MS = 5 * 60_000;
 const AGY_INTERVAL_MS = 10 * 60_000;
 const AGY_TIMEOUT_MS = 60_000;
 
-// agy's pools by the name `agy usage` gives them, Gemini first.
-const AGY_POOLS: Array<[string, string]> = [
-  ["Gemini Models", "Gemini"],
-  ["Claude and GPT models", "agy Claude/GPT"],
-];
+const optionalName = z.string().min(1).optional().catch(undefined);
+const agyBucket = z.object({
+  id: optionalName,
+  name: optionalName,
+  window: optionalName,
+  remaining_fraction: z.number(),
+  reset_time: optionalName,
+});
+const agyGroup = z.object({
+  id: optionalName,
+  name: optionalName,
+  primary: z.boolean().optional().catch(undefined),
+  models: z.array(z.string().min(1)).optional().catch(undefined),
+  buckets: z.array(z.unknown()),
+});
+const agyUsage = z.object({
+  command: z.object({ data: z.object({ groups: z.array(z.unknown()) }) }),
+});
 
-interface AgyUsageJson {
-  command?: {
-    data?: {
-      groups?: Array<{
-        name?: string;
-        buckets?: Array<{
-          name?: string;
-          window?: string;
-          remaining_fraction?: number;
-          reset_time?: string;
-        }>;
-      }>;
-    };
+function quotaWindow(
+  remaining: number,
+  resetsAt?: string,
+  metadata: Pick<NamedQuotaWindow, "id" | "name" | "period"> = {},
+): NamedQuotaWindow {
+  const at = resetsAt === undefined ? NaN : Date.parse(resetsAt);
+  return {
+    ...metadata,
+    utilization: Math.max(0, Math.min(1, 1 - remaining)),
+    ...(Number.isFinite(at) && { resetsAt: Math.round(at / 1000) }),
+  };
+}
+
+function agyPool(
+  label: string,
+  fetchedAt: number,
+  windows: NamedQuotaWindow[],
+  metadata: Pick<QuotaEntry, "id" | "models" | "primary"> = {},
+): QuotaEntry {
+  // Preserve the old fields for consumers that only know about these two windows.
+  const legacy = (matches: (window: NamedQuotaWindow) => boolean) => {
+    const window = windows.find(matches);
+    return window
+      ? {
+          utilization: window.utilization,
+          ...(window.resetsAt === undefined ? {} : { resetsAt: window.resetsAt }),
+        }
+      : null;
+  };
+  return {
+    ...metadata,
+    label,
+    source: "agy",
+    fiveHour: legacy(({ period, name }) => period === "5h" || /^Five Hour\b/i.test(name ?? "")),
+    sevenDay: legacy(
+      ({ period, name }) => period === "weekly" || period === "7d" || /^Weekly\b/i.test(name ?? ""),
+    ),
+    windows,
+    fetchedAt,
   };
 }
 
 function parseAgyQuotaJson(stdout: string, now: number): QuotaEntry[] | null {
-  const trimmed = stdout.trim();
-  if (!trimmed.startsWith("{")) return null;
-  let parsed: unknown;
+  let raw: unknown;
   try {
-    parsed = JSON.parse(trimmed);
+    raw = JSON.parse(stdout.trim());
   } catch {
     return null;
   }
-  if (!parsed || typeof parsed !== "object") return null;
-  const groups = (parsed as AgyUsageJson).command?.data?.groups;
-  if (!Array.isArray(groups)) return null;
-  const pools = new Map<string, QuotaEntry>();
-  for (const group of groups) {
-    if (!group || typeof group !== "object") continue;
-    const label = AGY_POOLS.find(([name]) => name === group.name)?.[1];
-    if (!label || !Array.isArray(group.buckets)) continue;
-    for (const bucket of group.buckets) {
-      if (!bucket || typeof bucket !== "object") continue;
-      if (
-        typeof bucket.remaining_fraction !== "number" ||
-        Number.isNaN(bucket.remaining_fraction)
-      ) {
-        continue;
-      }
-      if (typeof bucket.reset_time !== "string") continue;
-      const at = Date.parse(bucket.reset_time);
-      if (Number.isNaN(at)) continue;
-      const entry = pools.get(label) ?? {
-        label,
-        source: "agy" as const,
-        fiveHour: null,
-        sevenDay: null,
-        fetchedAt: now,
-      };
-      const value = {
-        utilization: Math.max(0, Math.min(1, 1 - bucket.remaining_fraction)),
-        resetsAt: Math.round(at / 1000),
-      };
-      const name = typeof bucket.name === "string" ? bucket.name : "";
-      if (bucket.window === "weekly" || /^Weekly/i.test(name)) entry.sevenDay = value;
-      else if (bucket.window === "5h" || /^Five Hour/i.test(name)) entry.fiveHour = value;
-      else continue;
-      pools.set(label, entry);
-    }
-  }
-  return AGY_POOLS.flatMap(([, label]) => pools.get(label) ?? []);
+  const usage = agyUsage.safeParse(raw);
+  if (!usage.success) return null;
+  return usage.data.command.data.groups.flatMap((raw) => {
+    const group = agyGroup.safeParse(raw);
+    if (!group.success) return [];
+    const { id, name, primary, models, buckets } = group.data;
+    const label = name ?? id;
+    if (!label) return [];
+    const windows = buckets.flatMap((raw) => {
+      const bucket = agyBucket.safeParse(raw);
+      if (!bucket.success) return [];
+      const { id, name, window: period, remaining_fraction, reset_time } = bucket.data;
+      return [quotaWindow(remaining_fraction, reset_time, { id, name, period })];
+    });
+    return [agyPool(label, now, windows, { id, models, primary })];
+  });
 }
 
-// Parses `agy usage --json` (agy 1.5.22+) or legacy `agy -p /quota` tab lines:
-// "<pool>\t<Weekly|Five Hour> Limit Remaining\t<n>%\t<reset, ISO 8601>".
+// Parses `agy usage --json` or legacy tab-separated usage windows.
 export function parseAgyQuota(stdout: string, now = Date.now()): QuotaEntry[] {
   const fromJson = parseAgyQuotaJson(stdout, now);
   if (fromJson !== null) return fromJson;
-  const pools = new Map<string, QuotaEntry>();
+  const pools = new Map<string, NamedQuotaWindow[]>();
   for (const line of stdout.split("\n")) {
-    const [pool, window, remaining, reset] = line.trim().split("\t");
+    const [pool, name, remaining, reset] = line.trim().split("\t");
     const pct = /^(\d+(?:\.\d+)?)%$/.exec(remaining ?? "")?.[1];
-    const at = Date.parse(reset ?? "");
-    const label = AGY_POOLS.find(([name]) => name === pool)?.[1];
-    if (!label || pct === undefined || Number.isNaN(at)) continue;
-    const entry = pools.get(label) ?? {
-      label,
-      source: "agy" as const,
-      fiveHour: null,
-      sevenDay: null,
-      fetchedAt: now,
-    };
-    const value = { utilization: 1 - Number(pct) / 100, resetsAt: Math.round(at / 1000) };
-    if (/^Weekly/i.test(window)) entry.sevenDay = value;
-    else if (/^Five Hour/i.test(window)) entry.fiveHour = value;
-    else continue;
-    pools.set(label, entry);
+    if (!pool || !name || pct === undefined) continue;
+    const windows = pools.get(pool) ?? [];
+    windows.push(quotaWindow(Number(pct) / 100, reset, { name }));
+    pools.set(pool, windows);
   }
-  return AGY_POOLS.flatMap(([, label]) => pools.get(label) ?? []);
+  return Array.from(pools, ([label, windows]) => agyPool(label, now, windows));
 }
 
 // One `agy usage --json` in an empty folder of its own.

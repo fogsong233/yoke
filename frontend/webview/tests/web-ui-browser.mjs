@@ -337,6 +337,31 @@ async function fixture(t) {
             fiveHour: { utilization: 0.82, resetsAt },
             sevenDay: { utilization: 0.45, resetsAt },
           },
+          {
+            source: "agy",
+            id: "gemini",
+            label: "Gemini Models",
+            fetchedAt: time,
+            fiveHour: null,
+            sevenDay: null,
+            windows: [{ id: "gemini-day", period: "daily", utilization: 0.12 }],
+          },
+          {
+            source: "agy",
+            id: "partner",
+            label: "Partner Models",
+            fetchedAt: time,
+            fiveHour: null,
+            sevenDay: null,
+            windows: [
+              {
+                id: "partner-day",
+                name: "partner_preview_per_model_daily_remaining",
+                period: "daily",
+                utilization: 0,
+              },
+            ],
+          },
         ],
       });
       ws.on("message", (raw) => {
@@ -612,6 +637,12 @@ async function refresh(browser, hold, changes) {
 async function usage(browser, label) {
   await click(browser, panelTab("usage"));
   await until(browser, shown, '.usage-panel [role="meter"][aria-label="Codex · 5h"]', "82%");
+  await until(
+    browser,
+    shown,
+    '.usage-panel [role="meter"][aria-label="Antigravity · Partner Models · partner_preview_per_model_daily_remaining"]',
+    "0%",
+  );
   assert.ok(
     await evaluate(browser, () => {
       const pane = document.querySelector(".usage-panel");
@@ -619,7 +650,7 @@ async function usage(browser, label) {
       const tracks = [...pane.querySelectorAll(".usage-track")];
       return (
         pane.scrollWidth <= pane.clientWidth + 1 &&
-        tracks.length === 2 &&
+        tracks.length === 4 &&
         tracks.every((track) => track.clientWidth > 5) &&
         bounds.top >= 0 &&
         bounds.bottom <= innerHeight + 1
