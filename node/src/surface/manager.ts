@@ -17,6 +17,7 @@ import {
   type SurfaceRouteTier,
   type SurfaceSnapshotReply,
   type SurfaceSize,
+  type SurfaceViewport,
 } from "yoke-wire/protocol/surface";
 
 const sourceSize = surfaceRegistration.pick({ width: true, height: true });
@@ -38,13 +39,18 @@ export interface CapturedSurfaceFrame {
   height: number;
   data: Uint8Array;
   sourceSize?: SurfaceSize;
+  region?: SurfaceFrameMeta["region"];
 }
 
 export interface SurfaceDriver<Action = unknown, Snapshot = unknown, Result = unknown> {
   snapshot(operation: SurfaceOperation, screenshot?: boolean): Promise<Snapshot>;
   execute(action: Action, operation: SurfaceActionContext): Promise<Result>;
   humanInput(input: SurfaceHumanInput, operation: SurfaceOperation): Promise<void>;
-  captureFrame(profile: SurfaceCaptureProfile, signal: AbortSignal): Promise<CapturedSurfaceFrame>;
+  captureFrame(
+    profile: SurfaceCaptureProfile,
+    signal: AbortSignal,
+    viewport?: SurfaceViewport,
+  ): Promise<CapturedSurfaceFrame>;
   startScreencast(
     profile: SurfaceCaptureProfile,
     frame: (frame: CapturedSurfaceFrame) => void,
@@ -115,33 +121,13 @@ function validFrame(frame: CapturedSurfaceFrame, tier: SurfaceRouteTier) {
     Number.isInteger(frame.width) &&
     Number.isInteger(frame.height) &&
     frame.width > 0 &&
-    frame.width <= surfaceCaptureProfiles[tier].maxWidth &&
+    frame.width <= (frame.region?.width ?? surfaceCaptureProfiles[tier].maxWidth) &&
     frame.height > 0 &&
     frame.height <= 16_384 &&
     frame.data.byteLength > 0 &&
     frame.data.byteLength <= 254 * 1024 &&
     (frame.mime === "image/jpeg" || frame.mime === "image/webp")
   );
-}
-
-function humanOverlay(input: SurfaceHumanInput): SurfaceActionOverlay | undefined {
-  switch (input.type) {
-    case "click":
-      return { action: "click", label: "Click", point: { x: input.x, y: input.y } };
-    case "swipe":
-      return {
-        action: "swipe",
-        label: "Swipe",
-        point: { x: input.x1, y: input.y1 },
-        endPoint: { x: input.x2, y: input.y2 },
-      };
-    case "scroll":
-      return { action: "scroll", label: "Scroll", point: { x: input.x, y: input.y } };
-    case "nav":
-      return { action: "navigate", label: input.action };
-    case "text":
-      return { action: "type", label: "Type" };
-  }
 }
 
 export class SurfaceManager<Action, Snapshot, Result> {
@@ -300,7 +286,7 @@ export class SurfaceManager<Action, Snapshot, Result> {
         }
       }
       case "surface_snapshot":
-        return this.snapshot();
+        return this.snapshot(message.viewport);
     }
   }
 
@@ -415,7 +401,6 @@ export class SurfaceManager<Action, Snapshot, Result> {
       this.humanActivity();
       try {
         await this.driver.humanInput(input, operation);
-        return input;
       } finally {
         control.humanRunning = false;
         if (this.control === control && remaining(control) > 0) this.humanActivity();
@@ -425,17 +410,8 @@ export class SurfaceManager<Action, Snapshot, Result> {
       () => {},
       () => {},
     );
-    const input = await abortable(operation.signal, () => pending);
+    await abortable(operation.signal, () => pending);
     base.check();
-    if (original !== this.epoch()) return;
-    const overlay = humanOverlay(input);
-    if (overlay && this.watch)
-      this.output.overlay({
-        ...overlay,
-        surfaceId: this.info.id,
-        seq: ++this.seq,
-        timestamp: Date.now(),
-      });
   }
 
   private humanActivity() {
@@ -581,23 +557,38 @@ export class SurfaceManager<Action, Snapshot, Result> {
     if (this.keyframes.length || watch.change) this.flush();
   }
 
-  private async snapshot(): Promise<SurfaceSnapshotReply> {
+  async captureStill(tier: SurfaceRouteTier, signal: AbortSignal, viewport?: SurfaceViewport) {
     const watch = this.watch;
     if (!watch) throw Error("Surface snapshot requires a watch");
-    const signal = watch.cancel.signal;
+    signal = AbortSignal.any([watch.cancel.signal, signal]);
+    if (viewport?.geometryEpoch !== undefined && viewport.geometryEpoch !== this.epoch())
+      throw Error("Surface geometry changed");
     const frame = await abortable(signal, () =>
-      this.driver.captureFrame(surfaceCaptureProfiles.server, signal),
+      viewport
+        ? this.driver.captureFrame(surfaceCaptureProfiles[tier], signal, viewport)
+        : this.driver.captureFrame(surfaceCaptureProfiles[tier], signal),
     );
     signal.throwIfAborted();
-    if (!validFrame(frame, "server")) throw Error("Invalid surface snapshot");
+    if (!validFrame(frame, tier)) throw Error("Invalid surface snapshot");
     this.updateGeometry(frame);
     const geometryEpoch = this.epoch();
+    return { meta: this.metadata(frame, tier), geometryEpoch, data: frame.data };
+  }
+
+  private async snapshot(viewport?: SurfaceViewport): Promise<SurfaceSnapshotReply> {
+    const watch = this.watch;
+    if (!watch) throw Error("Surface snapshot requires a watch");
+    const { meta, geometryEpoch, data } = await this.captureStill(
+      "server",
+      watch.cancel.signal,
+      viewport,
+    );
     return {
       type: "surface_frame",
       hostId: this.info.hostId,
-      meta: this.metadata(frame, "server"),
-      data: Buffer.from(frame.data).toString("base64"),
-      ...(geometryEpoch === undefined ? {} : { geometryEpoch }),
+      meta,
+      geometryEpoch,
+      data: Buffer.from(data).toString("base64"),
     };
   }
 
@@ -618,7 +609,7 @@ export class SurfaceManager<Action, Snapshot, Result> {
   }
 
   private metadata(frame: CapturedSurfaceFrame, tier: SurfaceRouteTier): SurfaceFrameMeta {
-    const { width, height, mime, data } = frame;
+    const { width, height, mime, data, region } = frame;
     return {
       surfaceId: this.info.id,
       seq: ++this.seq,
@@ -628,6 +619,7 @@ export class SurfaceManager<Action, Snapshot, Result> {
       height,
       tier,
       bytes: data.byteLength,
+      ...(region && { region }),
     };
   }
 }

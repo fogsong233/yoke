@@ -19,7 +19,7 @@
 
 [storage.rs](src/storage.rs) 按 `--config`、`--data-dir`、`YOKE_CONFIG`、`YOKE_DATA_DIR`、`AGENT_TEAM_BASE_DIR`、`bootstrap.toml` 的 `config_path`、默认配置的顺序选择配置文件。宿主负责把目录参数换成配置文件路径、校验及读取文件。[storagePlan](../src/kernel/storage.ts) 只把候选项是否存在传给 Rust。数据与安装目录由宿主根据选中的配置文件解析。
 
-[视频规则](src/video.rs)统一约束 H.264 协商方向、帧比例和有限重试。[原生发送器与内核共用尺寸函数](src/video_size.rs)，节点原样传递采集尺寸，发送器等 H.264 等级确定后结合路由上限一次取整。无效帧不计入播放活性。
+[视频规则](src/video.rs)统一约束 H.264 协商方向、帧比例、快照节拍和有限重试。[原生发送器与内核共用尺寸函数](src/video_size.rs)，在 H.264 等级的宏块预算内计算帧尺寸和帧率。[视口](src/viewport.rs)按同一取整规则从归一化边缘计算原屏裁剪范围。[LAN 规则](src/lan.rs)统一分类直连地址和校验子网。
 
 ## 重连示例
 

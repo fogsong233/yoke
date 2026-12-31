@@ -5,8 +5,25 @@ rule!(videoExtent(width, height, relay, level, axis) {
         || !(30..=255).contains(&level) || !(0..=1).contains(&relay) {
         return -1;
     }
-    let (w, h) = video_size::fit(width as u32, height as u32, relay == 1, level as u8);
+    let (w, h) = video_size::fit(width as u32, height as u32, level as u8);
     match axis { 0 => w as i32, 1 => h as i32, _ => -1 }
+});
+
+rule!(videoFrameRate(width, height, level) {
+    if !(2..=16384).contains(&width) || !(2..=16384).contains(&height)
+        || !(30..=255).contains(&level) {
+        return -1;
+    }
+    video_size::frame_rate(width as u32, height as u32, level as u8) as i32
+});
+
+rule!(snapshotDelayMs(roundTrip, interactive) {
+    if !(0..=12000).contains(&roundTrip) || !(0..=1).contains(&interactive) {
+        return -1;
+    }
+    // A request is sent only after its predecessor settles. Leave capture and
+    // input capacity on the host, with a shorter recovery gap during interaction.
+    (roundTrip / if interactive == 1 { 4 } else { 2 }).clamp(16, 1000)
 });
 
 // Desktop/JPEG rectangles only allow rounding to even pixels. A mobile

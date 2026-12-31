@@ -41,6 +41,15 @@ pub enum Modifier {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Region {
+    x: u32,
+    y: u32,
+    width: u32,
+    height: u32,
+}
+
+#[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
 pub enum Request {
     Size,
@@ -49,6 +58,7 @@ pub enum Request {
         max_width: u32,
         quality: u8,
         semantics: bool,
+        region: Option<Region>,
     },
     Move {
         x: u32,
@@ -334,6 +344,7 @@ impl Desktop {
                 max_width,
                 quality,
                 semantics,
+                region,
             } => {
                 if max_width == 0 || !(1..=100).contains(&quality) {
                     return Err("Invalid snapshot profile".into());
@@ -347,8 +358,13 @@ impl Desktop {
                 } else {
                     None
                 };
-                let ((width, height), data) =
-                    self.read(|pixels| image::jpeg(pixels, self.size, max_width, quality))?;
+                let ((width, height), data) = self.read(|pixels| match region {
+                    Some(region) => {
+                        let (size, cropped) = image::crop(pixels, self.size, region)?;
+                        image::jpeg(&cropped, size, max_width, quality)
+                    }
+                    None => image::jpeg(pixels, self.size, max_width, quality),
+                })?;
                 let elements = inspection
                     .map(|i| i.finish(&self.stop))
                     .transpose()?

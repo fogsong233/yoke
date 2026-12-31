@@ -2,6 +2,7 @@ import { z } from "zod";
 import { browserOwner } from "../transport/peer-owner";
 import { inputStatuses, isSurfaceId, isInputSequence } from "./input-receipt";
 import { readSurfaceApproval, type SurfaceApproval } from "./surface-approval";
+import { SURFACE_LAN_LEASE_MS } from "../kernel/bindings";
 
 export type { SurfaceApproval } from "./surface-approval";
 
@@ -39,6 +40,8 @@ export interface SurfaceInfo {
   projection?: "idle" | "requesting" | "active";
   approval?: SurfaceApproval;
   stream?: "av" | "video";
+  viewport?: true;
+  lan?: true;
   controlMode: SurfaceControlMode;
   lease?: SurfaceLease;
   leaseExpiresAt?: number;
@@ -60,6 +63,7 @@ export interface SurfaceFrameMeta extends SurfaceSize {
   mime: "image/webp" | "image/jpeg";
   tier: SurfaceRouteTier;
   bytes: number;
+  region?: SurfaceRegion;
 }
 
 export interface SurfaceOverlay {
@@ -94,6 +98,28 @@ const id = z.string().refine(isSurfaceId);
 const holder = z.enum(["ai", "human"]);
 const tier = z.enum(["direct", "relay", "server"]);
 const dimension = z.int().min(1).max(maxDimension);
+export const viewportUnits = 1_000_000;
+const viewportEdge = z.int().min(0).max(viewportUnits);
+export const surfaceQuality = z.enum(["auto", "original", "sharp", "smooth"]);
+export const surfaceViewport = z.object({
+  quality: surfaceQuality,
+  width: dimension,
+  height: dimension,
+  geometryEpoch: z.int().nonnegative().optional(),
+  region: z
+    .object({ left: viewportEdge, top: viewportEdge, right: viewportEdge, bottom: viewportEdge })
+    .refine(({ left, top, right, bottom }) => left < right && top < bottom)
+    .optional(),
+});
+export type SurfaceViewport = z.infer<typeof surfaceViewport>;
+export type SurfaceQuality = z.infer<typeof surfaceQuality>;
+export const surfaceRegion = z.object({
+  x: z.int().min(0).lt(maxDimension),
+  y: z.int().min(0).lt(maxDimension),
+  width: dimension,
+  height: dimension,
+});
+export type SurfaceRegion = z.infer<typeof surfaceRegion>;
 const point = { x: z.number().min(0).lt(maxDimension), y: z.number().min(0).lt(maxDimension) };
 const delta = z.number().min(-32_768).max(32_768);
 const keyName = z.string().min(1).max(64).refine(printable);
@@ -184,6 +210,8 @@ export const surfaceRegistration = z.object({
   projection: z.enum(["idle", "requesting", "active"]).optional(),
   approval: surfaceApproval.optional(),
   stream: z.enum(["av", "video"]).optional(),
+  viewport: z.literal(true).optional(),
+  lan: z.literal(true).optional(),
 });
 
 export const surfaceLease = z.object({
@@ -208,7 +236,12 @@ const surfacePeerBinding = surfacePeerRef.omit({ page: true }).extend({
   owner: browserOwner,
 });
 const watch = z.object({ type: z.literal("surface_watch"), ...target, tier });
-const watchRequest = watch.extend({ requestId: id, peer: surfacePeerRef.optional() });
+const watchRequest = watch.extend({
+  requestId: id,
+  peer: surfacePeerRef.optional(),
+  candidate: z.literal(true).optional(),
+  lan: z.uuid().optional(),
+});
 export type SurfaceWatchRequest = z.infer<typeof watchRequest>;
 export type SurfaceWatchFailureCode = "media" | "denied" | "unavailable";
 const unwatch = z.object({ type: z.literal("surface_unwatch"), ...target });
@@ -242,7 +275,69 @@ export const surfaceInputReceipt = z.object({
   status: z.enum(inputStatuses),
 });
 export type SurfaceInputReceipt = z.infer<typeof surfaceInputReceipt>;
-const snapshot = z.object({ type: z.literal("surface_snapshot"), ...target, requestId });
+const snapshot = z.object({
+  type: z.literal("surface_snapshot"),
+  ...target,
+  requestId,
+  viewport: surfaceViewport.optional(),
+});
+export const surfaceLanQuery = z.object({
+  type: z.literal("surface_lan"),
+  ...target,
+  requestId: z.uuid(),
+});
+export const surfaceLanGrant = surfaceLanQuery.extend({ session: z.uuid() });
+export const surfaceLanPath = "/api/direct/surface";
+export const surfaceLanPing = "/api/direct/ping";
+const lanEndpoint = z.url({ protocol: /^wss$/ }).refine((value) => {
+  const endpoint = new URL(value);
+  return (
+    endpoint.pathname === surfaceLanPath &&
+    !endpoint.username &&
+    !endpoint.password &&
+    !endpoint.search &&
+    !endpoint.hash
+  );
+});
+export const surfaceLanReply = surfaceLanGrant.extend({
+  ticket: z.uuid(),
+  endpoints: z.array(lanEndpoint).min(1).max(16),
+  certificate: z.string().min(1).max(16_384),
+});
+export const surfaceLanLeaseMs = SURFACE_LAN_LEASE_MS;
+export const maxSurfacePeers = 128;
+const lanBinding = z.object({
+  session: z.uuid(),
+  active: z.boolean(),
+  renewal: z.int().nonnegative(),
+});
+export const surfaceLanOpen = z.object({
+  type: z.literal("open"),
+  ...target,
+  ticket: z.uuid(),
+  challenge: z.uuid(),
+});
+export const surfaceLanReady = surfaceLanOpen
+  .omit({ ticket: true })
+  .extend({ type: z.literal("ready") });
+export const surfaceLanSelected = z.object({
+  type: z.literal("selected"),
+  ...target,
+  session: z.uuid(),
+});
+export const surfaceLanNext = z.object({
+  type: z.literal("next"),
+  viewport: surfaceViewport.optional(),
+});
+export const surfaceLanMessage = z.discriminatedUnion("type", [
+  surfaceLanOpen,
+  surfaceLanNext,
+  input,
+]);
+export type SurfaceLanBinding = z.infer<typeof lanBinding>;
+export type SurfaceLanQuery = z.infer<typeof surfaceLanQuery>;
+export type SurfaceLanGrant = z.infer<typeof surfaceLanGrant>;
+export type SurfaceLanReply = z.infer<typeof surfaceLanReply>;
 
 export const delegateSurface = z.object({
   type: z.literal("surface_delegate"),
@@ -279,6 +374,7 @@ export const surfaceClientMessage = z.discriminatedUnion("type", [
   revoke,
   input,
   snapshot,
+  surfaceLanQuery,
 ]);
 
 export const surfaceReleaseMessage = z.discriminatedUnion("type", [
@@ -287,7 +383,10 @@ export const surfaceReleaseMessage = z.discriminatedUnion("type", [
 ]);
 
 export const surfaceNodeMessage = z.discriminatedUnion("type", [
-  watch.extend({ peers: z.array(surfacePeerBinding).max(128).optional() }),
+  watch.extend({
+    peers: z.array(surfacePeerBinding).max(maxSurfacePeers).optional(),
+    lan: z.array(lanBinding).max(maxSurfacePeers).optional(),
+  }),
   grant.extend({ lease: surfaceLease }),
   ...surfaceReleaseMessage.options,
   input.extend({ staleGeometry: z.literal(true).optional() }),
@@ -326,12 +425,14 @@ const frame = z.object({
     timestamp: z.int().nonnegative(),
     mime: z.enum(["image/webp", "image/jpeg"]),
     tier,
+    region: surfaceRegion.optional(),
     bytes: z
       .int()
       .positive()
       .max(256 * 1024),
   }),
 });
+export const surfacePeerFrame = frame;
 export const surfaceSnapshotReply = frame.extend({
   data: z.string().min(1).max(350_000),
   requestId,

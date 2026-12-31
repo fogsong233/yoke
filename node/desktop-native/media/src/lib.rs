@@ -6,7 +6,7 @@ mod tests;
 #[path = "../../../../wire/rust/src/video_size.rs"]
 mod video_size;
 
-use encoder::{Encoder, Encoders};
+use encoder::Encoders;
 use negotiation::Peer;
 use rate::Rate;
 use serde::Deserialize;
@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 use std::task::Poll;
 use std::time::{Duration, Instant};
 use tokio::sync::{oneshot, watch, Notify};
-use tokio::time::{interval, sleep, timeout, MissedTickBehavior};
+use tokio::time::{sleep, timeout};
 use webrtc::media::Sample;
 use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState as State;
 use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
@@ -46,7 +46,7 @@ pub struct Offer {
     pub servers: Vec<IceServer>,
     pub width: u32,
     pub height: u32,
-    pub fps: u32,
+    pub fps: Option<u32>,
 }
 
 #[derive(Copy, Clone)]
@@ -54,25 +54,23 @@ struct Video {
     width: u32,
     height: u32,
     fps: u32,
-    route: Route,
 }
 
 impl Video {
     fn from_offer(offer: &Offer) -> Result<Self, String> {
-        let max_fps = if offer.route == Route::Relay { 15 } else { 30 };
-        let (width, height, fps) = (offer.width, offer.height, offer.fps);
+        const FRAME_RATE_LIMIT: u32 = 120;
+        let (width, height, fps) = (
+            offer.width,
+            offer.height,
+            offer.fps.unwrap_or(FRAME_RATE_LIMIT),
+        );
         if !(2..=16384).contains(&width)
             || !(2..=16384).contains(&height)
-            || !(1..=max_fps).contains(&fps)
+            || !(1..=FRAME_RATE_LIMIT).contains(&fps)
         {
             return Err("Unsupported desktop video dimensions or frame rate".into());
         }
-        Ok(Self {
-            width,
-            height,
-            fps,
-            route: offer.route,
-        })
+        Ok(Self { width, height, fps })
     }
 
     fn bytes(self) -> usize {
@@ -80,17 +78,15 @@ impl Video {
     }
 
     fn fit_level(&mut self, level: u8) {
-        (self.width, self.height) =
-            video_size::fit(self.width, self.height, self.route == Route::Relay, level);
+        (self.width, self.height) = video_size::fit(self.width, self.height, level);
+        self.fps = self
+            .fps
+            .min(video_size::frame_rate(self.width, self.height, level));
     }
 
     fn max_kbps(self) -> u32 {
-        let limit = if self.route == Route::Direct {
-            6500
-        } else {
-            1500
-        };
-        (self.width * self.height * self.fps / 8000).clamp(320, limit)
+        ((u64::from(self.width) * u64::from(self.height) * u64::from(self.fps) / 8000) as u32)
+            .max(320)
     }
 }
 
@@ -185,16 +181,10 @@ pub async fn answer(
     let (send, receive) = oneshot::channel::<Result<String, String>>();
     tokio::spawn(async move {
         let run = async {
-            let setup = async {
-                tokio::try_join!(
-                    peer.describe(remote),
-                    encoders.start(video, video.max_kbps())
-                )
-            };
-            let result = timeout(Duration::from_secs(12), setup)
+            let result = timeout(Duration::from_secs(12), peer.describe(remote))
                 .await
                 .unwrap_or_else(|_| Err("Desktop media setup timed out".into()));
-            let ((sdp, sender), encoder) = match result {
+            let (sdp, sender) = match result {
                 Ok(pair) => pair,
                 Err(e) => {
                     let _ = send.send(Err(e));
@@ -205,7 +195,6 @@ pub async fn answer(
                 return;
             }
             let rate = Mutex::new(Rate::new(video.max_kbps()));
-            let mut warmed = Some(encoder);
             let mut grace = Duration::from_secs(15);
             while connected(&mut states, grace).await {
                 grace = RECONNECT_GRACE;
@@ -215,7 +204,7 @@ pub async fn answer(
                     biased;
                     _ = states.wait_for(|state| *state != State::Connected) => {},
                     _ = rate::feedback(&sender, &rate) => break,
-                    _ = publish(&peer.track, video, &mut encoders, warmed.take(), capture.clone(), &stop, &rate) => break,
+                    _ = publish(&peer.track, video, &mut encoders, capture.clone(), &stop, &rate) => break,
                 }
             }
         };
@@ -238,30 +227,20 @@ async fn publish(
     track: &TrackLocalStaticSample,
     requested: Video,
     encoders: &mut Encoders,
-    mut warmed: Option<Encoder>,
     capture: Capture,
     stop: &Arc<Cancellation>,
     rate: &Mutex<Rate>,
 ) -> Result<(), String> {
     let mut previous = None;
-    let mut kbps = requested.max_kbps();
     'restart: loop {
-        let mut encoder = match warmed.take() {
-            Some(encoder) => encoder,
-            None => encoders.start(requested, kbps).await?,
-        };
-        let video = encoder.video;
-        kbps = kbps.min(video.max_kbps());
-        rate.lock().unwrap().limit(video.max_kbps());
-        let period = Duration::from_secs_f64(1. / video.fps as f64);
-        let mut ticks = interval(period);
-        ticks.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let mut encoder = encoders.start(requested).await?;
         let started = Instant::now();
-        let mut first = true;
+        let video = requested;
+        let period = Duration::from_secs_f64(1. / video.fps as f64);
         loop {
-            ticks.tick().await;
-            if let Some(next) = rate.lock().unwrap().next(kbps, started.elapsed()) {
-                kbps = next;
+            // FFmpeg's CLI cannot request an IDR from the running codec. Recover
+            // an explicitly reported decoder outage without restarting on rate changes.
+            if rate.lock().unwrap().refresh_requested(started.elapsed()) {
                 continue 'restart;
             }
             let start = Instant::now();
@@ -281,24 +260,23 @@ async fn publish(
             if rgba.len() != video.bytes() {
                 return Err("Invalid RGBA frame size".into());
             }
-            if start.elapsed() > Duration::from_millis(250) {
-                continue;
-            }
             let Ok(data) = encoder.encode(&rgba).await else {
-                encoders.failed();
+                encoders.failed(&encoder).await;
                 continue 'restart;
             };
             if stop.stopped() {
                 return Ok(());
             }
-            // A skipped encoded frame breaks the prediction chain. Start a fresh GOP.
-            if start.elapsed() > Duration::from_millis(500) {
-                if first {
-                    encoders.failed();
+            let cadence = {
+                let mut rate = rate.lock().unwrap();
+                if data
+                    .windows(4)
+                    .any(|nal| nal[..3] == [0, 0, 1] && nal[3] & 0x1f == 5)
+                {
+                    rate.keyframe();
                 }
-                continue 'restart;
-            }
-            first = false;
+                rate.cadence(period, data.len(), start.elapsed())
+            };
             let duration = previous
                 .replace(start)
                 .map_or(period, |last| start.duration_since(last));
@@ -315,6 +293,7 @@ async fn publish(
             .map_err(|_| "Desktop video send timed out")?;
             let Some(sent) = sent else { return Ok(()) };
             sent.map_err(|e| e.to_string())?;
+            sleep(cadence.saturating_sub(start.elapsed())).await;
         }
     }
 }

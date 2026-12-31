@@ -11,6 +11,8 @@ use webrtc::api::media_engine::MediaEngine;
 use webrtc::api::APIBuilder;
 use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
 use webrtc::peer_connection::RTCPeerConnection;
+use webrtc::rtcp::payload_feedbacks::picture_loss_indication::PictureLossIndication;
+use webrtc::rtcp::payload_feedbacks::receiver_estimated_maximum_bitrate::ReceiverEstimatedMaximumBitrate;
 use webrtc::rtp::codecs::h264::H264Packet;
 use webrtc::rtp::packetizer::Depacketizer;
 use webrtc::rtp_transceiver::rtp_codec::RTPCodecType;
@@ -26,7 +28,11 @@ struct Viewer {
     video: Arc<TrackRemote>,
 }
 
-async fn viewer(source: Capture, emergency: Arc<AtomicBool>) -> Viewer {
+async fn viewer(
+    source: Capture,
+    emergency: Arc<AtomicBool>,
+    (width, height, fps): (u32, u32, u32),
+) -> Viewer {
     let mut engine = MediaEngine::default();
     engine.register_default_codecs().unwrap();
     let peer = APIBuilder::new()
@@ -57,7 +63,7 @@ async fn viewer(source: Capture, emergency: Arc<AtomicBool>) -> Viewer {
     complete.recv().await;
     let offer: Offer = serde_json::from_value(serde_json::json!({
         "sdp":peer.local_description().await.unwrap().sdp,
-        "route":"direct","servers":[],"width":320,"height":180,"fps":15
+        "route":"direct","servers":[],"width":width,"height":height,"fps":fps
     }))
     .unwrap();
 
@@ -97,9 +103,8 @@ async fn viewer(source: Capture, emergency: Arc<AtomicBool>) -> Viewer {
     }
 }
 
-async fn decode(track: &TrackRemote) {
+async fn access_unit(track: &TrackRemote, depacketizer: &mut H264Packet) -> Vec<u8> {
     let mut avc = Vec::new();
-    let mut depacketizer = H264Packet::default();
     loop {
         let (packet, _) = timeout(Duration::from_secs(5), track.read_rtp())
             .await
@@ -107,9 +112,13 @@ async fn decode(track: &TrackRemote) {
             .unwrap();
         avc.extend_from_slice(&depacketizer.depacketize(&packet.payload).unwrap());
         if packet.header.marker {
-            break;
+            return avc;
         }
     }
+}
+
+async fn decode(track: &TrackRemote) {
+    let avc = access_unit(track, &mut H264Packet::default()).await;
     let mut cmd = Command::new(env::var_os("YOKE_FFMPEG").unwrap_or_else(|| "ffmpeg".into()));
     #[cfg(windows)]
     cmd.creation_flags(0x08000000);
@@ -216,8 +225,8 @@ async fn two_local_viewers_decode_one_source_and_stop_independently() {
         let capture: Capture = Arc::new(move |w,h| shared.read(w,h));
         let emergency = Arc::new(AtomicBool::new(false));
         let (left, right) = tokio::join!(
-            viewer(capture.clone(), emergency.clone()),
-            viewer(capture, emergency.clone()),
+            viewer(capture.clone(), emergency.clone(), (320, 180, 15)),
+            viewer(capture, emergency.clone(), (320, 180, 15)),
         );
         tokio::join!(decode(&left.video), decode(&right.video));
         let first = received(left.video);
@@ -248,4 +257,80 @@ async fn two_local_viewers_decode_one_source_and_stop_independently() {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_decoder_loss_restarts_the_gop_when_the_link_is_constrained() {
+    let make_picture = |seed: u32| {
+        let mut pixel = seed;
+        (0..1280 * 720)
+            .flat_map(|_| {
+                pixel = pixel.wrapping_mul(1664525).wrapping_add(1013904223);
+                (pixel | 0xff000000).to_le_bytes()
+            })
+            .collect::<Vec<_>>()
+    };
+    let pictures = [make_picture(113), make_picture(503), make_picture(3831)];
+    let sequence = AtomicUsize::new(0);
+    let source: Capture = Arc::new(move |width, height| {
+        assert_eq!((width, height), (1280, 720));
+        Ok(pictures[sequence.fetch_add(1, Ordering::Relaxed) % pictures.len()].clone())
+    });
+    let viewer = viewer(source, Arc::new(AtomicBool::new(false)), (1280, 720, 30)).await;
+    let mut depacketizer = H264Packet::default();
+    let keyframe = |unit: &[u8]| {
+        unit.windows(4)
+            .any(|nal| nal[..3] == [0, 0, 1] && nal[3] & 0x1f == 5)
+    };
+    let first = timeout(
+        Duration::from_secs(4),
+        access_unit(&viewer.video, &mut depacketizer),
+    )
+    .await
+    .unwrap();
+    assert!(keyframe(&first));
+    let ssrc = viewer.video.ssrc();
+    viewer
+        .peer
+        .write_rtcp(&[Box::new(ReceiverEstimatedMaximumBitrate {
+            sender_ssrc: 1,
+            bitrate: 160_000.,
+            ssrcs: vec![ssrc],
+        })])
+        .await
+        .unwrap();
+    for _ in 0..3 {
+        let unit = timeout(
+            Duration::from_secs(2),
+            access_unit(&viewer.video, &mut depacketizer),
+        )
+        .await
+        .unwrap();
+        assert!(
+            !keyframe(&unit),
+            "Changing the rate must preserve the encoder's current GOP"
+        );
+    }
+    viewer
+        .peer
+        .write_rtcp(&[Box::new(PictureLossIndication {
+            sender_ssrc: 1,
+            media_ssrc: ssrc,
+        })])
+        .await
+        .unwrap();
+    let recovered = timeout(Duration::from_millis(6500), async {
+        loop {
+            if keyframe(&access_unit(&viewer.video, &mut depacketizer).await) {
+                break;
+            }
+        }
+    })
+    .await;
+    viewer.stop.revoke();
+    viewer.peer.close().await.unwrap();
+    assert!(
+        recovered.is_ok(),
+        "The decoder must receive a recovery keyframe before the stall deadline"
+    );
 }

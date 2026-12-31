@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
 import type { IceServer, Route } from "yoke-wire/transport/route";
+import type { SurfaceRegion } from "yoke-wire/protocol/surface";
 
 export interface VideoOffer {
   sdp: string;
@@ -10,7 +11,7 @@ export interface VideoOffer {
   servers: IceServer[];
   width: number;
   height: number;
-  fps: number;
+  fps?: number;
 }
 
 export const maxFrameBytes = 254 * 1024;
@@ -42,7 +43,7 @@ export type NativeRequest =
   | { op: "size" | "up" }
   | { op: "video"; viewer: number; offer: VideoOffer }
   | { op: "unwatch"; viewer: number }
-  | { op: "capture"; maxWidth: number; quality: number; semantics: boolean }
+  | { op: "capture"; maxWidth: number; quality: number; semantics: boolean; region?: SurfaceRegion }
   | { op: "move" | "down"; x: number; y: number }
   | { op: "click"; x: number; y: number; button: string }
   | { op: "scroll"; x: number; y: number; dx: number; dy: number }

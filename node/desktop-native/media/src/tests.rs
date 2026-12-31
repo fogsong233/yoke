@@ -87,19 +87,19 @@ fn relay_never_silently_uses_direct_ice() {
 #[test]
 fn video_bounds_cover_both_orientations_before_allocating() {
     let mut offer = direct();
-    assert_eq!(Video::from_offer(&offer).unwrap().max_kbps(), 6500);
+    assert_eq!(Video::from_offer(&offer).unwrap().max_kbps(), 7776);
     offer.route = Route::Relay;
-    assert!(Video::from_offer(&offer).is_err());
+    assert_eq!(Video::from_offer(&offer).unwrap().fps, 30);
     offer.width = 1280;
     offer.height = 720;
-    assert!(Video::from_offer(&offer).is_err());
-    offer.fps = 15;
-    assert_eq!(Video::from_offer(&offer).unwrap().max_kbps(), 1500);
+    assert_eq!(Video::from_offer(&offer).unwrap().fps, 30);
+    offer.fps = Some(15);
+    assert_eq!(Video::from_offer(&offer).unwrap().max_kbps(), 1728);
     for width in [317, 1282, 16384] {
         offer.width = width;
         let mut output = Video::from_offer(&offer).unwrap();
         output.fit_level(40);
-        assert!(output.width.max(output.height) <= 960 && output.width.min(output.height) <= 540);
+        assert!(output.width.div_ceil(16) * output.height.div_ceil(16) <= 8192);
         assert_eq!((output.width % 2, output.height % 2), (0, 0));
     }
     for width in [0, 1, 16385, u32::MAX] {
@@ -111,9 +111,9 @@ fn video_bounds_cover_both_orientations_before_allocating() {
 #[test]
 fn profile_level_caps_keep_portrait_and_landscape_aspect_ratio() {
     for (width, height, expected) in [
-        (1920, 1980, (720, 742)),
-        (1980, 1920, (742, 720)),
-        (3841, 2161, (1278, 720)),
+        (1920, 1980, (944, 974)),
+        (1980, 1920, (974, 944)),
+        (3841, 2161, (1280, 720)),
     ] {
         let mut offer = direct();
         offer.width = width;
@@ -131,7 +131,7 @@ fn profile_level_caps_keep_portrait_and_landscape_aspect_ratio() {
     video.width = 1440;
     video.height = 1080;
     video.fit_level(31);
-    assert_eq!((video.width, video.height), (960, 720));
+    assert_eq!((video.width, video.height), (1104, 828));
 }
 
 #[tokio::test]

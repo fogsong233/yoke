@@ -30,6 +30,7 @@ macro_rules! rule {
 mod machine;
 pub mod channel;
 pub mod file;
+pub mod lan;
 pub mod link;
 pub mod node;
 pub mod peer;
@@ -40,6 +41,7 @@ pub mod surface;
 pub mod transfer;
 pub mod video;
 mod video_size;
+pub mod viewport;
 pub mod workspace;
 
 #[cfg(test)]

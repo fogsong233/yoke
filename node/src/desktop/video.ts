@@ -34,7 +34,6 @@ export class DesktopVideo {
         sdp: offer.sdp,
         width,
         height,
-        fps: route === "relay" ? 15 : 30,
       },
       signal,
     );
