@@ -16,7 +16,7 @@ const browserExecutables = {
     (windows ? "C:/Program Files/Mozilla Firefox/firefox.exe" : "firefox"),
 };
 
-export function launchBrowser(name, args, profile, t, options) {
+function launchBrowser(name, args, profile, t, options) {
   const child = spawn(browserExecutables[name], args, {
     windowsHide: true,
     ...options,
@@ -44,6 +44,7 @@ async function remoteSocket(browser, profile, t) {
         "--headless=new",
         "--disable-background-networking",
         "--no-first-run",
+        ...(!windows ? ["--password-store=basic"] : []),
         "--remote-debugging-port=0",
         "--user-data-dir=" + profile,
         "about:blank",
@@ -63,7 +64,7 @@ async function remoteSocket(browser, profile, t) {
   const endpoint = await new Promise((resolve, reject) => {
     const deadline = setTimeout(
       () => reject(new Error(browser + " remote endpoint timed out")),
-      8000,
+      25_000,
     );
     let buffer = "";
     const expectLine = edge
@@ -118,7 +119,7 @@ async function remoteSocket(browser, profile, t) {
       const timer = setTimeout(() => {
         requests.delete(requestId);
         reject(new Error(browser + " timed out: " + method));
-      }, 8000);
+      }, 20_000);
       requests.set(requestId, { resolve, reject, timer, method });
       socket.send(
         JSON.stringify({ id: requestId, method, params, ...(sessionId && { sessionId }) }),

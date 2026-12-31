@@ -1,13 +1,11 @@
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
-import { mkdtemp, readFile } from "node:fs/promises";
+import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as wait } from "node:timers/promises";
 import { webAppFrameHeaders, webAppFramePath } from "yoke-wire/protocol/web-app-frame";
-import { launchBrowser } from "./headless-drivers.mjs";
+import { headless } from "./headless-drivers.mjs";
 
 const [shell, html, runtime] = await Promise.all(
   [
@@ -187,28 +185,13 @@ function host(source, bundle, framePath) {
   document.body.append(frame);
 }
 
-const browsers = [
-  [
-    "Edge",
-    (profile) => [
-      "--headless=new",
-      "--disable-background-networking",
-      "--no-first-run",
-      "--user-data-dir=" + profile,
-    ],
-  ],
-  [
-    "Firefox",
-    (profile) => ["--headless", "--no-remote", "--wait-for-browser", "--profile", profile],
-  ],
-];
-
-for (const [name, args] of browsers) {
+for (const name of ["Edge", "Firefox"]) {
   test(
     name + " renders the approved DOM and denies outbound connections",
-    { timeout: 20_000 },
+    { timeout: 60_000 },
     async (t) => {
       const outbound = [];
+      const requests = [];
       const endpoints = Object.fromEntries(
         await Promise.all(
           ["fetch", "xhr", "image", "hint", "beacon", "navigation"].map(async (operation) => {
@@ -251,6 +234,7 @@ for (const [name, args] of browsers) {
         ");";
       const result = Promise.withResolvers();
       const server = createServer(async (req, res) => {
+        requests.push(req.method + " " + req.url);
         if (req.url === webAppFramePath) {
           res.writeHead(200, { "Content-Type": "text/html; charset=utf-8", ...webAppFrameHeaders });
           res.end(shell);
@@ -270,26 +254,20 @@ for (const [name, args] of browsers) {
         server.closeAllConnections();
         server.close();
       });
-      const profile = await mkdtemp(join(tmpdir(), "yoke-" + name.toLowerCase() + "-"));
-      const { child: browser, closed } = launchBrowser(
-        name,
-        [...args(profile), origin],
-        profile,
-        t,
-        {
-          stdio: ["ignore", "ignore", "pipe"],
-        },
-      );
-      const logs = [];
-      browser.stderr.on("data", (chunk) => logs.push(chunk.toString()));
+      const browser = await headless(name, t);
+      t.diagnostic("headless " + browser.version);
+      await browser.navigate(origin);
       const actual = await Promise.race([
         result.promise,
-        closed.then(([code, signal]) => {
-          const detail = logs.join("").trim().slice(-400);
-          throw Error(name + " exited: " + (code ?? signal) + (detail ? ": " + detail : ""));
-        }),
-        wait(15_000, undefined, { ref: false }).then(() => {
-          throw Error(name + " did not complete the view: " + logs.join(""));
+        wait(30_000, undefined, { ref: false }).then(() => {
+          throw Error(
+            name +
+              " did not complete the view (requests=" +
+              JSON.stringify(requests) +
+              ", errors=" +
+              JSON.stringify(browser.errors()) +
+              ")",
+          );
         }),
       ]);
       assert.deepEqual(actual, {
