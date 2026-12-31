@@ -36,6 +36,7 @@ try {
     "README.en.md",
     "LICENSE",
     "dist/harness/npm-releases.json",
+    "dist/fingerprint/lmfpd-bridge.mjs",
   ]) {
     assert.ok(files.has(path), path);
     files.delete(path);

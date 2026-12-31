@@ -73,6 +73,7 @@
   },
   "dependencies": {
     "eventsource-parser": "^3.1.0",
+    "lmfpd-sdk": "^0.4.0",
     "semver": "^7.8.6",
     "zod": "^4.6.5"
   },

@@ -73,6 +73,7 @@ await session.setMcpServers({ project: { transport: "in_process", tools: [lookup
 ## 目录
 
 - `src/drivers/` 按 Harness 存放 SDK 或 CLI 适配、会话和续传实现，通用的工具事件格式及会话转换放在 `drivers/shared/`。
+- `src/fingerprint/` 提供被动路由/异常检测（`route`、`anomalies`）、基于 `Ikaleio/dubias`（`lmfpd-sdk`）的参考库同步与缓存 `DubiasDetectorStore`、以及隔离无工具会话探针 `probeHarnessModel`。
 - `src/scheduler.ts` 在同一 Avionics 实例内分配运行名额，协调多个驱动和会话的排队与取消。
 - `src/turn-state.ts` 在收到事件时更新工具和子 Agent 状态。会话状态由驱动和调度器提供。
 - `src/acp/` 实现 ACP 握手、通用驱动、审批和服务端适配。JSON-RPC 请求管理位于 `src/transport/`。
@@ -165,6 +166,10 @@ await session.setMcpServers({
 ```
 
 `SessionSpec.mcpServers` 是按名称索引的服务表。每个服务可以是 `in_process` 回调、`stdio` 程序或 Streamable HTTP 地址。驱动按能力选择传输。比如 Codex 和 agy 通过 stdio 接入，Claude、Cursor、Qoder 也可使用 HTTP。桥接为各 MCP 服务生成独立凭据。网络入口绑定 IPv4 loopback，校验 Host，拒绝携带 Origin 的请求。stdio 桥接在 Linux 使用私有 Unix socket，在 Windows 使用具名管道。调用超时、取消和连接关闭会通知本地工具或向上游传播中断。 [MCP Streamable HTTP](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
+
+## 模型指纹
+
+被动回合遥测会附带 `route`（仅保留 origin 的端点地址、代理标记与上游上报的 provider）和 `anomalies`（`model-id-mismatch`、`inline-think-markup`、`missing-thinking-signature`），不产生额外请求。主动检测直接集成 [Ikaleio/dubias](https://github.com/Ikaleio/dubias)（`lmfpd-sdk@0.4.0`）：在 `createAvionics({ fingerprintCachePath, fingerprintDataUrls, fingerprintTtlSeconds })` 中配置缓存路径与上游源（`fingerprintDataUrls` 默认先尝试 `https://lm.ikale.io/data/`，再回退到中国镜像 `https://cdn.jsdmirror.com/npm/lmfpd-data@latest/`，也可传入单个本地目录用于离线加载）。`DubiasDetectorStore` 在 `getDetector()` 时按 TTL（默认 24 小时）懒触发后台刷新：校验 `bundle.json` 中的 `shared_detector.bin` SHA-256 并通过原子替换更新缓存；也可调用 `app.syncFingerprintData({ force, signal })` 手动同步。调用 `app.probeModel({ driver, model, effort }, { signal })` 或 `probeHarnessModel(...)` 会按 Dubias 协议打开 3 个相互独立的 `probeMode: true` 隔离临时目录会话（关闭内置工具、用户设置、审批与面板 MCP，不附带自定义系统提示词；Cursor 同时开启沙箱，agy 跳过 `--dangerously-skip-permissions`），分别发送多语言 1–355 随机整数挑战（每次 292–332 个整数），再由 `detector.analyze` 计算闭集排名、置信概率与非模型序列判定（`replay` 字段为新版上游兼容预留）。对于直连 HTTP API，`probeEndpointFingerprint(...)` 复用同一 Dubias 协议，并在 Anthropic `messages` 响应含签名思考块时发送合法 Base64 篡改签名校验上游是否返回与签名相关的 `400`/`422` 拒绝。
 
 ## 静默更新
 

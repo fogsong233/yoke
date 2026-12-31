@@ -26,5 +26,11 @@ export {
   acpCapabilities,
   type HarnessLease,
 } from "./harness/runtime";
-export type { TurnTelemetry, ModelUsage, FingerprintEvidence } from "./telemetry";
-export { probeModel, type ModelProbeEndpoint } from "./model-probe";
+export type { TurnTelemetry, ModelUsage, FingerprintEvidence, FingerprintExtra } from "./telemetry";
+export {
+  probeModel,
+  probeEndpointFingerprint,
+  type EndpointFingerprintOptions,
+  type ModelProbeEndpoint,
+} from "./model-probe";
+export * from "./fingerprint";
