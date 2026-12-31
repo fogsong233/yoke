@@ -39,8 +39,8 @@ internal object FileTargetResolver {
         sourceWorkspaceId: String?,
         state: CenterUiState,
     ): ResolvedFileTarget {
+        if (!FileRefMatcher.canOpenFile(ref.path)) return ResolvedFileTarget.Unavailable(UiText.unable_to_open_link)
         val path = normalizePath(ref.path)
-        if (path.isEmpty()) return ResolvedFileTarget.Unavailable(UiText.unable_to_open_link)
 
         val source = state.workspaceById(sourceWorkspaceId)
         val isHomeAnchored = path == "~" || path.startsWith("~/")
@@ -78,8 +78,10 @@ internal object FileTargetResolver {
         return isWindowsPath(norm) || norm.startsWith("/")
     }
 
-    internal fun isWindowsPath(path: String): Boolean =
-        DRIVE_PREFIX.containsMatchIn(path) || UNC_PREFIX.containsMatchIn(path)
+    internal fun isWindowsPath(path: String): Boolean {
+        val normalized = normalizePath(path)
+        return DRIVE_PREFIX.containsMatchIn(normalized) || UNC_PREFIX.containsMatchIn(normalized)
+    }
 
     internal fun normalizePath(raw: String): String {
         var s = raw.trim().replace('\\', '/')

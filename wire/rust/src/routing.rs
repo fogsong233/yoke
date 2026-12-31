@@ -6,6 +6,12 @@ pub const RELAY: i32 = 2;
 pub const CENTER: i32 = 3;
 pub const REOPEN: i32 = 4;
 pub const LOCAL: i32 = 5;
+pub const PEER_SETUP_MS: i32 = 18000;
+pub const LEGACY_RELAY_GRANTS: i32 = 5;
+
+rule!(peerDialMs(route) {
+    match route { DIRECT => 8_000, RELAY => PEER_SETUP_MS, _ => STOP }
+});
 
 use super::transfer::fileLimit;
 

@@ -92,6 +92,8 @@ SQLite 与 Android API 单测使用 Robolectric 的 Android 34 运行时，首�
 
 屏幕共享平时处于待命状态。远程画面或 AI 截屏回退到 `MediaProjection` 时，手机会显示共享请求。点击「继续共享」后还需系统授权。共享中可从本机设置或通知栏「停止共享」。最后一个观看者和需要共享的授权结束、锁屏或急停时会释放 `MediaProjection`、`VirtualDisplay` 与 `ImageReader`，前台服务类型切回 `dataSync`。
 
+Yoke 在后台收到投屏或接管请求时，使用高优先级通知提供审批入口。通知关闭时，查看端会提示打开手机上的 Yoke。仍有效的请求会在进入应用后显示，用户可以继续或拒绝。
+
 AI 首次调用看屏、操作或应用管理工具时会等待手机确认。用户可允许本回合、本会话，或显式开启「以后默认允许」。Android 11 及以上优先通过无障碍服务截屏，控屏期间可从左上角悬浮按钮急停。远程用户手动接管仍走 Surface 授权。[Computer Use 工具与授权界面](COMPUTER-USE.md)
 
 原生 Jetpack Compose Material 3 客户端直接通过 OkHttp WebSocket/HTTPS 连接 Center，内置加密持久化会话 Cookie、Bloom 表达性主题（五套色板，含高对比黑白，另有深浅色、Material You 动态取色和阅读字号设置）、富文本 Markdown 渲染（GFM 表格、任务列表、代码块语法高亮、GitHub Alert、公式块与可点击文件引用）、项目看板、文件与 Git Diff 浏览、远程屏幕观看与接管、系统原生风格合并设置页以及 SQLite 持久化下载管理（支持进度、暂停/续传/取消/重试、导出至 `Downloads/Yoke` 并经 `FileProvider` 打开或分享）。项目插件的 `web_app` 视图按需加载隔离 WebView。[项目插件](../../docs/project-plugins.md)

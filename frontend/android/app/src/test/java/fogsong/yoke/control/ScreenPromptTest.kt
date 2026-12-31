@@ -108,12 +108,16 @@ class ScreenPromptTest {
 
     @Test fun projectionReviewUsesSecureWindowAndNeverLaunchesSystemDialogBeforeConfirmation() {
         val context = RuntimeEnvironment.getApplication()
+        shadowOf(context).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
         val manager = context.getSystemService(NotificationManager::class.java)
         val notice = ProjectionPromptNotification(context)
         try {
             val token = notice.begin("https://center.example", ai = false)
             assertTrue(notice.show(token))
             val notification = manager.activeNotifications.single().notification
+            assertEquals(NotificationManager.IMPORTANCE_HIGH,
+                manager.getNotificationChannel(notification.channelId).importance)
+            assertEquals("https://center.example", notification.extras.getCharSequence(android.app.Notification.EXTRA_TEXT))
             assertEquals(NodeIpc.PROJECTION_DENIED, shadowOf(notification.deleteIntent).savedIntent.action)
             val review = shadowOf(notification.contentIntent).savedIntent
             assertEquals(token, review.getStringExtra("token"))
@@ -123,6 +127,10 @@ class ScreenPromptTest {
                 assertTrue(activity.window.attributes.flags and WindowManager.LayoutParams.FLAG_SECURE != 0)
                 assertTrue(activity.window.decorView.filterTouchesWhenObscured)
                 assertNull(shadowOf(activity).nextStartedActivity)
+                val duplicate = Robolectric.buildActivity(ProjectionRequestActivity::class.java, review).create()
+                try { assertTrue(duplicate.get().isFinishing) } finally { duplicate.destroy() }
+                assertTrue(notice.accepts(token))
+                assertNull(shadowOf(context).nextStartedService)
                 activity.finish()
             } finally {
                 controller.destroy()
@@ -145,8 +153,29 @@ class ScreenPromptTest {
         }
     }
 
+    @Test fun notificationPermissionDoesNotDecideThePendingScreenRequest() {
+        val context = RuntimeEnvironment.getApplication()
+        val manager = context.getSystemService(NotificationManager::class.java)
+        shadowOf(context).denyPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        val projection = ProjectionPromptNotification(context)
+        val control = RemoteControlNotification(context)
+        try {
+            val token = projection.begin("https://center.example", ai = false)
+            assertFalse(projection.show(token))
+            assertTrue(projection.accepts(token))
+            val offer = CenterLeaseOffer("lease", LeaseHolder.HUMAN, null, 45_000)
+            assertFalse(control.show("control", offer, "https://center.example"))
+            assertEquals("control", control.remoteToken)
+            assertTrue(manager.activeNotifications.isEmpty())
+        } finally {
+            projection.dismiss()
+            control.dismiss()
+        }
+    }
+
     @Test fun controlNotificationWithdrawalInvalidatesSavedReviewIntentAndDeniesOnSwipe() {
         val context = RuntimeEnvironment.getApplication()
+        shadowOf(context).grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
         val manager = context.getSystemService(NotificationManager::class.java)
         val notice = RemoteControlNotification(context)
         try {

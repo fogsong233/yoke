@@ -150,12 +150,13 @@ internal class PeerDownload(
     private val page = UUID.randomUUID().toString()
 
     private fun post(op: String, body: JSONObject): JSONObject {
-        if (op != "cancel") checkActive()
+        val cleanup = op == "cancel" || op == "drop"
+        if (!cleanup) checkActive()
         val request = Request.Builder().url(target.endpoint).header("Origin", origin)
             .header("X-Agent-Team-Peer-Client", page)
             .post(body.put("op", op).toString().toRequestBody("application/json".toMediaType())).build()
         val call = http.newCall(request)
-        if (op == "cancel") call.timeout().timeout(2, TimeUnit.SECONDS)
+        if (cleanup) call.timeout().timeout(2, TimeUnit.SECONDS)
         return call.execute().use {
             val text = try { it.body?.string() } catch (_: IOException) { null }
             // Reserve null for empty or interrupted bodies. Invalid replies are terminal.
@@ -170,8 +171,22 @@ internal class PeerDownload(
 
     private fun connect(id: String, route: PeerRoute): DownloadLink {
         fun signal() = JSONObject().put("id", id).put("route", route.wire)
+        fun drop() { runCatching { post("drop", signal()) } }
         val offer = post("offer", signal())
-        return dial(context, route, offer) { sdp -> post("accept", signal().put("sdp", sdp)) }
+        val link = try {
+            dial(context, route, offer) { sdp -> post("accept", signal().put("sdp", sdp)) }
+        } catch (error: Exception) {
+            drop()
+            throw error
+        } catch (error: LinkageError) {
+            drop()
+            throw IOException(UiText.peer_unavailable, error)
+        }
+        return object : DownloadLink by link {
+            override fun close() {
+                try { link.close() } finally { drop() }
+            }
+        }
     }
 
     fun save(file: File, progress: (Long, Long) -> Unit): Long {

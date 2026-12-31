@@ -1,6 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
 import type { IceServer, Route } from "yoke-wire/transport/route";
 
@@ -160,15 +160,16 @@ export class ProcessDesktop implements NativeDesktop {
 
 const name = process.platform === "win32" ? "yoke-desktop-native.exe" : "yoke-desktop-native";
 export function helperPath() {
-  const base = dirname(process.argv[1] ?? process.execPath);
-  return (
-    process.env.YOKE_DESKTOP_NATIVE ??
-    [
-      join(base, "bin", name),
-      join(base, "node", "bin", name),
-      join(dirname(process.execPath), name),
-    ].find((path) => existsSync(path))
-  );
+  const configured = process.env.YOKE_DESKTOP_NATIVE;
+  if (configured !== undefined) return configured ? resolve(configured) : undefined;
+  const runtime = dirname(process.execPath);
+  const base = dirname(resolve(process.argv[1] ?? process.execPath));
+  return [
+    join(base, "bin", name),
+    join(base, "node", "bin", name),
+    join(runtime, "bin", name),
+    join(runtime, name),
+  ].find((path) => existsSync(path));
 }
 export function desktopAvailable(): boolean {
   const path = helperPath();

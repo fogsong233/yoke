@@ -83,6 +83,16 @@ class FileTargetResolverTest {
         assertEquals("ws-wt", (result as ResolvedFileTarget.Open).rootId)
     }
 
+    @Test fun windowsWorkspaceWithBackslashesCanOpenFilesOutsideItsCheckout() {
+        val windows = mainWs.copy(cwd = "D:\\projects\\yoke")
+        val configured = state.copy(workspaces = listOf(linuxWs, windows, taskWs))
+        val expected = ResolvedFileTarget.Open("ws-main", "yoke", "C:/Temp/report.md", false, 10, 14)
+        assertEquals(expected, FileTargetResolver.resolve("c:\\Temp\\report.md#L10-L14", windows.id, configured))
+        assertEquals(expected, FileTargetResolver.resolve("C:/Temp/report.md:10-14", taskWs.id, configured))
+        assertTrue(FileTargetResolver.isWindowsPath("\\\\host\\share\\project"))
+        assertTrue(FileTargetResolver.resolve("D:\\projects\\", windows.id, configured) is ResolvedFileTarget.Unavailable)
+    }
+
     @Test
     fun absolutePathResolvesDeepestConnectedWorkspaceAcrossWorktreesAndHosts() {
         val mainTarget = FileTargetResolver.resolve(

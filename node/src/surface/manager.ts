@@ -605,7 +605,7 @@ export class SurfaceManager<Action, Snapshot, Result> {
     return this.output.geometry ? this.geometryEpoch : undefined;
   }
 
-  private updateGeometry(frame: Pick<CapturedSurfaceFrame, "sourceSize">) {
+  updateGeometry(frame: Pick<CapturedSurfaceFrame, "sourceSize">) {
     const size = frame.sourceSize;
     if (!size || (size.width === this.size.width && size.height === this.size.height)) return;
     this.size = size;

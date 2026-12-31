@@ -403,7 +403,7 @@ private fun AnnotatedString.Builder.appendInlines(
                             appendInlines(node.children, accent, strong, muted, codeFontSp, onOpenFile, onOpenUrl, inLink = true)
                         }
                     }
-                    else -> withStyle(style) {
+                    else -> {
                         appendInlines(node.children, accent, strong, muted, codeFontSp, onOpenFile, onOpenUrl, inLink = true)
                     }
                 }

@@ -119,42 +119,50 @@ export function LiveViewport({
       ? uiText("disconnected")
       : uiText("connecting");
   const controlAvailable = ready && canControl && !!live.tier && info.available;
+  const projectionBlocked =
+    info.approval?.kind === "projection" && info.approval.status === "notifications_blocked";
+  const controlBlocked =
+    info.approval?.kind === "control" && info.approval.status === "notifications_blocked";
   const placeholder = !info.available
     ? uiText("screenUnavailable")
     : live.offline
       ? uiText("waitingForTheDeviceToReconnect")
-      : !live.tier
-        ? uiText("connectingToTheDevice")
-        : info.projection === "requesting"
-          ? uiText("approveScreenSharingOnThePhoneYou")
-          : info.projection === "idle"
-            ? uiText("closeAndReopenThePreviewToRequest")
-            : android && !info.projection && live.tier === "server"
-              ? uiText("approveScreenSharingOnThePhoneRefresh")
-              : uiText("waitingForAFrame");
-  const status = live.pending
-    ? {
-        takeover: android
-          ? uiText("waitingForPhoneApprovalToTakeControl")
-          : uiText("waitingForDeviceApprovalToTakeControl"),
-        release: uiText("releasingManualControl"),
-        handoff:
-          live.local && android
-            ? uiText("waitingForApprovalForLocalAiControl")
-            : android
-              ? uiText("waitingForApprovalForAiControl")
-              : uiText("returningControl"),
-        stop: uiText("revokingControl"),
-      }[live.pending]
-    : live.waitingForControlState
-      ? uiText("checkingControlStatus")
-      : leaseId &&
-          ((live.media?.hasVideo && !live.media.ready) ||
-            (!live.media?.hasVideo && live.frame?.coordinatesReady === false))
-        ? uiText("waitingForLayoutConfirmation")
-        : leaseId && live.local && android
-          ? uiText("givingControlToAiAuthorizesTheLocal")
-          : undefined;
+      : projectionBlocked
+        ? uiText("openYokeOnPhoneToApprove")
+        : !live.tier
+          ? uiText("connectingToTheDevice")
+          : info.projection === "requesting"
+            ? uiText("approveScreenSharingOnThePhoneYou")
+            : info.projection === "idle"
+              ? uiText("closeAndReopenThePreviewToRequest")
+              : android && !info.projection && live.tier === "server"
+                ? uiText("approveScreenSharingOnThePhoneRefresh")
+                : uiText("waitingForAFrame");
+  const status = controlBlocked
+    ? uiText("openYokeOnPhoneToApprove")
+    : live.pending
+      ? {
+          takeover: android
+            ? uiText("waitingForPhoneApprovalToTakeControl")
+            : uiText("waitingForDeviceApprovalToTakeControl"),
+          release: uiText("releasingManualControl"),
+          handoff:
+            live.local && android
+              ? uiText("waitingForApprovalForLocalAiControl")
+              : android
+                ? uiText("waitingForApprovalForAiControl")
+                : uiText("returningControl"),
+          stop: uiText("revokingControl"),
+        }[live.pending]
+      : live.waitingForControlState
+        ? uiText("checkingControlStatus")
+        : leaseId &&
+            ((live.media?.hasVideo && !live.media.ready) ||
+              (!live.media?.hasVideo && live.frame?.coordinatesReady === false))
+          ? uiText("waitingForLayoutConfirmation")
+          : leaseId && live.local && android
+            ? uiText("givingControlToAiAuthorizesTheLocal")
+            : undefined;
   const navigation: Navigation[] =
     info.kind === "android" ? ["back", "home", "recents"] : ["back", "forward", "reload"];
 

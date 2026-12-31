@@ -968,18 +968,20 @@ internal class CenterClient(
             }
             "surface_input_receipt" -> inputReceipt(msg)
             "surface_list", "surface_state" -> {
-                val surfaces = msg.optJSONArray("surfaces")?.toObjects(RemoteSurfaceInfo::parse)
-                    ?: listOfNotNull(RemoteSurfaceInfo.parse(msg.optJSONObject("surface")))
-                if (surfaces.isNotEmpty() || msg.optString("type") == "surface_list") {
+                val list = msg.string("type") == "surface_list"
+                val host = msg.optStringOrNull("hostId").takeIf { list }
+                val surfaces = (msg.optJSONArray("surfaces")?.toObjects(RemoteSurfaceInfo::parse)
+                    ?: listOfNotNull(RemoteSurfaceInfo.parse(msg.optJSONObject("surface"))))
+                    .filter { host == null || it.hostId == host }
+                    .distinctBy { it.hostId to it.id }
+                if (surfaces.isNotEmpty() || list) {
                     for (surface in surfaces) syncSurfaceAccess(surface)
                     mutableState.update { cur ->
-                        val next = if (msg.optString("type") == "surface_list") {
-                            val byHost = surfaces.firstOrNull()?.hostId ?: msg.optStringOrNull("hostId")
-                            if (byHost != null) cur.surfaces.filterNot { it.hostId == byHost } + surfaces
-                            else surfaces
+                        val next = if (list) {
+                            if (host == null) surfaces else cur.surfaces.filterNot { it.hostId == host } + surfaces
                         } else {
-                            val map = cur.surfaces.associateBy { "${it.hostId}/${it.id}" }.toMutableMap()
-                            for (s in surfaces) map["${s.hostId}/${s.id}"] = s
+                            val map = cur.surfaces.associateBy { it.hostId to it.id }.toMutableMap()
+                            for (s in surfaces) map[s.hostId to s.id] = s
                             map.values.toList()
                         }
                         val active = surfaces.firstOrNull { it.hostId == cur.activeSurfaceHostId && it.id == cur.activeSurfaceId }
@@ -1563,7 +1565,19 @@ internal class CenterClient(
 
     fun desktopFrameReady(viewer: SurfacePeerViewer) {
         main.post {
-            if (activePeer.value === viewer) pendingSnapshot = null
+            if (activePeer.value === viewer) {
+                pendingSnapshot = null
+                mutableState.update { it.copy(desktopVideoFallback = false, surfaceError = null) }
+            }
+        }
+    }
+
+    fun desktopVideoFailed(target: RemoteSurfaceInfo, revision: Long, denied: Boolean = false) {
+        mutableState.update {
+            if (it.activeSurfaceHostId != target.hostId || it.activeSurfaceId != target.id ||
+                it.surfaceWatchRevision != revision || !it.connected) it
+            else if (denied) it.copy(surfaceError = it.surfaceError ?: UiText.surface_watch_denied)
+            else it.copy(desktopVideoFallback = true)
         }
     }
 
@@ -1589,6 +1603,7 @@ internal class CenterClient(
         resetSurfacePeer()
         // End the old viewer's manual lease before any desktop redial.
         if (viewer.desktop) {
+            pendingSnapshot = null
             clearInputs()
             sendJson(JSONObject().put("type", "surface_unwatch")
                 .put("hostId", viewer.host).put("surfaceId", viewer.surface))
@@ -1602,6 +1617,7 @@ internal class CenterClient(
         mutableState.update {
             it.copy(
                 activeSurfaceHostId = hostId, activeSurfaceId = surfaceId,
+                surfaceWatchRevision = it.surfaceWatchRevision + 1, desktopVideoFallback = false,
                 surfaceFrameBytes = null, surfaceFrameSeq = 0, surfaceFrameTier = tier,
                 surfaceFrameWidth = 0, surfaceFrameHeight = 0,
                 surfaceGeometryEpoch = it.surfaces.firstOrNull { info ->
@@ -1611,6 +1627,14 @@ internal class CenterClient(
             )
         }
         bindSurface(hostId, surfaceId, tier)
+    }
+
+    fun refreshSurface(hostId: String, surfaceId: String) {
+        val surface = state.value.surfaces.firstOrNull { it.hostId == hostId && it.id == surfaceId }
+        if (surface?.projection == "idle" ||
+            (surface?.kind == "desktop" && activePeer.value?.video?.receivedFrame() != true)) {
+            watchSurface(hostId, surfaceId)
+        } else requestSurfaceSnapshot(hostId, surfaceId)
     }
 
     fun bindSurface(hostId: String, surfaceId: String, tier: String, peer: JSONObject? = null,

@@ -14,6 +14,7 @@ import {
 } from "node:fs";
 import { basename, dirname, join, resolve, relative, isAbsolute, sep } from "node:path";
 import { parseArgs } from "node:util";
+import { parseVersion } from "./installer.mjs";
 
 const { values: flags } = parseArgs({
   options: {
@@ -44,8 +45,7 @@ if (
 )
   throw Error("Use a runtime directory and a separate release output directory");
 const { version } = JSON.parse(readFileSync(join(runtime, "package.json"), "utf8"));
-if (typeof version !== "string" || !/^[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?$/.test(version))
-  throw Error("Invalid version");
+parseVersion(version);
 const url = flags["release-url"];
 if (url) {
   const parsed = new URL(url);

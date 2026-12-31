@@ -1,6 +1,8 @@
 import { Peer, type Block, type RtcFactory } from "./peer";
 import { LinkLost, type Route } from "./route";
 import type { SignalCommand, SignalReply } from "./signal";
+import { setupTime } from "./pool";
+import { LEGACY_RELAY_GRANTS } from "../kernel/bindings";
 
 export class PeerSession {
   private paths = new Map<Route, Peer>();
@@ -29,7 +31,8 @@ export class PeerSession {
   async command(q: SignalCommand): Promise<SignalReply> {
     if (this.closed) return { op: "lost" };
     if (q.op === "authorizeRelay") {
-      if (++this.grants > 5 || this.sender) throw Error("Too many peer negotiations");
+      if (++this.grants > LEGACY_RELAY_GRANTS || this.sender)
+        throw Error("Too many peer negotiations");
       return { op: "ok" };
     }
     let peer = this.paths.get(q.route);
@@ -51,9 +54,15 @@ export class PeerSession {
       try {
         const sdp = await peer.describe(q.op === "answer" ? q.sdp : undefined);
         if (this.paths.get(q.route) !== peer) return { op: "lost" };
+        const opening = peer;
+        void opening.ready(setupTime).catch(() => {
+          if (this.paths.get(q.route) === opening) this.paths.delete(q.route);
+          opening.close();
+        });
         return { op: "description", sdp };
       } catch {
         peer.close();
+        if (this.paths.get(q.route) === peer) this.paths.delete(q.route);
         return { op: "lost" };
       }
     }

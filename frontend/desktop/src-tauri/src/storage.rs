@@ -27,6 +27,85 @@ pub struct Location {
     pub configured: bool,
 }
 
+pub struct ManagedUpdater {
+    root: PathBuf,
+    resources: PathBuf,
+}
+
+#[derive(Debug, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ManagedRelease {
+    ManagedUpdate { version: String },
+    UpToDate,
+    NoUpdateSource,
+}
+
+impl ManagedRelease {
+    pub fn confirmed(&self, requested: Option<&str>) -> Option<&str> {
+        match self {
+            Self::ManagedUpdate { version } if requested == Some(version.as_str()) => Some(version),
+            _ => None,
+        }
+    }
+}
+
+impl ManagedUpdater {
+    fn command(&self) -> Command {
+        let mut command = node(&self.resources);
+        command
+            .arg(self.resources.join("installer.mjs"))
+            .current_dir(&self.root)
+            .stdin(Stdio::null());
+        command
+    }
+
+    pub fn check(&self, current: &str) -> Result<ManagedRelease, UiError> {
+        let output = self
+            .command()
+            .args(["check-update", "--current", current])
+            .output()
+            .map_err(|_| UiError::UpdateCheckFailed)?;
+        if !output.status.success() {
+            return Err(UiError::UpdateCheckFailed);
+        }
+        serde_json::from_slice(&output.stdout).map_err(|_| UiError::UpdateCheckFailed)
+    }
+
+    pub fn install(&self, version: &str) -> Result<(), UiError> {
+        let status = self
+            .command()
+            .args(["update", "--version", version])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map_err(|_| UiError::InstallerFailed)?;
+        if !status.success() {
+            return Err(UiError::UpdateFailed);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod managed_update_tests {
+    use super::ManagedRelease;
+
+    #[test]
+    fn only_the_checked_version_can_be_installed() {
+        let release: ManagedRelease =
+            serde_json::from_str(r#"{"kind":"managedUpdate","version":"2.1.0-rc.1"}"#).unwrap();
+        assert_eq!(release.confirmed(None), None);
+        assert_eq!(release.confirmed(Some("managed")), None);
+        assert_eq!(release.confirmed(Some("2.0.1")), None);
+        assert_eq!(release.confirmed(Some("2.1.0-rc.1")), Some("2.1.0-rc.1"));
+        for kind in ["upToDate", "noUpdateSource"] {
+            let release: ManagedRelease =
+                serde_json::from_value(serde_json::json!({"kind": kind})).unwrap();
+            assert_eq!(release.confirmed(Some("2.1.0-rc.1")), None);
+        }
+    }
+}
+
 pub fn node(resources: &Path) -> Command {
     let mut command = Command::new(resources.join(if cfg!(windows) { "node.exe" } else { "node" }));
     command.env_remove("NODE_PATH").env_remove("NODE_OPTIONS");
@@ -151,19 +230,11 @@ impl Location {
         .then(|| root.clone())
     }
 
-    pub fn install_update(&self, resources: &Path) -> Result<process::Child, UiError> {
-        let root = self
-            .managed_root()
-            .ok_or(UiError::InstalledUpdaterRequired)?;
-        node(resources)
-            .arg(resources.join("installer.mjs"))
-            .arg("update")
-            .current_dir(root)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|_| UiError::InstallerFailed)
+    pub fn managed_updater(&self, resources: &Path) -> Option<ManagedUpdater> {
+        Some(ManagedUpdater {
+            root: self.managed_root()?,
+            resources: resources.to_owned(),
+        })
     }
 
     pub fn register(&self) -> std::io::Result<()> {

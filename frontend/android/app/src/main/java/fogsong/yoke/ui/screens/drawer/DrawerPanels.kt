@@ -29,6 +29,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Computer
+import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PhoneAndroid
@@ -344,8 +345,15 @@ internal fun DrawerDevicesPanel(
                     if (online) {
                         val count = screens.size + if (root != null) 1 else 0
                         screens.forEachIndexed { index, screen ->
-                            DeviceAction(screen.title.ifBlank { UiText.live_screen }, index, count, { onOpenScreen(screen) }) {
-                                Icon(Icons.Rounded.Visibility, null, tint = bloom.strong, modifier = Modifier.size(18.dp))
+                            val (title, icon) = when (screen.kind) {
+                                "browser" -> (if (screen.id == "browser:default") UiText.browser_surface
+                                    else screen.title.ifBlank { UiText.browser_surface }) to Icons.Rounded.Language
+                                "desktop" -> UiText.desktop_surface to Icons.Rounded.Computer
+                                "android" -> UiText.phone_surface to Icons.Rounded.PhoneAndroid
+                                else -> screen.title.ifBlank { UiText.live_screen } to Icons.Rounded.Visibility
+                            }
+                            DeviceAction(title, index, count, { onOpenScreen(screen) }) {
+                                Icon(icon, null, tint = bloom.strong, modifier = Modifier.size(18.dp))
                             }
                         }
                         if (root != null) {

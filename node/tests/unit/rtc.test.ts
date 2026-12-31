@@ -120,6 +120,10 @@ it("issues temporary TURN credentials only on demand, without exposing issuers",
     { urls: ["turns:example:443?transport=tcp"], username: "session", credential: "ephemeral" },
   ]);
   expect(fetch).toHaveBeenCalledOnce();
+  fetch.mockRejectedValueOnce(new TypeError("TURN endpoint unreachable"));
+  await expect(ice("relay")).rejects.toMatchObject({ code: "relay_unavailable" });
+  fetch.mockResolvedValueOnce(new Response("", { status: 503 }));
+  await expect(ice("relay")).rejects.toMatchObject({ code: "relay_unavailable" });
   const [server] = await iceProvider({ TURN_SECRET: "test", TURN_URLS: "turn:127.0.0.1:3478" })(
     "relay",
   );

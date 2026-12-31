@@ -4,7 +4,7 @@ import { projectNote } from "./project/local-files";
 import { handleTransfer, transferBodyLimit, shareRequest } from "../core/transfer/http";
 import type { BrowserPeers } from "../core/transport/browser-peers";
 import { browserAccess } from "../core/transport/browser-access";
-import { peerClientHeader } from "yoke-wire/transport/pool-signal";
+import { peerClientHeader, surfacePeerHeader } from "yoke-wire/transport/pool-signal";
 import { DeviceUnavailable } from "yoke-wire/protocol/channel";
 import { webAppFrameHeaders, webAppFramePath } from "yoke-wire/protocol/web-app-frame";
 import type { Libraries } from "../core/libraries";
@@ -139,7 +139,7 @@ export class HttpHandler {
     const raw = Buffer.concat(chunks);
     const response =
       url.pathname === "/api/peer" && this.peers
-        ? await this.peers.handle(url, raw, access)
+        ? await this.peers.handle(url, raw, access, req.headers[surfacePeerHeader.toLowerCase()])
         : await handleTransfer(url, raw, (id) => this.peers?.filesAt(id, access));
     json(res, response.status, response.body);
   }

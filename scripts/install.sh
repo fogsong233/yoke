@@ -47,7 +47,7 @@ install_yoke() (
     digest=
     expanded=
     unset YOKE_INSTALL_STAGING
-    if [ ! -f "$root/runtime/installer.mjs" ]; then
+    if [ ! -f "$root/runtime/installer.mjs" ] || { [ -n "$version" ] && [ -f "$root/LATEST" ]; }; then
         target=${install_dir:-"$HOME/.local/opt/yoke"}
         case "$target" in
             /*) ;;
@@ -67,7 +67,7 @@ install_yoke() (
                     version=$(cat "$tmp/version")
                 fi
                 case "$version" in
-                    ''|*[!0-9A-Za-z.-]*|.*|*..*) echo "Invalid version" >&2; exit 1 ;;
+                    ''|*[!0-9A-Za-z.+-]*|.*|*..*) echo "Invalid version" >&2; exit 1 ;;
                 esac
                 archive="${source_dir%/}/yoke-$version-linux-x64-$flavor.tar.gz"
                 ;;

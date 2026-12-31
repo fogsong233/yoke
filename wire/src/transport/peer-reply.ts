@@ -1,6 +1,8 @@
 import type { IceServer } from "./route";
 
 export const peerClientHeader = "X-Agent-Team-Peer-Client";
+export const surfacePeerHeader = "X-Yoke-Surface-Peer";
+export const dedicatedSurfacePeer = "dedicated";
 
 export type PeerReply =
   { op: "description"; sdp: string; servers: IceServer[] } | { op: "ok" | "lost" | "unsupported" };

@@ -311,8 +311,8 @@ impl Runtime {
         self.start_current(None)
     }
 
-    pub fn update(&self) -> Result<Child, UiError> {
-        self.location.install_update(&self.resources)
+    pub fn managed_updater(&self) -> Option<crate::storage::ManagedUpdater> {
+        self.location.managed_updater(&self.resources)
     }
 }
 

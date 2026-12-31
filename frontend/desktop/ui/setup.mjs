@@ -248,6 +248,7 @@ byId("quit").onclick = () => action("quit");
 byId("updates").onclick = async () => {
   const button = byId("updates");
   button.disabled = true;
+  showError();
   try {
     const result = await invoke("update", { install });
     updateStatus = result.kind;
@@ -275,8 +276,8 @@ function showError(code) {
 function showUpdate() {
   byId("release").textContent = updateStatus ? t(updateStatus) : "";
   byId("updates").textContent =
-    install === "managed"
-      ? t("upgradeRestart")
+    updateStatus === "managedUpdate" && install
+      ? t("upgradeRestart", { version: install })
       : install
         ? t("installVersion", { version: install })
         : t("checkUpdates");

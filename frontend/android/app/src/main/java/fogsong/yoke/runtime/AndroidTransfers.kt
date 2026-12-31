@@ -154,7 +154,7 @@ internal class AndroidTransfers(
                     runCatching { channel.close() }
                 }
             })
-            setupTimer = scheduler.schedule(18_000L) { close() }
+            setupTimer = scheduler.schedule(K.PEER_SETUP_MS.toLong()) { close() }
         }
 
         private fun waitIce(): CompletableFuture<Unit> {
@@ -267,6 +267,7 @@ internal class AndroidTransfers(
         val bound get() = synchronized(lock) { binding?.lease }
         val recent = arrayOfNulls<Pair<ByteArray, PeerBlock>>(PEER_TRANSFER_WINDOW)
         val legacyLinks = ConcurrentHashMap<PeerRoute, LegacyLink>()
+        val legacyRelayGrants = AtomicInteger(0)
 
         val writing: Boolean get() = flow.writing == 1L
         val phase: Int get() = synchronized(flow) { flow.phase.toInt() }
@@ -418,13 +419,18 @@ internal class AndroidTransfers(
                 }
             }
             if (!t.rtc) throw IllegalStateException("WebRTC unavailable")
-            t.attach(K.FILE_PEER)
+            if (op == "authorizeRelay") {
+                t.attach(K.FILE_PEER)
+                FailureCode.CAPACITY.require(t.legacyRelayGrants.incrementAndGet() <= K.LEGACY_RELAY_GRANTS)
+                return@runCatching CompletableFuture.completedFuture(json("op" to "ok"))
+            }
             val route = PeerRoute.parse(command.requiredString("route", 16))
+            if (op == "drop" || op == "close") {
+                t.legacyLinks.remove(route)?.close()
+                return@runCatching CompletableFuture.completedFuture(json("op" to "ok"))
+            }
+            t.attach(K.FILE_PEER)
             when (op) {
-                "close" -> {
-                    t.legacyLinks.remove(route)?.close()
-                    CompletableFuture.completedFuture(json("op" to "ok"))
-                }
                 "offer" -> {
                     val servers = PeerIceServer.parseList(command.optJSONArray("servers"))
                     if (route == PeerRoute.RELAY && servers.isEmpty()) {

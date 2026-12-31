@@ -1118,6 +1118,8 @@ export const en = {
   waitingForLayoutConfirmation: "Waiting for layout confirmation",
   waitingForPhoneApproval: "Waiting for phone approval",
   waitingForPhoneApprovalToTakeControl: "Waiting for phone approval to take control",
+  openYokeOnPhoneToApprove:
+    "Notifications are disabled on the phone. Open Yoke on the phone to review the request.",
   waitingForTheDeviceToReconnect: "Waiting for the device to reconnect",
   waitingForTheModel: "Waiting for the model ·",
   waitingForThisDeviceToReconnect: "Waiting for this device to reconnect.",
@@ -2238,6 +2240,7 @@ export const zhCN = {
   waitingForLayoutConfirmation: "正在等待确认布局",
   waitingForPhoneApproval: "正在等待手机批准",
   waitingForPhoneApprovalToTakeControl: "正在等待手机批准控制请求",
+  openYokeOnPhoneToApprove: "手机端通知已关闭，请打开手机上的 Yoke 确认请求。",
   waitingForTheDeviceToReconnect: "正在等待设备重新连接",
   waitingForTheModel: "等待模型 ·",
   waitingForThisDeviceToReconnect: "正在等待此设备重新连接。",

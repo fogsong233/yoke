@@ -90,6 +90,7 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
 import fogsong.yoke.surface.watchRemoteSurface
+import fogsong.yoke.surface.PhoneApproval
 import fogsong.yoke.data.model.CenterUiState
 import fogsong.yoke.data.model.RemoteSurfaceInfo
 import androidx.compose.ui.draw.rotate
@@ -145,7 +146,7 @@ internal fun SurfaceScreen(
     LaunchedEffect(state.connected) {
         if (state.connected) viewModel.listSurfaces()
     }
-    LaunchedEffect(state.connected, activeSurface?.hostId, activeSurface?.id, activeSurface?.available,
+    LaunchedEffect(state.connected, state.surfaceWatchRevision, activeSurface?.hostId, activeSurface?.id, activeSurface?.available,
         activeSurface?.projection, activeSurface?.stream, lifecycle) {
         val target = activeSurface ?: return@LaunchedEffect
         if (!state.connected || !target.available ||
@@ -220,8 +221,7 @@ internal fun SurfaceScreen(
             Surface(
                 onClick = {
                     if (activeSurface != null) {
-                        if (activeSurface.projection == "idle") viewModel.watch(activeSurface.hostId, activeSurface.id)
-                        else viewModel.snapshot(activeSurface.hostId, activeSurface.id)
+                        client.refreshSurface(activeSurface.hostId, activeSurface.id)
                     } else {
                         viewModel.listSurfaces()
                     }
@@ -417,6 +417,9 @@ internal fun LiveViewportPane(
     var canvasSize by remember { mutableStateOf(IntSize.Zero) }
     var textInput by remember { mutableStateOf("") }
     val holdingHuman = surface.leaseHolder == "human" && !surface.leaseId.isNullOrBlank()
+    val waitingForControl = surface.approval?.kind == PhoneApproval.Kind.CONTROL
+    val notifiedBlocked = surface.approval?.status == PhoneApproval.Status.NOTIFICATIONS_BLOCKED
+    val projectionReady = surface.projection == null || surface.projection == "active"
     val aspect = remember(layout, state.surfaceFrameWidth, state.surfaceFrameHeight, surface.width, surface.height) {
         if (layout != null && layout.height > 0) return@remember layout.width.toFloat() / layout.height
         val w = if (state.surfaceFrameWidth > 0) state.surfaceFrameWidth else surface.width
@@ -458,7 +461,8 @@ internal fun LiveViewportPane(
                 },
             )
             Spacer(Modifier.weight(1f))
-            if (!holdingHuman && (surface.leaseHolder != "ai" || surface.agentControl)) {
+            if (projectionReady && surface.available && !holdingHuman && !waitingForControl &&
+                (surface.leaseHolder != "ai" || surface.agentControl)) {
                 FilledTonalButton(onClick = { client.grantSurfaceLease(surface.hostId, surface.id, "human") }) {
                     Icon(Icons.Rounded.PanTool, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
@@ -480,7 +484,14 @@ internal fun LiveViewportPane(
             }
         }
 
-        if (surface.agentControl && (holdingHuman || surface.controlMode == "idle")) {
+        if (waitingForControl) {
+            Text(if (notifiedBlocked) UiText.open_phone_to_approve else UiText.waiting_for_phone_control,
+                style = MaterialTheme.typography.bodySmall)
+        }
+        if (bitmap != null && video == null && state.desktopVideoFallback && surface.kind == "desktop") {
+            Text(UiText.desktop_snapshot_only, style = MaterialTheme.typography.bodySmall)
+        }
+        if (projectionReady && !waitingForControl && surface.agentControl && (holdingHuman || surface.controlMode == "idle")) {
             client.delegationWorkspace()?.takeIf { it.agents.isNotEmpty() }?.let { workspace ->
                 Column {
                     Text(
@@ -508,7 +519,7 @@ internal fun LiveViewportPane(
                 }
             }
         }
-        state.surfaceError?.let { err ->
+        if (bitmap != null || video != null) state.surfaceError?.let { err ->
             Text(err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
         }
 
@@ -521,9 +532,19 @@ internal fun LiveViewportPane(
             contentAlignment = Alignment.Center,
         ) {
             if (bitmap == null && video == null) {
+                val hint = when {
+                    !surface.available -> UiText.screen_unavailable
+                    !projectionReady && notifiedBlocked -> UiText.open_phone_to_approve
+                    surface.projection == "requesting" -> UiText.waiting_for_phone_projection
+                    surface.projection == "idle" -> UiText.phone_projection_idle
+                    state.surfaceError != null -> state.surfaceError
+                    state.desktopVideoFallback && surface.kind == "desktop" -> UiText.desktop_connection_unavailable
+                    else -> null
+                }
                 Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                    CircularProgressIndicator(color = Color.White, strokeWidth = 2.5.dp)
-                    Text(UiText.waiting_for_the_first_frame, color = Color.White.copy(alpha = 0.8f), style = MaterialTheme.typography.bodySmall)
+                    if (hint == null) CircularProgressIndicator(color = Color.White, strokeWidth = 2.5.dp)
+                    Text(hint ?: UiText.waiting_for_the_first_frame, color = Color.White.copy(alpha = 0.8f),
+                        style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp))
                 }
             } else {
                 val coordW = if (surface.width > 0) surface.width else if (state.surfaceFrameWidth > 0) state.surfaceFrameWidth else bitmap?.width ?: 1

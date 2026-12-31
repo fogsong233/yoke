@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -12,7 +12,7 @@ import {
   type HarnessConfigs,
   type ReleaseSource,
 } from "../src";
-import { exe, systemExecutables } from "../src/harness/executables";
+import { codexTriples, exe, platform, systemExecutables } from "../src/harness/executables";
 import { NativeMcpSocket } from "../src/mcp/native-tools";
 import { privateSocketAddress } from "../src/platform/ipc";
 
@@ -36,6 +36,47 @@ afterEach(() => {
 });
 
 describe("harness sources", () => {
+  it("selects the newest usable Codex Desktop daemon and ignores command shims", async () => {
+    const root = workspace();
+    const releases = join(root, "packages", "app-server-daemon", "releases");
+    const release = (tag: string, triple = codexTriples[platform], binary = true) => {
+      const dir = join(releases, `${tag}-${triple}`, "bin");
+      mkdirSync(dir, { recursive: true });
+      return binary ? program(dir, "codex") : undefined;
+    };
+    const older = release("0.9.0")!;
+    const latest = release("0.10.0")!;
+    const staleBuild = release("0.10.0+stale")!;
+    utimesSync(latest, 10, 10);
+    utimesSync(staleBuild, 5, 5);
+    release("0.10.0-rc.1");
+    release("0.11.0", codexTriples[platform], false);
+    release("9.0.0", "wrong-architecture");
+    writeFileSync(join(root, "codex.cmd"), `"${older}" %*`);
+    vi.stubEnv("PATH", root);
+    vi.stubEnv("CODEX_HOME", root);
+    vi.stubEnv("SystemRoot", "");
+    vi.stubEnv("YOKE_CODEX_BIN", undefined);
+    vi.stubEnv("AGENT_TEAM_CODEX_BIN", undefined);
+    let mode: "auto" | "system" = "system";
+    const harnesses = new HarnessRuntime({ config: () => ({ codex: { mode } }), releases: {} });
+    if (process.platform === "win32") {
+      for (mode of ["auto", "system"] as const) {
+        expect(await harnesses.launchForTurn("codex")).toMatchObject({ executable: latest });
+        expect(await harnesses.statuses()).toContainEqual(harnesses.status("codex"));
+      }
+    }
+    expect(await systemExecutables(["codex"], { PATH: root, CODEX_HOME: root }, root)).toEqual(
+      process.platform === "win32" ? new Map([["codex", latest]]) : new Map(),
+    );
+    const absent = join(root, "absent");
+    const missing = new HarnessRuntime({
+      config: () => ({ codex: { mode: "system", executable: absent } }),
+      releases: {},
+    });
+    expect(missing.status("codex")).toMatchObject({ available: false, code: "missing_executable" });
+  });
+
   it("prefers explicit config, then finds a native CLI on PATH without an SDK", async () => {
     const root = workspace();
     const alternate = join(root, "alternate");

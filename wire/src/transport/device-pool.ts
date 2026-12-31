@@ -1,7 +1,7 @@
 import { PeerFailure } from "./route";
 import { MultiplexPeer, type Respond } from "./multiplex";
 import type { Block, BlockChannel, RtcFactory } from "./peer";
-import { directIdle, peerTimer, relayIdle } from "./pool";
+import { directIdle, peerTimer, relayIdle, setupTime } from "./pool";
 import { LinkLost, type IceServer, type Route } from "./route";
 import { validMediaSdp, validSdp } from "./peer-reply";
 import type { PoolLinkCommand } from "./pool-signal";
@@ -9,7 +9,6 @@ import { sameOwner, type PeerOwner } from "./peer-owner";
 import type { RtcResponse } from "../protocol/transfer";
 
 export const leaseTime = 20_000;
-export const setupTime = 18_000;
 
 export class ChannelLease {
   private timer?: ReturnType<typeof peerTimer>;
@@ -188,11 +187,16 @@ export class DevicePool {
     }
     if (q.op === "accept") {
       const link = this.link(q.link, owner);
-      if (!(link.media ? validMediaSdp(q.sdp) : validSdp(q.sdp))) throw new LinkLost();
-      await link.peer.accept(q.sdp);
-      await link.peer.ready();
-      link.connected();
-      return { op: "ok" };
+      try {
+        if (!(link.media ? validMediaSdp(q.sdp) : validSdp(q.sdp))) throw new LinkLost();
+        await link.peer.accept(q.sdp);
+        await link.peer.ready();
+        link.connected();
+        return { op: "ok" };
+      } catch (error) {
+        link.close();
+        throw error;
+      }
     }
     const link = await this.create(q.link, owner, q.route, q.servers);
     try {

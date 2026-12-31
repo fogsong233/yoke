@@ -1,5 +1,7 @@
 package fogsong.yoke.data.model
 
+import fogsong.yoke.surface.PhoneApproval
+
 import org.json.JSONObject
 
 internal data class RegisteredNode(
@@ -87,6 +89,7 @@ internal data class RemoteSurfaceInfo(
     val leaseId: String? = null,
     val leaseExpiresAt: Long? = null,
     val projection: String? = null,
+    val approval: PhoneApproval? = null,
     val agentControl: Boolean = false,
     val stream: String? = null,
     val geometryEpoch: Long? = null,
@@ -105,6 +108,7 @@ internal data class RemoteSurfaceInfo(
                 height = obj.optInt("height", 0),
                 available = obj.optBoolean("available", false),
                 projection = obj.optStringOrNull("projection"),
+                approval = PhoneApproval.read(obj.optJSONObject("approval")),
                 agentControl = obj.optBoolean("agentControl"),
                 stream = obj.optStringOrNull("stream")?.takeIf { it == "av" || it == "video" },
                 geometryEpoch = obj.optLongOrNull("geometryEpoch"),
@@ -188,6 +192,8 @@ internal data class CenterUiState(
     val surfaces: List<RemoteSurfaceInfo> = emptyList(),
     val activeSurfaceId: String? = null,
     val activeSurfaceHostId: String? = null,
+    val surfaceWatchRevision: Long = 0L,
+    val desktopVideoFallback: Boolean = false,
     val surfaceFrameBytes: ByteArray? = null,
     val surfaceFrameSeq: Long = 0L,
     val surfaceFrameWidth: Int = 0,

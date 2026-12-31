@@ -37,7 +37,8 @@ param([string]$Source, [string]$Version, [string]$InstallDir, [string]$DataDir, 
         $root = $origin
         $requested = $Version
         $parameters = @('install', '--source', $origin)
-        if ($origin -match '^https://' -or !(Test-Path -LiteralPath (Join-Path $origin 'runtime\installer.mjs') -PathType Leaf)) {
+        if ($origin -match '^https://' -or !(Test-Path -LiteralPath (Join-Path $origin 'runtime\installer.mjs') -PathType Leaf) -or
+            ($requested -and (Test-Path -LiteralPath (Join-Path $origin 'LATEST') -PathType Leaf))) {
             $target = if ($InstallDir) { $InstallDir } else { Join-Path $env:LOCALAPPDATA 'Programs\Yoke' }
             if ($target -notmatch '^[A-Za-z]:[/\\]' -or $target -match '[;\r\n]') { throw 'Choose an absolute local installation directory' }
             $target = [IO.Path]::GetFullPath($target)
@@ -59,7 +60,7 @@ param([string]$Source, [string]$Version, [string]$InstallDir, [string]$DataDir, 
                     Copy-YokeRelease "$origin/LATEST" (Join-Path $work 'version')
                     $requested = [IO.File]::ReadAllText((Join-Path $work 'version')).Trim()
                 }
-                if ($requested -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$') { throw 'Invalid version' }
+                if ($requested -cnotmatch '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$') { throw 'Invalid version' }
                 $flavor = if ($CliOnly) { 'cli' } else { 'desktop' }
                 $archive = "$origin/yoke-$requested-win32-x64-$flavor.tar.gz"
             }

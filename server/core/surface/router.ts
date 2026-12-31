@@ -249,8 +249,18 @@ export class SurfaceRouter {
   private view(entry: RegisteredSurface, client: Client): SurfaceInfo {
     const control = entry.control;
     const lease = control?.confirmed && active(control) ? control.lease : undefined;
+    const { approval, ...info } = entry.info;
+    const awaitingThisClient =
+      approval?.kind === "control" &&
+      control?.owner === client &&
+      !control.confirmed &&
+      approval.leaseId === control.lease.leaseId;
     return {
-      ...entry.info,
+      ...info,
+      ...(approval &&
+        (approval.kind === "projection" || awaitingThisClient) && {
+          approval,
+        }),
       controlMode: lease?.holder ?? "idle",
       ...(lease && control?.controller && { controller: control.controller }),
       ...(lease && { leaseExpiresAt: lease.expiresAt }),
@@ -641,6 +651,7 @@ export class SurfaceRouter {
       return {
         type: "surface_list",
         surfaces,
+        ...(message.hostId === undefined ? {} : { hostId: message.hostId }),
         ...(message.requestId === undefined ? {} : { requestId: message.requestId }),
       } satisfies SurfaceListReply;
     }

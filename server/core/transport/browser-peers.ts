@@ -11,11 +11,12 @@ import { sameOwner, type BrowserOwner } from "yoke-wire/transport/peer-owner";
 import type { RtcEndpoint, TransferEndpoint } from "yoke-wire/protocol/transfer";
 import {
   peerRequest,
+  surfacePeerLifetime,
   type PoolLinkCommand,
   type PeerReply,
   type PeerRequest,
 } from "yoke-wire/transport/pool-signal";
-import { directIdle, peerTimer, relayIdle } from "yoke-wire/transport/pool";
+import { directIdle, peerTimer, relayIdle, setupTime } from "yoke-wire/transport/pool";
 import { validMediaSdp, validSdp } from "yoke-wire/transport/peer-reply";
 import { LinkLost } from "yoke-wire/transport/route";
 import type { Route } from "yoke-wire/transport/route";
@@ -58,6 +59,7 @@ type Connection = {
   surfaceId?: string;
   channels: Map<string, FileGrant>;
   streams: Set<string>;
+  surfaceOnly: boolean;
   timer?: ReturnType<typeof peerTimer>;
   phase: "offer" | "accept" | "connecting" | "ready";
 };
@@ -332,7 +334,11 @@ export class BrowserPeers {
     clearTimeout(link.timer);
     if (this.connections.get(link.id) !== link || link.channels.size || link.streams.size) return;
     const idle =
-      link.phase === "ready" ? (link.route === "direct" ? directIdle : relayIdle) : 18000;
+      link.phase === "ready"
+        ? link.route === "direct" && !link.surfaceOnly
+          ? directIdle
+          : relayIdle
+        : setupTime;
     link.timer = peerTimer(() => void this.drop(link), idle);
   }
 
@@ -346,7 +352,7 @@ export class BrowserPeers {
     return reply;
   }
 
-  async handle(url: URL, raw: Buffer, access: BrowserAccess) {
+  async handle(url: URL, raw: Buffer, access: BrowserAccess, lifetime?: unknown) {
     const ws = transferTarget(url);
     const host = url.searchParams.get("surfaceHost");
     if (!ws && (!host || [...url.searchParams].length !== 1))
@@ -363,7 +369,12 @@ export class BrowserPeers {
         return { status: 400, body: { error: "Invalid peer request." } };
       const body: PeerReply = ws
         ? await this.signal(ws, access, parsed.data)
-        : await this.signalSurface(host!, access, parsed.data);
+        : await this.signalSurface(
+            host!,
+            access,
+            parsed.data,
+            surfacePeerLifetime.safeParse(lifetime).success,
+          );
       return { status: 200, body };
     } catch (error) {
       return transferError(error);
@@ -408,6 +419,7 @@ export class BrowserPeers {
     host: string,
     access: BrowserAccess,
     q: PeerRequest,
+    dedicated: boolean,
   ): Promise<PeerReply> {
     assertBrowserAccess(access);
     if (q.op === "bind" || q.op === "keep") throw Error("Invalid surface peer request");
@@ -428,6 +440,7 @@ export class BrowserPeers {
       access,
       q,
       () => this.surface?.(host)?.device === peer.device,
+      dedicated,
     );
   }
 
@@ -449,6 +462,7 @@ export class BrowserPeers {
     access: BrowserAccess,
     q: Extract<PeerRequest, { op: "offer" | "accept" }>,
     valid: () => boolean,
+    surfaceOnly = false,
   ): Promise<PeerReply> {
     if (q.op === "offer") {
       const owner = ownerOf(access, host);
@@ -471,6 +485,7 @@ export class BrowserPeers {
         surfaceId: peer.media && q.media ? q.surfaceId : undefined,
         channels: new Map(),
         streams: new Set(),
+        surfaceOnly,
         phase: "offer",
       };
       this.connections.set(link.id, link);

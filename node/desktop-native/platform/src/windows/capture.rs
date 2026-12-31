@@ -3,7 +3,7 @@ use crate::{Result, Size, UNAVAILABLE};
 use windows::{
     core::{Error, Interface},
     Win32::{
-        Foundation::{E_NOINTERFACE, HMODULE},
+        Foundation::{E_FAIL, E_NOINTERFACE, HMODULE},
         Graphics::{
             Direct3D::D3D_DRIVER_TYPE_UNKNOWN,
             Direct3D11::*,
@@ -83,7 +83,7 @@ impl Duplication {
         }
     }
 
-    unsafe fn read(&mut self, size: Size, pixels: &mut [u8]) -> Result<()> {
+    unsafe fn read(&mut self, size: Size, pixels: &mut [u8]) -> windows::core::Result<()> {
         let mut frame = None;
         let mut info = DXGI_OUTDUPL_FRAME_INFO::default();
         let wait = if self.valid { 0 } else { 500 };
@@ -91,11 +91,11 @@ impl Duplication {
             return if self.valid && e.code() == DXGI_ERROR_WAIT_TIMEOUT {
                 Ok(())
             } else {
-                Err(UNAVAILABLE.into())
+                Err(e)
             };
         }
         let result = self.copy(frame, size, pixels);
-        self.source.ReleaseFrame().map_err(|_| UNAVAILABLE)?;
+        self.source.ReleaseFrame()?;
         result?;
         self.valid = true;
         Ok(())
@@ -104,20 +104,18 @@ impl Duplication {
     unsafe fn copy(
         &self,
         frame: Option<IDXGIResource>,
-        (w, h): Size,
+        size: Size,
         pixels: &mut [u8],
-    ) -> Result<()> {
-        let texture: ID3D11Texture2D = frame.ok_or(UNAVAILABLE)?.cast().map_err(|_| UNAVAILABLE)?;
+    ) -> windows::core::Result<()> {
+        let texture: ID3D11Texture2D = frame.ok_or_else(|| Error::from(E_FAIL))?.cast()?;
         let mut desc = D3D11_TEXTURE2D_DESC::default();
         texture.GetDesc(&mut desc);
-        if (desc.Width, desc.Height) != (w, h) || desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM {
-            return Err(UNAVAILABLE.into());
-        }
+        check_texture(&desc, size)?;
         self.context.CopyResource(&self.staging, &texture);
         let mut mapped = D3D11_MAPPED_SUBRESOURCE::default();
         self.context
-            .Map(&self.staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))
-            .map_err(|_| UNAVAILABLE)?;
+            .Map(&self.staging, 0, D3D11_MAP_READ, 0, Some(&mut mapped))?;
+        let w = size.0;
         let valid = !mapped.pData.is_null() && mapped.RowPitch >= w * 4;
         if valid {
             for (y, row) in pixels.chunks_exact_mut(w as usize * 4).enumerate() {
@@ -126,8 +124,18 @@ impl Duplication {
             }
         }
         self.context.Unmap(&self.staging, 0);
-        valid.then_some(()).ok_or_else(|| UNAVAILABLE.into())
+        valid.then_some(()).ok_or_else(|| E_FAIL.into())
     }
+}
+
+fn check_texture(desc: &D3D11_TEXTURE2D_DESC, size: Size) -> windows::core::Result<()> {
+    if (desc.Width, desc.Height) != size {
+        return Err(E_FAIL.into());
+    }
+    if desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM {
+        return Err(DXGI_ERROR_UNSUPPORTED.into());
+    }
+    Ok(())
 }
 
 unsafe fn gdi((w, h): Size, pixels: &mut [u8]) -> Result<()> {
@@ -190,6 +198,7 @@ unsafe fn gdi((w, h): Size, pixels: &mut [u8]) -> Result<()> {
 
 pub(crate) struct Capture {
     duplication: Option<Duplication>,
+    allow_gdi: bool,
     pixels: Vec<u8>,
 }
 
@@ -217,6 +226,7 @@ impl Capture {
         };
         Ok(Self {
             duplication,
+            allow_gdi: mode == "auto",
             pixels: vec![0; (size.0 * size.1 * 4) as usize],
         })
     }
@@ -224,13 +234,28 @@ impl Capture {
     pub(crate) fn bgra(&mut self, size: Size) -> Result<&[u8]> {
         let _dpi = Dpi::enter()?;
         unsafe {
-            match &mut self.duplication {
-                Some(source) => source.read(size, &mut self.pixels)?,
-                None => gdi(size, &mut self.pixels)?,
+            if let Some(source) = &mut self.duplication {
+                match source.read(size, &mut self.pixels) {
+                    Ok(()) => return Ok(&self.pixels),
+                    // A static desktop can time out before its first frame, and HDR can return
+                    // a floating-point texture that cannot be copied into the BGRA staging buffer.
+                    Err(e)
+                        if can_fallback_read(e.code(), self.allow_gdi, source.valid)
+                            && active(size) =>
+                    {
+                        self.duplication = None;
+                    }
+                    Err(_) => return Err(UNAVAILABLE.into()),
+                }
             }
+            gdi(size, &mut self.pixels)?;
         }
         Ok(&self.pixels)
     }
+}
+
+fn can_fallback_read(error: windows::core::HRESULT, auto: bool, have_frame: bool) -> bool {
+    auto && (error == DXGI_ERROR_UNSUPPORTED || (!have_frame && error == DXGI_ERROR_WAIT_TIMEOUT))
 }
 
 #[test]
@@ -238,6 +263,9 @@ fn only_unavailable_duplication_allows_gdi() {
     use windows::Win32::Foundation::E_ACCESSDENIED;
     assert!(can_fallback(DXGI_ERROR_UNSUPPORTED));
     assert!(can_fallback(DXGI_ERROR_NOT_CURRENTLY_AVAILABLE));
+    assert!(can_fallback_read(DXGI_ERROR_WAIT_TIMEOUT, true, false));
+    assert!(!can_fallback_read(DXGI_ERROR_WAIT_TIMEOUT, false, false));
+    assert!(!can_fallback_read(DXGI_ERROR_WAIT_TIMEOUT, true, true));
     for code in [
         E_ACCESSDENIED,
         DXGI_ERROR_ACCESS_DENIED,
@@ -245,5 +273,25 @@ fn only_unavailable_duplication_allows_gdi() {
         DXGI_ERROR_SESSION_DISCONNECTED,
     ] {
         assert!(!can_fallback(code));
+        assert!(!can_fallback_read(code, true, false));
     }
+}
+
+#[test]
+fn automatically_falls_back_from_hdr_at_the_same_geometry() {
+    let mut texture = D3D11_TEXTURE2D_DESC {
+        Width: 3840,
+        Height: 2160,
+        Format: DXGI_FORMAT_R16G16B16A16_FLOAT,
+        ..Default::default()
+    };
+    let hdr = check_texture(&texture, (3840, 2160)).unwrap_err().code();
+    assert_eq!(hdr, DXGI_ERROR_UNSUPPORTED);
+    assert!(can_fallback_read(hdr, true, false));
+    assert!(!can_fallback_read(hdr, false, false));
+
+    let resized = check_texture(&texture, (1920, 1080)).unwrap_err().code();
+    assert!(!can_fallback_read(resized, true, false));
+    texture.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    assert!(check_texture(&texture, (3840, 2160)).is_ok());
 }

@@ -15,7 +15,7 @@ internal object FileRefMatcher {
         """^(Makefile|GNUmakefile|Dockerfile|Containerfile|Justfile|LICENSE|README|CHANGELOG|\.gitignore|\.gitattributes|\.gitmodules|\.editorconfig|\.prettierrc|\.prettierignore|\.npmrc|\.nvmrc|\.clang-format|\.clang-tidy|\.clangd|\.env(\.\w+)?)$""",
     )
     private val DRIVE = Regex("""^[A-Za-z]:/""")
-    private val NOT_A_PATH = Regex("""[\\*+?^$|(){}<>"'`,;]|^[A-Za-z]:/""")
+    private val NOT_A_PATH = Regex("""[\\*+?^$|(){}<>"'`,;]""")
     private val DOMAIN = Regex("""^[\w-]+(\.[\w-]+)*\.(com|org|net|io|dev|app|ai|co|cn|me|so)$""", RegexOption.IGNORE_CASE)
     private val SLASH_COMMAND = Regex("""^/[^/.]+$""")
     private val ANCHOR_LINE = Regex("""^(.+?)(?::(\d+)(?:-(\d+))?(?::\d+)?|#L?(\d+)(?:-L?(\d+))?)?$""")
@@ -39,18 +39,22 @@ internal object FileRefMatcher {
             return linkFileRef(trimmed)
         }
         val normalized = trimmed.replace('\\', '/')
-        if (normalized.startsWith("//") || normalized.contains("://") || normalized.any { it.isWhitespace() }) return null
-        if (DRIVE.containsMatchIn(normalized)) return withoutSection(normalized)
-        if (NOT_A_PATH.containsMatchIn(normalized)) return null
-        val path = ANCHOR_LINE.find(withoutSection(normalized))?.groupValues?.get(1) ?: return null
+        if (normalized.startsWith("//") || normalized.contains("://")) return null
+        val windows = DRIVE.containsMatchIn(normalized)
+        if (!windows && (normalized.any { it.isWhitespace() } || NOT_A_PATH.containsMatchIn(normalized))) return null
+        val target = withoutSection(normalized)
+        val ref = parseTarget(target)
+        val path = ref.path
+        if (!canOpenFile(path)) return null
         if (SLASH_COMMAND.matches(path)) return null
         val anchored = path.startsWith("/") || path.startsWith("~/") || path.startsWith("./") || path.startsWith("../")
         val segments = path.split('/')
         val last = segments.lastOrNull().orEmpty()
         if (!anchored && segments.size > 1 && DOMAIN.matches(segments[0])) return null
         if (segments.size == 1 && last.startsWith(".") && !FILE_NAME.matches(last)) return null
-        if (!anchored && !path.endsWith("/") && !FILE_EXT.containsMatchIn(last) && !FILE_NAME.matches(last)) return null
-        return withoutSection(normalized)
+        val located = ref.line != null && (anchored || windows || segments.size > 1)
+        if (!FILE_EXT.containsMatchIn(last) && !FILE_NAME.matches(last) && !located) return null
+        return target
     }
 
     fun linkFileRef(href: String): String? {
@@ -67,7 +71,14 @@ internal object FileRefMatcher {
         s = s.replace(Regex("""^/(?=[a-z]:/)""", RegexOption.IGNORE_CASE), "")
         if (s.isEmpty() || s.startsWith("#") || s.startsWith("//") || s.any { it == '\u0000' || it == '\r' || it == '\n' }) return null
         if (!DRIVE.containsMatchIn(s) && SCHEME.containsMatchIn(s)) return null
-        return s
+        return s.takeIf { canOpenFile(parseTarget(it).path) }
+    }
+
+    fun canOpenFile(rawPath: String): Boolean {
+        val path = rawPath.trim().replace('\\', '/')
+        val leaf = path.substringAfterLast('/')
+        return leaf.isNotEmpty() && leaf != "." && leaf != ".." && leaf != "~" &&
+            path.none { it == '\u0000' || it == '\r' || it == '\n' }
     }
 
     // Decode %XX UTF-8 sequences like JS decodeURIComponent while preserving literal '+'.

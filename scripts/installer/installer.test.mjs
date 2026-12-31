@@ -160,6 +160,64 @@ function workspace(t) {
   };
 }
 
+test("managed check resolves LATEST from the recorded source and compares SemVer", (t) => {
+  const f = workspace(t);
+  f.invoke([...f.argsFor(f.packageDir), ...f.paths]);
+  const manifest = join(f.root, ".yoke-install.json");
+  const initialRecord = readFileSync(manifest, "utf8");
+  const pointer = join(f.packageDir, "LATEST");
+  const check = (latest, current) => {
+    writeFileSync(pointer, latest + "\r\n");
+    return JSON.parse(f.run(["check-update", "--current", current]));
+  };
+  assert.deepEqual(JSON.parse(f.run(["check-update"])), { kind: "upToDate" });
+  f.version("1.1.0");
+  assert.deepEqual(JSON.parse(f.run(["check-update"])), {
+    kind: "managedUpdate",
+    version: "1.1.0",
+  });
+  assert.deepEqual(check("2.0.1+new", "2.0.1+old"), { kind: "upToDate" });
+  assert.deepEqual(check("2.0.1-rc.10", "2.0.1"), { kind: "upToDate" });
+  assert.deepEqual(check("2.0.1-rc.10", "2.0.1-rc.2"), {
+    kind: "managedUpdate",
+    version: "2.0.1-rc.10",
+  });
+  assert.deepEqual(check("2.10.0", "2.9.99"), { kind: "managedUpdate", version: "2.10.0" });
+  for (const invalid of ["v2.0.2", "02.0.2", "2.0.2-01", "2.0.2+.."]) {
+    writeFileSync(pointer, invalid);
+    f.run(["check-update"], { fail: true });
+  }
+  assert.equal(readFileSync(manifest, "utf8"), initialRecord);
+  writeFileSync(
+    manifest,
+    JSON.stringify({ ...JSON.parse(initialRecord), source: "http://127.0.0.1/" }),
+  );
+  f.run(["check-update"], {
+    fail: true,
+    inspect: ({ stderr }) => assert.match(stderr, /require HTTPS/),
+  });
+});
+
+test("an approved LATEST installs its archive even when the source also contains an older runtime", (t) => {
+  const f = workspace(t);
+  f.invoke([...f.argsFor(f.packageDir), ...f.paths, windows ? "-CliOnly" : "--cli-only"]);
+  const next = "1.1.0+bundle";
+  f.version(next);
+  f.call(process.execPath, [
+    join(scripts, "installer", "package.mjs"),
+    "--runtime",
+    f.runtime,
+    "--cli-only",
+    "--out",
+    f.packageDir,
+  ]);
+  f.version("1.0.0");
+  assert.deepEqual(JSON.parse(f.run(["check-update"])), { kind: "managedUpdate", version: next });
+  f.run(["update", "--version", next]);
+  assert.equal(f.run(["--version"]), next);
+  assert.deepEqual(JSON.parse(f.run(["check-update"])), { kind: "upToDate" });
+});
+
 test("portable install, in-place update, rollback, PATH idempotence and uninstall preserve user data", (t) => {
   const f = workspace(t);
   const from = f.argsFor(f.packageDir);

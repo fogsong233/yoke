@@ -11,6 +11,7 @@ export const iceServers = z.custom<IceServer[]>(validServers);
 export const negotiation = z.discriminatedUnion("op", [
   z.strictObject({ op: z.literal("offer"), id, route }),
   z.strictObject({ op: z.literal("accept"), id, route, sdp }),
+  z.strictObject({ op: z.literal("drop"), id, route }),
 ]);
 export type Negotiation = z.infer<typeof negotiation>;
 export const signalCommand = z.discriminatedUnion("op", [
@@ -43,4 +44,5 @@ export const signalReply = z.discriminatedUnion("op", [
 ]);
 export type SignalReply = z.infer<typeof signalReply>;
 export type IceProvider = (route: Route) => Promise<IceServer[]>;
-export type Negotiated = { op: "offer"; sdp: string; servers: IceServer[] } | { op: "accept" };
+export type Negotiated =
+  { op: "offer"; sdp: string; servers: IceServer[] } | { op: "accept" } | { op: "drop" };

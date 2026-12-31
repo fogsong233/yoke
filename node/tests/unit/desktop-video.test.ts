@@ -6,6 +6,7 @@ import { LiveSurface } from "../../src/surface/live";
 import { DesktopDriver } from "../../src/desktop/driver";
 import type { NativeDesktop, NativeRequest } from "../../src/desktop/native";
 import { nodeRtc } from "../../src/transport/rtc";
+import { SurfaceRouter } from "../../../server/core/surface/router";
 
 import {
   desktopSignalOffset,
@@ -26,7 +27,7 @@ const target = { hostId: "host-desktop", surfaceId: "desktop:primary" };
 const owner = { kind: "browser", id: "d".repeat(64) } as const;
 const jpeg = Buffer.from([0xff, 0xd8, 42, 1, 0xff, 0xd9]);
 
-function surfaceFixture() {
+function surfaceFixture(snapshotAvailable = true, publish?: (event: object) => void) {
   const events: object[] = [];
   const operations: NativeRequest[] = [];
   const controller = new AbortController();
@@ -49,7 +50,9 @@ function surfaceFixture() {
             if (command.op === "video")
               return Promise.resolve({ header: { sdp: answerSdp }, data: Buffer.alloc(0) });
             if (command.op === "capture")
-              return Promise.resolve({ header: { width: 320, height: 240 }, data: jpeg });
+              return snapshotAvailable
+                ? Promise.resolve({ header: { width: 320, height: 240 }, data: jpeg })
+                : Promise.reject(Error("Snapshot capture unavailable"));
             return Promise.resolve({ header: {}, data: Buffer.alloc(0) });
           },
           close() {
@@ -66,7 +69,10 @@ function surfaceFixture() {
     target.hostId,
     { enabled: false, mode: "isolated", desktop: true },
     controller.signal,
-    (event) => events.push(event),
+    (event) => {
+      events.push(event);
+      publish?.(event);
+    },
     () => {},
     {
       id: target.surfaceId,
@@ -123,6 +129,70 @@ async function viewer(surface: LiveSurface, video: boolean) {
 }
 
 describe("desktop video authorization and transport", () => {
+  it("keeps the browser surface registered when an active desktop retires", () => {
+    const router = new SurfaceRouter();
+    lifetime.add(() => router.close());
+    const disconnected = vi.fn();
+    const f = surfaceFixture(true, (event) => device.receive(event));
+    const device = router.connectDevice({
+      hostId: target.hostId,
+      notify: (message) => {
+        void f.surface.handle(message);
+      },
+      close: disconnected,
+      snapshot: () => Promise.reject(Error("Snapshot unavailable")),
+    });
+    f.surface.announce();
+    device.receive({
+      type: "surface_register",
+      surface: {
+        hostId: target.hostId,
+        id: "browser:default",
+        kind: "browser",
+        title: "Browser",
+        width: 800,
+        height: 600,
+        available: true,
+      },
+    });
+    const viewer = router.connectClient({
+      canWatch: () => true,
+      canControl: () => true,
+      state: vi.fn(),
+    });
+    void viewer.handle({ ...target, type: "surface_watch", tier: "server", requestId: "display" });
+    void viewer.handle({ ...target, type: "surface_lease_grant", holder: "human", ttlMs: 10000 });
+    f.surface.disable();
+    expect(disconnected).not.toHaveBeenCalled();
+    expect(viewer.handle({ type: "surface_list" })).toMatchObject({
+      surfaces: [
+        { id: target.surfaceId, available: false },
+        { id: "browser:default", available: true },
+      ],
+    });
+  });
+  it("publishes native geometry for the first video frame even when snapshot capture fails", async () => {
+    const f = surfaceFixture(false);
+    f.surface.announce();
+    expect(f.events.at(-1)).toMatchObject({ surface: { width: 1280, height: 720 } });
+    await f.surface.handle({ ...target, type: "surface_watch", tier: "server" });
+    await expect(f.surface.handle({ ...target, type: "surface_snapshot" })).rejects.toThrow(
+      "Snapshot capture unavailable",
+    );
+    const active = await viewer(f.surface, true);
+    await f.surface.handle({
+      ...target,
+      type: "surface_watch",
+      tier: "direct",
+      peers: [active.binding],
+    });
+    await vi.waitFor(() => expect(active.signals).toEqual(["start", "answer"]));
+    expect(f.events.at(-1)).toMatchObject({
+      type: "surface_register",
+      geometryEpoch: 1,
+      surface: { width: 640, height: 480, stream: "video" },
+    });
+  });
   it("publishes source geometry on the first agent observation with no viewer and rejects stale input", async () => {
     const f = surfaceFixture();
     const leaseId = "first",

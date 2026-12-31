@@ -59,6 +59,7 @@ internal class RemoteSurface(
     private val frame: (ScreenFrame, String?) -> SurfaceViewer.Delivery,
     private val onWatchChanged: (Boolean) -> Unit = {},
     private val onProjectionNeeded: () -> Unit = {},
+    private val onConsentChanged: () -> Unit = {},
     private val trustCenterControl: () -> Boolean = { false },
     private val onPeersBound: (List<PeerBinding>) -> Unit = {},
     private val elapsed: () -> Long = SystemClock::elapsedRealtime,
@@ -89,6 +90,7 @@ internal class RemoteSurface(
     @Volatile private var approved: Approved? = null
     private val expire = Runnable { cancelConsent("Android control confirmation expired", reset = true) }
     val waitingForConsent get() = pending != null
+    val pendingLeaseId get() = pending?.offer?.id
     val isWatching: Boolean get() = link?.viewer?.watch != null
     val sessionOwner: String get() = requireNotNull(link?.owner) { "Center surface disconnected" }
 
@@ -223,6 +225,7 @@ internal class RemoteSurface(
         }
         pending = Pending(token, active, offer, received, disconnectOnDeny, reply)
         main.postDelayed(expire, minOf(remaining, 30_000 - spent))
+        onConsentChanged()
     }
 
     fun confirm(token: String?, allowed: Boolean) {
@@ -285,6 +288,7 @@ internal class RemoteSurface(
         pending = null
         main.removeCallbacks(expire)
         dismissConsent()
+        onConsentChanged()
     }
 
     private fun removePermit() {

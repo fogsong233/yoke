@@ -4,6 +4,8 @@ import { expect, it, vi } from "vitest";
 import { Channel, type ChannelSocket } from "yoke-wire/protocol/channel";
 import { NodeMessageStore, NodeSync } from "../core/workspace/node-sync";
 import { SurfaceSessions } from "../core/surface/sessions";
+import { BrowserPeers, type SurfacePeerEndpoint } from "../core/transport/browser-peers";
+import { relayIdle } from "yoke-wire/transport/pool";
 import type {
   SurfaceNodeNotification,
   SurfaceSnapshotReply,
@@ -32,6 +34,60 @@ class Socket extends EventEmitter implements ChannelSocket {
     this.emit("message", Buffer.from(JSON.stringify(data)));
   }
 }
+
+it("expires an abandoned dedicated surface link while keeping a shared browser link reusable", async () => {
+  vi.useFakeTimers();
+  const device = new AbortController();
+  const access = {
+    page: crypto.randomUUID(),
+    session: { id: "viewer", allowed: () => true },
+  };
+  const sdp =
+    "v=0\r\nm=application 9 UDP/DTLS/SCTP webrtc-datachannel\r\na=fingerprint:sha-256 x\r\n";
+  const pool = vi
+    .fn<SurfacePeerEndpoint["pool"]>()
+    .mockImplementation((_owner, req) =>
+      Promise.resolve(req.op === "offer" ? { op: "description", sdp } : { op: "ok" }),
+    );
+  const peers = new BrowserPeers(
+    () => undefined,
+    () => true,
+    undefined,
+    () => ({
+      device: device.signal,
+      ice: () => Promise.resolve([]),
+      pool,
+    }),
+  );
+  try {
+    const url = new URL("http://localhost/api/peer?surfaceHost=win");
+    const send = (value: object, lifetime?: string) =>
+      peers.handle(url, Buffer.from(JSON.stringify(value)), access, lifetime);
+    const dedicated = crypto.randomUUID();
+    const shared = crypto.randomUUID();
+    for (const [link, lifetime] of [
+      [dedicated, "dedicated"],
+      [shared, undefined],
+    ] as const) {
+      expect(await send({ op: "offer", link, route: "direct" }, lifetime)).toMatchObject({
+        status: 200,
+      });
+      expect(await send({ op: "accept", link, sdp })).toMatchObject({ status: 200 });
+    }
+    await vi.advanceTimersByTimeAsync(relayIdle);
+    expect(pool.mock.calls.map(([, command]) => command)).toContainEqual({
+      op: "drop",
+      link: dedicated,
+    });
+    expect(pool.mock.calls.map(([, command]) => command)).not.toContainEqual({
+      op: "drop",
+      link: shared,
+    });
+  } finally {
+    peers.close();
+    vi.useRealTimers();
+  }
+});
 
 it("replays only sequence placeholders for Surface traffic and drops on asynchronous write failure", async () => {
   const changed = vi.fn();

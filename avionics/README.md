@@ -173,3 +173,5 @@ await session.setMcpServers({
 更新器定期检查发布源，也支持主动调用 `check` 和 `apply`。通过摘要校验和隔离目录握手后才提交版本槽位。使用 `idle` 时，驱动仍有工作会延后自动切换，包括 Codex 遗留的子 Agent、命令和持续目标。使用 `drain` 时，运行中的会话等待当前回合结束，超时后会中止该回合。新槽位连续启动失败达到阈值后恢复 N-1，并发出 `rolled_back`。首次安装失败时回到原来的启动路径。
 
 `createAvionics({ harnesses, harnessDirectory })` 可配置来源、自定义 ACP 和受管运行时位置。`managed` 模式按需安装，`auto_update` 开启定期检查。调用者也可向 `BackgroundUpdater` 注入可信发布源。更新器在 `SlotStore` 内校验、试运行并切换版本。系统 CLI 由其原安装工具维护。宿主关闭时调用 `avionics.dispose()`，自行创建的更新器另行调用 `stop()`。
+
+Windows 的 Codex `auto` 和 `system` 模式支持发现 Codex Desktop 的原生程序。Avionics 从 `CODEX_HOME` 或用户目录中的 app-server daemon 发行目录选择可用版本，也可读取当前用户的 `OpenAI.Codex` 应用安装记录。

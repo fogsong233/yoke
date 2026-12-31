@@ -10,6 +10,7 @@ use runtime::{AccessReceipt, Runtime, Status};
 use serde::Serialize;
 use serde_json::Value;
 use std::{path::PathBuf, sync::Mutex};
+use storage::ManagedRelease;
 use tauri::{
     menu::{Menu, MenuItem},
     tray::TrayIconBuilder,
@@ -171,7 +172,7 @@ async fn service(window: WebviewWindow, enabled: bool) -> Result<(), UiError> {
 #[derive(Serialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 enum UpdateState {
-    ManagedUpdate { version: &'static str },
+    ManagedUpdate { version: String },
     InstallerDone,
     NoUpdateSource,
     UpToDate,
@@ -181,15 +182,23 @@ enum UpdateState {
 #[tauri::command]
 async fn update(window: WebviewWindow, install: Option<String>) -> Result<UpdateState, UiError> {
     let app = trusted(&window)?;
-    if state(app).managed {
-        if install.as_deref() != Some("managed") {
-            return Ok(UpdateState::ManagedUpdate { version: "managed" });
-        }
-        let mut child = app.state::<State>().lock().unwrap().update()?;
-        if !child.wait().is_ok_and(|exit| exit.success()) {
-            return Err(UiError::UpdateFailed);
-        }
-        return Ok(UpdateState::InstallerDone);
+    let managed = app.state::<State>().lock().unwrap().managed_updater();
+    if let Some(updater) = managed {
+        let current = app.package_info().version.to_string();
+        return tauri::async_runtime::spawn_blocking(move || {
+            let release = updater.check(&current)?;
+            if let Some(version) = release.confirmed(install.as_deref()) {
+                updater.install(version)?;
+                return Ok(UpdateState::InstallerDone);
+            }
+            Ok(match release {
+                ManagedRelease::ManagedUpdate { version } => UpdateState::ManagedUpdate { version },
+                ManagedRelease::UpToDate => UpdateState::UpToDate,
+                ManagedRelease::NoUpdateSource => UpdateState::NoUpdateSource,
+            })
+        })
+        .await
+        .map_err(|_| UiError::UpdateFailed)?;
     }
     if !app.config().plugins.0.contains_key("updater") {
         return Ok(UpdateState::NoUpdateSource);
