@@ -5,6 +5,7 @@ import type { HostSessionHandle } from "./host";
 import type { PanelToolset } from "./panel-tools";
 import type { ProjectsConfig } from "../config";
 import type { ModelOption } from "../presets";
+import { builtinHarnessIds, harnessId } from "./harness";
 export interface QuotaWindow {
   utilization: number;
   resetsAt: number;
@@ -82,7 +83,8 @@ export const metrics = z
 export const modelOption = z.object({
   id: z.string().min(1).max(200),
   label: z.string().min(1).max(200),
-  backend: z.enum(["claude", "codex", "cursor", "agy", "qoder"]),
+  backend: z.enum([...builtinHarnessIds, "acp"]),
+  harness: harnessId.optional(),
   effort: z.string().min(1).max(64).optional(),
   effortLevels: z.array(z.string().min(1).max(64)).max(32).optional(),
   contextWindow: z.number().int().positive().optional(),

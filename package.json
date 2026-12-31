@@ -34,7 +34,7 @@
     "lint": "node --max-old-space-size=4096 ./node_modules/eslint/bin/eslint.js .",
     "fmt": "prettier --write .",
     "fmt:check": "prettier --check .",
-    "check": "node wire/rust/build.mjs check && npm run typecheck && npm run lint && npm run fmt:check",
+    "check": "node wire/rust/build.mjs check && node avionics/scripts/sync-releases.mjs --check && npm run typecheck && npm run lint && npm run fmt:check",
     "capture": "tsx scripts/capture-sdk.ts",
     "summarize": "tsx scripts/summarize-capture.ts",
     "demo": "tsx scripts/seed-demo.ts",

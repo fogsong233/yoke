@@ -26,31 +26,35 @@ async function startQoderDaemon(launch?: NativeLaunch) {
   // WebFetch uses the daemon's proxy settings even when the CLI inherits HTTPS_PROXY.
   const proxy = inherited.https_proxy || inherited.HTTPS_PROXY;
   const noProxy = inherited.no_proxy ?? inherited.NO_PROXY;
-  return launchDaemon(async () => {
-    const options = {
-      launchMode: "process" as const,
-      auth: qodercliAuth(),
-      env,
-      ...(launch?.executable && { pathToQoderCLIExecutable: launch.executable }),
-      ...(launch?.startupTimeoutMs && { initializeTimeoutMs: launch.startupTimeoutMs }),
-    };
-    if (!proxy) return startDaemon(options);
-    try {
-      return await startDaemon({ ...options, proxy, noProxy });
-    } catch (error) {
-      if (
-        noProxy === undefined ||
-        !(error instanceof Error) ||
-        error.message !== "daemon is missing required capability: daemon_proxy_bypass_v1"
-      )
-        throw error;
-      return startDaemon(options);
-    }
-  });
+  return launchDaemon(
+    async () => {
+      const options = {
+        launchMode: "process" as const,
+        auth: qodercliAuth(),
+        env,
+        ...(launch?.executable && { pathToQoderCLIExecutable: launch.executable }),
+        ...(launch?.startupTimeoutMs && { initializeTimeoutMs: launch.startupTimeoutMs }),
+      };
+      if (!proxy) return startDaemon(options);
+      try {
+        return await startDaemon({ ...options, proxy, noProxy });
+      } catch (error) {
+        if (
+          noProxy === undefined ||
+          !(error instanceof Error) ||
+          error.message !== "daemon is missing required capability: daemon_proxy_bypass_v1"
+        )
+          throw error;
+        return startDaemon(options);
+      }
+    },
+    launch?.executable,
+    launch?.args,
+  );
 }
 
-export async function readQoderUsage() {
-  const daemon = await startQoderDaemon();
+export async function readQoderUsage(launch?: NativeLaunch) {
+  const daemon = await startQoderDaemon(launch);
   try {
     return await daemon.getUsageInfo();
   } finally {
@@ -61,6 +65,11 @@ export async function readQoderUsage() {
 export class QoderSession extends EventEmitter {
   protected formatToolUse = formatToolUse;
   static replay: (() => AsyncIterable<SDKMessage>) | null = null;
+
+  get usesInjectedRuntime(): boolean {
+    return Boolean((this.constructor as typeof QoderSession).replay);
+  }
+
   sessionId: string | null = null;
   usage = {
     input_tokens: 0,
@@ -169,7 +178,7 @@ export class QoderSession extends EventEmitter {
     return Promise.resolve(running);
   }
   async getUsageInfo() {
-    const info = await readQoderUsage();
+    const info = await readQoderUsage(this.launch);
     if (!info) return null;
     return {
       subscription_type: ["Qoder CN", info.userType].filter(Boolean).join(" "),

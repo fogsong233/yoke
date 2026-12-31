@@ -3,7 +3,6 @@ import type { McpServerSpec } from "../../types";
 
 export interface NativeLaunch extends DriverLaunchOptions {
   readonly startupTimeoutMs?: number;
-  readonly runtimeEnv?: Readonly<Record<string, string>>;
 }
 
 type SdkServer =

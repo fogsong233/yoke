@@ -10,6 +10,7 @@ import {
   writeFileSync,
 } from "node:fs";
 import { join, isAbsolute, normalize, sep } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import type { DriverId } from "../types";
 
 export interface HarnessSlot {
@@ -68,6 +69,18 @@ export class SlotStore {
   executable(driver: DriverId, slot: HarnessSlot): string {
     if (!isSlot(slot)) throw new Error("Invalid harness slot");
     return join(this.directory(driver), slot.directory, slot.entrypoint);
+  }
+
+  async locked<T>(driver: DriverId, operation: () => Promise<T>): Promise<T> {
+    const dir = this.directory(driver);
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    const db = new DatabaseSync(join(dir, "install.lock.sqlite"), { timeout: 0 });
+    try {
+      db.exec("BEGIN EXCLUSIVE");
+      return await operation();
+    } finally {
+      db.close();
+    }
   }
 
   load(driver: DriverId): SlotState {

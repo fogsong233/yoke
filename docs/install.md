@@ -1,6 +1,6 @@
 # 用脚本安装 Yoke
 
-脚本面向 Windows x64 和使用 glibc 的 Linux x64。桌面包和无头 CLI 包均自带 Node.js 与 Agent 执行依赖。安装时无需管理员权限、外部 Node.js 或 npm。使用桌面包需有 WebView2 或对应的 Linux 桌面运行库。EXE、MSI、AppImage 和 deb 的安装、升级及首次引导见[桌面端说明](desktop.md)。
+脚本面向 Windows x64 和使用 glibc 的 Linux x64。桌面包和无头 CLI 包均自带 Node.js、WebView 和核心依赖。默认复用本机已安装的 Agent CLI，也可在节点设置按需安装受管运行时。安装时无需管理员权限、外部 Node.js 或 npm。使用桌面包需有 WebView2 或对应的 Linux 桌面运行库。[Harness 配置](harnesses.md) · [原生安装包与桌面端说明](desktop.md)
 
 ## 在线安装
 
@@ -21,6 +21,8 @@ curl.exe -fsSL "$release/install.ps1" | powershell -NoProfile -ExecutionPolicy B
 ```
 
 默认安装桌面和 CLI。仅部署服务器时，Linux 追加 `--cli-only`，Windows 追加 `-CliOnly`。指定版本用 `--version` 或 `-Version`，省略时下载 `LATEST` 指定的版本。
+
+脚本逐阶段显示版本解析、下载、校验、解包和安装。交互终端还显示下载进度。显式指定安装目录时，临时下载目录优先建在该盘。完整解包优先使用生效安装目录所在盘，目标盘没有可写的临时位置时使用系统临时目录。
 
 ## 离线安装
 

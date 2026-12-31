@@ -8,6 +8,7 @@ import type { SurfacePeerEndpoint } from "../core/transport/browser-peers";
 import type { ShareSearch } from "../core/search/tasks";
 import type { IceProvider } from "yoke-wire/transport/signal";
 import type { AppConfig } from "./config/config";
+import type { HarnessConfig, HarnessStatus } from "yoke-wire/protocol/harness";
 
 export type LocalExecution = {
   shares: ShareSearch & {
@@ -23,6 +24,12 @@ export type LocalExecution = {
   endpoint: (cwd: string, id?: string, principal?: string) => TransferEndpoint;
   host(id: string, label: string): Host & { setIdleReapSeconds?(seconds: number): void };
   models: { refresh(): Promise<unknown>; close(): void };
+  harnesses?: {
+    statuses(config?: Record<string, HarnessConfig>): Promise<HarnessStatus[]>;
+    install(id: string): boolean;
+    reconcile(): void;
+    close(): void;
+  };
   quota: {
     readonly entries: QuotaEntry[];
     noteCodex(limits: RateLimitSnapshot): void;

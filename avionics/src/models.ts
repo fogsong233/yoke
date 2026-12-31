@@ -1,11 +1,12 @@
 import type { BuiltinDriverId } from "./types";
 
-export type Backend = BuiltinDriverId;
+export type Backend = BuiltinDriverId | "acp";
 
 export interface ModelOption {
   id: string;
   label: string;
   backend: Backend;
+  harness?: string;
   effort?: string;
   // Effort levels the model actually supports. Empty array = no effort support.
   // Omitted = unknown model, fall back to the full canonical set.

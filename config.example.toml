@@ -1,91 +1,131 @@
 # Yoke Configuration
-# Copy this file to config.toml and fill in your values:
+# Copy this file to config.toml and uncomment the sections and options you need:
 #   cp config.example.toml config.toml
+# Before starting a CLI Center, set server.host to 127.0.0.1 for local use
+# or fill in [auth] before opening the Center to other devices.
 
 # Heavy data defaults to the configuration folder. Relative paths are
 # resolved from this file. Use "yoke data migrate <dir>" to move existing
 # data offline. The installer records install_dir for in-place upgrades.
+# Without an install_dir, the installers use ~/.local/opt/yoke or
+# %LOCALAPPDATA%\Programs\Yoke. Source checkouts need no install_dir.
 # [storage]
 # data_dir = 'D:\yoke-data'
 # install_dir = 'D:\apps\yoke'
 
 # Server settings (each key overrides its corresponding env var when set)
-[server]
-enabled = true
-# port = 9800            # overrides YOKE_PORT
-# host = "0.0.0.0"       # overrides YOKE_HOST
-# web_dir = "./webview"  # overrides YOKE_WEB_DIR
-# debug = false          # overrides YOKE_DEBUG=1
+# [server]
+# enabled = true         # Default. Set false for a standalone execution node.
+# port = 9800            # CLI default, overrides YOKE_PORT. Desktop picks a free port.
+# host = "0.0.0.0"       # CLI default, overrides YOKE_HOST. Desktop defaults to loopback.
+# web_dir = "./webview"  # Overrides YOKE_WEB_DIR. Default uses bundled Webview.
+# debug = false          # Default off. Overrides YOKE_DEBUG=1.
 # URL for remote image/file uploads (optional)
 # remote_uploads_url = "http://your-server/uploads"
 
 # Optional Center ICE / TURN configuration (overrides YOKE_STUN / TURN_*)
 # [rtc]
-# stun = "stun:stun.cloudflare.com:3478"
-# turn_urls = "turns:turn.example.com:5349"
-# turn_secret = "your-coturn-secret"
-# turn_key_id = "your-cloudflare-turn-key-id"
+# stun = "stun:stun.cloudflare.com:3478" # Default STUN server. Comma-separated URLs allowed.
+# turn_urls = "turns:turn.example.com:5349" # Optional coturn routes.
+# turn_secret = "your-coturn-secret"        # Shared secret for temporary coturn credentials.
+# turn_key_id = "your-cloudflare-turn-key-id"        # Optional Cloudflare TURN credentials.
 # turn_key_api_token = "your-cloudflare-turn-api-token"
 
-# Authentication (optional — remove this section to disable auth)
-[auth]
-username = "agent"
-# Plain-text password checked against the form input.
-# For production, consider hashing; the server compares raw values.
-password = "changeme"
-# Random hex string used to sign session cookies. Generate with:
-#   openssl rand -hex 32
-session_secret = "generate-a-random-hex-string"
-max_age_days = 30
+# Authentication is disabled unless this section exists. Set all three required
+# values before exposing a Center to other devices. Password is compared as text.
+# [auth]
+# username = "agent"
+# password = "replace-with-a-unique-password"
+# session_secret = "generate-with-openssl-rand-hex-32"
+# max_age_days = 30       # Default cookie lifetime in days.
 
 # Workspace housekeeping
-[workspace]
+# [workspace]
 # Workspaces with no activity for this many days are archived automatically:
 # they move to the sidebar's "Archived" section, their history leaves memory
 # (still on disk, restored when opened) and idle CLI processes are shut down.
 # Sending a message to an archived workspace restores it. 0 disables.
-archive_after_days = 14
+# archive_after_days = 14 # Default in days.
 
 # See docs/distributed-hosts.md for enrollment and TLS.
-[node]
-enabled = true
+# [node]
+# enabled = true         # Default. Set false for a Center without local execution.
 # Reclaim idle Codex and agy processes after this many seconds on this device.
 # The next turn resumes the same thread. 0 keeps processes warm (default).
-# idle_reap_sec = 900
+# idle_reap_sec = 0
 # With server.enabled = false, supply these on the execution device:
 # Set portable = true to serve this device's local workspaces to a trusted center.
-# portable = true
-# id = "wsl"
-# url = "wss://panel.example.org/api/node"
-# proxy = "http://127.0.0.1:7897"
-# codex_home = "/home/me/.codex"        # overrides CODEX_HOME
-# pdfimages = "/usr/bin/pdfimages"      # overrides YOKE_PDFIMAGES
-# plugin_env_allowlist = ["MY_API_KEY"] # overrides YOKE_PLUGIN_ENV_ALLOWLIST
-# debug = false                         # overrides YOKE_DEBUG=1
-# token = "..."
+# portable = false                            # Default. Enable to publish a local workspace library.
+# id = "wsl"                                  # Unique enrollment ID. Default local in combined mode.
+# url = "wss://panel.example.org/api/node"      # Required for a standalone node. WS allowed on loopback.
+# token = "your-node-enrollment-token"          # Required for a standalone node. Keep private.
+# proxy = "http://127.0.0.1:7897"                # Example Center connection proxy. Default uses proxy environment.
+# codex_home = "/home/me/.codex"                 # Overrides CODEX_HOME. Harness env can override it for Codex.
+# pdfimages = "/usr/bin/pdfimages"               # Overrides YOKE_PDFIMAGES. Default auto-discovery.
+# plugin_env_allowlist = ["MY_API_KEY"]          # Overrides YOKE_PLUGIN_ENV_ALLOWLIST.
+# debug = false                                # Default off. Overrides YOKE_DEBUG=1.
+# allow_remote_harness_config = false          # Default. Enable on this node to allow Center to edit executable settings.
 
 # Optional read-only folders for the browser's Devices menu. Configure on
 # this device only. Use an absolute path. Omit the table to share nothing.
 # [node.shares.books]
-# label = "Books"
-# path = "/home/me/Books"  # Windows example: 'D:\Books'
+# label = "Books"          # Defaults to the share ID.
+# path = "/home/me/Books"  # Required. Windows example: 'D:\Books'.
 
 # On the center, one table per remote device (requires auth):
 # [nodes.wsl]
-# label = "Ubuntu WSL"
-# token_sha256 = "..."
+# label = "Ubuntu WSL"        # Defaults to the node ID.
+# token_sha256 = "..."        # Required. Unique lowercase SHA-256 of the enrollment token.
 
-[hosts.local]
-label = "Local"
-type = "local"
+# Optional names for combined-mode execution hosts. Defaults to local (Local).
+# [hosts.local]
+# label = "Local"
+# type = "local"              # The only supported type. Remote hosts are configured under nodes.
 
 # Optional HTTP(S) proxy for harness sessions on this device.
 # A named harness overrides the default. Use false to connect directly.
 # [harness_proxy]
 # default = "http://127.0.0.1:7897"
+# claude = "http://127.0.0.1:7897"
+# codex = "http://127.0.0.1:7897"
 # cursor = "http://127.0.0.1:7898"
 # agy = false
+# qoder = false
 # no_proxy = ["internal.example.com"]
+
+# Harness defaults apply to claude, codex, qoder, cursor, and agy when omitted.
+# Add a section with the corresponding ID to override a built-in harness.
+# [harnesses.codex]
+# enabled = true                          # Default. Disable to hide its models and prevent new turns.
+# mode = "auto"                           # Default. Prefer the local CLI, then compatible fallback sources.
+# executable = '/home/me/.local/bin/codex' # Explicit absolute path. Overrides discovery and legacy environment variables.
+# label = "Codex CLI"                      # Optional. Display name in node settings.
+# args = ["--example-flag"]                # Optional extra argv items. Default empty.
+# env = { CODEX_HOME = "/home/me/.codex" } # Optional overrides for the child process. Default inherits.
+# proxy = false                           # Optional HTTP(S) proxy URL or false for direct; default inherits harness_proxy.
+# auto_update = false                     # Default. Enable to check managed releases in the background.
+# `system` uses local programs. `managed` uses the runtime under data_dir/harnesses.
+# `custom` requires an executable. Cursor's native driver uses its SDK; for a Cursor CLI use a separate ACP ID.
+# [harnesses.claude]
+# mode = "system"
+# [harnesses.qoder]
+# mode = "system"
+# [harnesses.cursor]
+# mode = "managed"
+# [harnesses.agy]
+# mode = "system"
+
+# Custom stdio ACP. Choose a unique lower-case ID. A model ID is registered as <harness-id>/<model-id>.
+# [harnesses.my_acp]
+# driver = "acp"                                  # Required on a custom harness.
+# mode = "custom"                                 # Default for ACP.
+# enabled = true                                  # Default.
+# label = "My ACP agent"
+# executable = "/absolute/path/to/agent"           # Required.
+# args = ["acp"]                                   # Pass the stdio ACP subcommand when required.
+# env = { MY_AGENT_HOME = "/home/me/.my-agent" }
+# models = [{ id = "model-id", label = "My model" }] # Omit for the agent's default model.
+# proxy = "http://127.0.0.1:7897"                   # Optional, inherits when omitted.
 
 # Additional Claude accounts (optional)
 # Generate a long-lived token on the other account with `claude setup-token`,
@@ -95,7 +135,7 @@ type = "local"
 # oauth_token = "sk-ant-oat01-..."
 
 # Projects (optional): the model a new project's lead runs on, and the
-# workers it starts without naming one; Claude Opus 5.5 when unset. Any
+# workers it starts without naming one. The current built-in preset when unset. Any
 # model from the picker; effort if the model has it.
 # [projects]
 # model = "cursor/gemini-4-argon"
@@ -139,14 +179,15 @@ type = "local"
 # redact_network_headers = true
 # idle_timeout = "30m"
 
-# 在执行设备上配置，详见 docs/device-workbench.md。
+# Live browser and desktop access on the execution device. See docs/device-workbench.md.
 # [live_browser]
-# enabled = true                 # 浏览器自动发现。设为 false 可只提供桌面。
-# mode = "isolated"
-# executable_path = "/usr/bin/chromium"
-# profiles = ["work", "qa"]      # 独立浏览器目录，最多额外 8 个
-# idle_seconds = 300             # 无观看者和控制授权后回收浏览器
-# desktop = true                 # 明确允许整桌面控制，默认关闭
-# 指定现有调试连接时改用 mode = "attach"。
-# ws_endpoint = "ws://127.0.0.1:19222/cdp"
-# target_id = "EXACT_TAB_ID"     # 仅借用这个已打开的 HTTP(S) 标签页，省略则新建空白页
+# enabled = true                 # Default automatic browser discovery. Disable for desktop-only access.
+# mode = "isolated"              # Default. Use attach to connect to an existing browser.
+# executable_path = "/usr/bin/chromium" # Default auto-detects Chrome/Chromium/Edge.
+# profiles = ["work", "qa"]      # Up to eight extra isolated profiles. Default empty.
+# idle_seconds = 300             # Default idle time after the last viewer and controller leave.
+# desktop = false                # Default with this section. Explicit true enables desktop control.
+# ws_endpoint = "ws://127.0.0.1:19222/cdp" # Example attach endpoint. No endpoint by default.
+# user_data_dir = '/home/me/.config/google-chrome' # Discover an existing endpoint for this profile.
+# token = "replace-with-the-CDP-bridge-token"       # Optional bridge credential.
+# target_id = "EXACT_TAB_ID"     # Attach to a specific open HTTP(S) tab. Default opens a blank tab.

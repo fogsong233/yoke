@@ -150,7 +150,14 @@ async function settings(req: WorkerRequest, url: URL, panel: Resources) {
     }
   }
   try {
-    return json(await host.request("settings", { body }));
+    const result = await host.request("settings", { body });
+    const failure = harnessSettingsFailure.safeParse(result);
+    if (failure.success)
+      return json(
+        { error: "Could not update Harness settings." },
+        harnessErrorStatus[failure.data.harnessError],
+      );
+    return json(result);
   } catch (e) {
     if (e instanceof DeviceUnavailable) throw e;
     return json({ error: "Could not update device settings. Reload to check for changes." }, 400);
@@ -338,3 +345,4 @@ export async function resources(
     return json({ error: "Device request failed" }, 502);
   }
 }
+import { harnessErrorStatus, harnessSettingsFailure } from "yoke-wire/protocol/harness";

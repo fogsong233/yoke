@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { Backend } from "./models";
+import type { HarnessConfig } from "./protocol/harness";
 
 // A named Claude account backed by a long-lived OAuth token from
 // `claude setup-token`. The locally logged-in account needs no entry.
@@ -72,6 +73,7 @@ export interface NodeConfig {
   codex_home?: string;
   pdfimages?: string;
   plugin_env_allowlist?: string[];
+  allow_remote_harness_config?: boolean;
   debug?: boolean;
   id: string;
   url: string;
@@ -109,6 +111,7 @@ export interface DeviceConfig {
   browser: BrowserConfig | null;
   liveBrowser?: LiveBrowserConfig;
   harnessProxy?: ProxyOptions;
+  harnesses?: Record<string, HarnessConfig>;
 }
 
 // Which account a session should run on: an explicit per-agent account wins,

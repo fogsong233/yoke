@@ -60,6 +60,7 @@ internal data class RemoteSettingsGroup(
 internal data class RemoteSettingsSnapshot(
     val version: String,
     val groups: List<RemoteSettingsGroup>,
+    val harnesses: HarnessSettings? = null,
 ) {
     fun group(section: String, name: String? = null): RemoteSettingsGroup? =
         groups.firstOrNull { it.section == section && it.name == name }
@@ -68,7 +69,7 @@ internal data class RemoteSettingsSnapshot(
         fun parse(obj: JSONObject): RemoteSettingsSnapshot {
             val version = obj.optString("version")
             val groups = obj.optJSONArray("groups")?.toObjects(RemoteSettingsGroup::parse).orEmpty()
-            return RemoteSettingsSnapshot(version, groups)
+            return RemoteSettingsSnapshot(version, groups, obj.optJSONObject("harnesses")?.let(HarnessSettings::parse))
         }
     }
 }

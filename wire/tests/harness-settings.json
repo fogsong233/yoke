@@ -1,0 +1,41 @@
+{
+  "version": "fixture",
+  "groups": [],
+  "harnesses": {
+    "editable": true,
+    "entries": [
+      {
+        "status": {
+          "id": "sample",
+          "mode": "custom",
+          "available": true,
+          "source": "configured",
+          "executable": "/opt/sample/bin/agent",
+          "canInstall": false,
+          "installState": "idle"
+        },
+        "config": {
+          "driver": "acp",
+          "label": "Sample Agent",
+          "executable": "/opt/sample/bin/agent",
+          "args": ["acp", "two words"],
+          "models": [{ "id": "example", "label": "Example" }],
+          "proxy": true
+        },
+        "envKeys": ["EXISTING_TOKEN"]
+      },
+      {
+        "status": {
+          "id": "cursor",
+          "mode": "managed",
+          "available": false,
+          "code": "missing_sdk",
+          "canInstall": true,
+          "installState": "installing"
+        },
+        "config": { "mode": "managed" },
+        "envKeys": []
+      }
+    ]
+  }
+}

@@ -1,11 +1,12 @@
 import catalog from "./model-catalog.json";
 
-export type Backend = "claude" | "codex" | "cursor" | "agy" | "qoder";
+export type Backend = "claude" | "codex" | "cursor" | "agy" | "qoder" | "acp";
 
 export interface ModelOption {
   id: string;
   label: string;
   backend: Backend;
+  harness?: string;
   effort?: string;
   // Effort levels the model actually supports. Empty array = no effort support.
   // Omitted = unknown model, fall back to the full canonical set.

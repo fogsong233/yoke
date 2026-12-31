@@ -119,20 +119,21 @@ export function parseAgyQuota(stdout: string, now = Date.now()): QuotaEntry[] {
 }
 
 // One `agy usage --json` in an empty folder of its own.
-export function readAgyQuota(): Promise<QuotaEntry[] | null> {
+export function readAgyQuota(launch?: DriverLaunchOptions): Promise<QuotaEntry[] | null> {
   // A test that forgot its stand-in would run the real agy.
   if (process.env.VITEST) return Promise.resolve(null);
   let dir: string;
   let bin: string;
   try {
-    bin = agyBinary();
+    bin = launch?.executable ?? agyBinary();
     dir = fs.mkdtempSync(path.join(os.tmpdir(), "yoke-agy-quota-"));
   } catch {
     return Promise.resolve(null);
   }
   return new Promise((resolve) => {
-    const child = spawn(bin, ["usage", "--json"], {
+    const child = spawn(bin, ["usage", "--json", ...(launch?.args ?? [])], {
       cwd: dir,
+      env: launch && proxyEnv(launch.proxy, { ...process.env, ...launch.runtimeEnv }),
       windowsHide: true,
       stdio: ["ignore", "pipe", "ignore"],
     });
@@ -173,8 +174,8 @@ export function readAgyQuota(): Promise<QuotaEntry[] | null> {
   });
 }
 
-async function readQoderQuota(): Promise<QuotaEntry[] | null> {
-  const info = await readQoderUsage();
+async function readQoderQuota(launch?: DriverLaunchOptions): Promise<QuotaEntry[] | null> {
+  const info = await readQoderUsage(launch);
   const { remaining, total } = info?.userQuota ?? {};
   if (
     remaining == null ||
@@ -242,12 +243,28 @@ export class QuotaMonitor {
     private codexHome: string | (() => string | undefined) = process.env.CODEX_HOME ??
       path.join(os.homedir(), ".codex"),
     agyAgents: () => boolean = () => false,
-    agyRead: () => Promise<QuotaEntry[] | null> = readAgyQuota,
+    agyRead?: () => Promise<QuotaEntry[] | null>,
     qoderAgents: () => boolean = () => false,
     private proxy?: () => string | false | undefined,
+    private harness?: HarnessRuntime,
   ) {
-    this.agy = new AgentQuota(agyAgents, agyRead, AGY_INTERVAL_MS);
-    this.qoder = new AgentQuota(qoderAgents, readQoderQuota, QUOTA_INTERVAL_MS);
+    this.agy = new AgentQuota(
+      agyAgents,
+      agyRead ??
+        (() => {
+          const launch = harness?.launch("agy");
+          return harness && !launch ? Promise.resolve(null) : readAgyQuota(launch);
+        }),
+      AGY_INTERVAL_MS,
+    );
+    this.qoder = new AgentQuota(
+      qoderAgents,
+      () => {
+        const launch = harness?.launch("qoder");
+        return harness && !launch ? Promise.resolve(null) : readQoderQuota(launch);
+      },
+      QUOTA_INTERVAL_MS,
+    );
   }
 
   private resolveCodexHome(): string {
@@ -297,14 +314,21 @@ export class QuotaMonitor {
     this.refreshedAt = Date.now();
     // A read costs no quota; sessions' updates spare even that.
     const fresh = this.codex && Date.now() - this.codex.fetchedAt < QUOTA_INTERVAL_MS;
-    const codexHome = this.resolveCodexHome();
+    const codexHome =
+      this.harness?.configuredEnvironment("codex")?.CODEX_HOME ?? this.resolveCodexHome();
     if (!fresh && fs.existsSync(path.join(codexHome, "auth.json"))) {
-      const before = this.codex;
-      // A session's update while the read ran is the newer one.
-      void readCodexRateLimits({ ...process.env, CODEX_HOME: codexHome }).then((limits) => {
-        if (limits && this.codex === before) this.noteCodex(limits);
-      });
+      const launch = this.harness?.launch("codex");
+      if (!this.harness || launch) {
+        const before = this.codex;
+        // A session's update while the read ran is the newer one.
+        void readCodexRateLimits({ ...process.env, CODEX_HOME: codexHome }, launch).then(
+          (limits) => {
+            if (limits && this.codex === before) this.noteCodex(limits);
+          },
+        );
+      }
     }
+    if (this.harness?.enabled("claude") === false) return;
     const sources: Array<{ label: string; token: string }> = [];
 
     const credPath = path.join(os.homedir(), ".claude", ".credentials.json");
@@ -435,3 +459,4 @@ export class QuotaMonitor {
     }
   }
 }
+import { proxyEnv, type DriverLaunchOptions, type HarnessRuntime } from "avionics";

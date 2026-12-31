@@ -23,6 +23,8 @@ import { PeerStatus, type PeerWorkspace } from "./PeerStatus";
 import { Appearance } from "./Appearance";
 import { DeviceRegistry } from "../devices/DeviceRegistry";
 import { LocalAndroidSettings } from "../surface/LocalAndroidSettings";
+import { HarnessSettings } from "./HarnessSettings";
+import { harnessSettings, type HarnessRequest } from "yoke-wire/protocol/harness";
 import "./settings.css";
 
 type Values = Record<string, string | number | boolean | null>;
@@ -60,7 +62,7 @@ const validShareId = (name: string) =>
 
 async function request(
   host: string,
-  body?: { version: string; changes: Change[] },
+  body?: { version: string; changes: Change[] } | HarnessRequest,
   signal?: AbortSignal,
 ) {
   const res = await fetch(host ? "api/settings?host=" + encodeURIComponent(host) : "api/settings", {
@@ -70,9 +72,9 @@ async function request(
     headers: { "X-Agent-Team": "settings", "Content-Type": "application/json" },
     body: JSON.stringify(body),
   });
-  const data = (await res.json()) as Snapshot & { error?: string };
+  const data = (await res.json()) as Snapshot & { error?: string; harnesses?: unknown };
   if (!res.ok || !data.groups) throw new Error(data.error || uiText("couldNotLoadSettings"));
-  return data;
+  return { ...data, harnesses: harnessSettings.optional().parse(data.harnesses) };
 }
 
 export const SettingsDialog = memo(function SettingsDialog({
@@ -113,7 +115,7 @@ export const SettingsDialog = memo(function SettingsDialog({
   const pendingSave = useRef<AbortController | null>(null);
   const [uncertain, setUncertain] = useState(false);
   const center = split && !host;
-  const [snapshot, setSnapshot] = useState<Snapshot>();
+  const [snapshot, setSnapshot] = useState<Awaited<ReturnType<typeof request>>>();
   const [changes, setChanges] = useState<Change[]>([]);
   const [selection, setSelection] = useState<string>(appearanceOnly ? "Appearance" : tabs[0]);
   const visibleTabs = tabs.filter((t) => {
@@ -762,6 +764,25 @@ export const SettingsDialog = memo(function SettingsDialog({
           )}
           {snapshot && tab === "Node" && (
             <>
+              {snapshot.harnesses && (
+                <HarnessSettings
+                  key={host}
+                  settings={snapshot.harnesses}
+                  version={snapshot.version}
+                  disabled={dirty || offline || saving || uncertain}
+                  refresh={async () =>
+                    setSnapshot(await request(host, undefined, AbortSignal.timeout(20000)))
+                  }
+                  apply={async (body) => {
+                    setSaving(true);
+                    try {
+                      setSnapshot(await request(host, body, AbortSignal.timeout(20000)));
+                    } finally {
+                      setSaving(false);
+                    }
+                  }}
+                />
+              )}
               <Surface className="settings-group">
                 <div className="settings-group-head">
                   <strong>{uiText("nodeRuntime")}</strong>

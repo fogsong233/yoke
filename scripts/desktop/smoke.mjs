@@ -5,18 +5,18 @@ import { once } from "node:events";
 import {
   accessSync,
   appendFileSync,
-  constants,
   existsSync,
   mkdirSync,
   mkdtempSync,
   readFileSync,
-  rmSync,
   writeFileSync,
 } from "node:fs";
+import { rm } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { createInterface } from "node:readline";
 import { WebSocket } from "ws";
+import TOML from "@iarna/toml";
 import { verifyNative } from "./native.mjs";
 import { verifyStudioStyles } from "../verify-webview.mjs";
 
@@ -48,7 +48,6 @@ const env = {
   TEMP: root,
   TMP: root,
   CODEX_HOME: join(root, "codex"),
-  YOKE_CODEX_BIN: node,
   XDG_CONFIG_HOME: join(root, "config"),
   XDG_DATA_HOME: join(root, "share"),
   WEBVIEW2_USER_DATA_FOLDER: join(root, "webview"),
@@ -138,8 +137,8 @@ function recordedAgent() {
     (item) =>
       item.frame?.method === "item/completed" && item.frame.params.item.type === "agentMessage",
   ).frame.params.item.text;
-  // The pinned transport invokes YOKE_CODEX_BIN with the literal argument "app-server".
-  // In this isolated directory that is the bundled Node executable and this local recording.
+  // The Codex driver invokes the configured executable with the argument "app-server".
+  // Here the bundled Node executable runs this local recording.
   writeFileSync(
     join(job, "app-server"),
     `
@@ -164,23 +163,48 @@ function recordedAgent() {
   return { prompt, expected };
 }
 
+function acpAgent() {
+  const script = join(job, "sample-acp.cjs");
+  writeFileSync(
+    script,
+    `
+    const send = (message) => console.log(JSON.stringify({jsonrpc: "2.0", ...message}));
+    const input = require("node:readline").createInterface({input: process.stdin});
+    input.on("line", (line) => {
+      const {id, method, params} = JSON.parse(line);
+      if (id === undefined) return;
+      if (method === "initialize") return send({id, result:{protocolVersion:1}});
+      if (method === "session/new") return send({id, result:{sessionId:"sample"}});
+      if (method === "session/prompt") {
+        const text = process.env.YOKE_ACP_FIXTURE + ": " + params.prompt[0].text;
+        send({method:"session/update", params:{sessionId:"sample",update:{sessionUpdate:"agent_message_chunk",content:{type:"text",text}}}});
+        return send({id,result:{stopReason:"end_turn"}});
+      }
+      send({id,result:{}});
+    });
+  `,
+  );
+  return script;
+}
+
 async function verify() {
   mkdirSync(env.LOCALAPPDATA, { recursive: true });
   mkdirSync(env.APPDATA, { recursive: true });
   const shellTest = Boolean(process.env.YOKE_TEST_SHELL);
   if (shellTest || existsSync(join(runtime, "bin")))
     verifyNative(join(runtime, "bin"), { development: !shellTest });
-  // The recorded turn deliberately replaces Codex. Check the real bundled tools separately.
   const windows = process.platform === "win32";
   const platform = windows ? "win32-x64" : "linux-x64";
-  const triple = windows ? "x86_64-pc-windows-msvc" : "x86_64-unknown-linux-musl";
-  for (const executable of [
-    `@openai/codex-${platform}/vendor/${triple}/bin/codex`,
-    `@anthropic-ai/claude-agent-sdk-${platform}/claude`,
-    `@cursor/sdk-${platform}/bin/rg`,
-    "@qodercn-ai/qodercn-agent-sdk/dist/_bundled/qoderclicn",
+  for (const path of [
+    "@openai/codex",
+    `@openai/codex-${platform}`,
+    `@anthropic-ai/claude-agent-sdk-${platform}`,
+    "@cursor/sdk",
+    `@cursor/sdk-${platform}`,
+    "@qodercn-ai/qodercn-agent-sdk/dist/_bundled",
+    "@qodercn-ai/qodercn-agent-sdk/dist/_worker",
   ])
-    accessSync(join(runtime, "node_modules", executable + (windows ? ".exe" : "")), constants.X_OK);
+    assert.ok(!existsSync(join(runtime, "node_modules", path)), path);
   accessSync(join(runtime, `node_modules/@roamhq/wrtc-${platform}/wrtc.node`));
   for (const dir of [center, data, job]) mkdirSync(dir);
   assert.equal(bootstrap("get").bound, false);
@@ -324,6 +348,10 @@ async function verify() {
   const secondInstance = cli("start");
   assert.equal(secondInstance.status, 1, "A CLI process must not start over a running sidecar");
   await agent.close();
+  const document = TOML.parse(readFileSync(config, "utf8"));
+  document.node.allow_remote_harness_config = true;
+  document.harnesses = { codex: { executable: node } };
+  writeFileSync(config, TOML.stringify(document));
   const prior = readFileSync(config, "utf8");
   assert.equal(bootstrap("set", "--config", config).configured, true);
   assert.equal(
@@ -363,6 +391,109 @@ async function verify() {
   send({ type: "create_workspace", hostId: device, name: "Replay", path: job });
   await completed;
   assert.deepEqual(JSON.parse(readFileSync(join(job, "receipt.json"))), { node, prompt });
+  const settingsUrl = new URL("/api/settings", origin);
+  settingsUrl.searchParams.set("host", device);
+  const settingsHeaders = {
+    cookie,
+    Origin: origin,
+    "Content-Type": "application/json",
+    "X-Agent-Team": "settings",
+  };
+  const settings = await fetch(settingsUrl, { headers: settingsHeaders, signal: timeout });
+  assert.equal(settings.status, 200);
+  const before = await settings.json();
+  assert.equal(before.harnesses.editable, true);
+  const script = acpAgent();
+  const model = "fixture/default";
+  const available = new Promise((resolve) => {
+    const listen = (raw) => {
+      const frame = JSON.parse(raw.toString());
+      if (
+        frame.type === "hosts_update" &&
+        frame.hosts.some(
+          (host) =>
+            host.id === device &&
+            host.models?.some((item) => item.id === model && item.harness === "fixture"),
+        )
+      ) {
+        panel.off("message", listen);
+        resolve();
+      }
+    };
+    panel.on("message", listen);
+  });
+  const edited = await fetch(settingsUrl, {
+    method: "PATCH",
+    headers: settingsHeaders,
+    signal: timeout,
+    body: JSON.stringify({
+      harness: {
+        action: "save",
+        version: before.version,
+        id: "fixture",
+        config: { driver: "acp", executable: node, args: [script] },
+        env: { YOKE_ACP_FIXTURE: "isolated-acp" },
+      },
+    }),
+  });
+  assert.equal(edited.status, 200);
+  const after = await edited.json();
+  assert.equal(
+    after.harnesses.entries.find((entry) => entry.status.id === "fixture").status.available,
+    true,
+  );
+  assert.ok(!JSON.stringify(after).includes("isolated-acp"));
+  await available;
+  const acpPrompt = "verify remote ACP";
+  const acpFolder = join(job, "acp");
+  mkdirSync(acpFolder);
+  const acpDone = new Promise((resolve, reject) => {
+    let id;
+    let submitted = false;
+    let finished = false;
+    const handle = (raw) => {
+      const frame = JSON.parse(raw.toString());
+      if (frame.type === "error") return reject(new Error(frame.message));
+      if (frame.type === "workspace_created" && frame.workspace.name === "ACP Smoke") {
+        id = frame.workspace.id;
+        send({
+          type: "add_agent",
+          workspaceId: id,
+          name: "ACP",
+          avatar: "A",
+          color: "blue",
+          model,
+        });
+      }
+      if (
+        !submitted &&
+        frame.type === "workspace_updated" &&
+        frame.workspace.id === id &&
+        frame.workspace.agents.some((item) => item.model === model)
+      ) {
+        submitted = true;
+        send({ type: "send_message", workspaceId: id, content: acpPrompt, clientId: randomUUID() });
+      }
+      if (submitted && frame.type === "message_done" && frame.workspaceId === id) {
+        finished = true;
+        send({ type: "load_messages", workspaceId: id });
+      }
+      if (finished && frame.type === "workspace_messages" && frame.workspaceId === id) {
+        panel.off("message", handle);
+        if (
+          frame.messages.some(
+            (message) =>
+              message.kind === "agent" && message.content === `isolated-acp: ${acpPrompt}`,
+          )
+        )
+          resolve();
+        else reject(new Error("The remote ACP turn completed without the expected reply"));
+      }
+    };
+    panel.on("message", handle);
+  });
+  send({ type: "create_workspace", hostId: device, name: "ACP Smoke", path: acpFolder });
+  await acpDone;
   if (shell) {
     for (let i = 0; i < 150 && !existsSync(marker); i++) await delay(100);
     assert.equal(JSON.parse(readFileSync(marker, "utf8")).pid, shell.pid);
@@ -373,7 +504,9 @@ async function verify() {
     assert.equal(existsSync(marker), false, "The tray PID record survived shutdown");
     children.delete(shell);
   }
-  console.log("Empty PATH: local Studio, pairing, reconnect and recorded Codex turn passed.");
+  console.log(
+    "Empty PATH: local Studio, pairing, reconnect, recorded Codex and remote ACP turns passed.",
+  );
 }
 
 try {
@@ -393,5 +526,10 @@ try {
     await done;
     clearTimeout(force);
   }
-  rmSync(root, { recursive: true, force: true, maxRetries: 4 });
+  // WebView2 can release profile handles after the tray process has exited.
+  await rm(root, {
+    recursive: true,
+    force: true,
+    maxRetries: process.platform === "win32" ? 20 : 4,
+  });
 }

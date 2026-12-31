@@ -69,6 +69,8 @@ Open a new terminal and run `yoke desktop`. Create a loopback-only center and op
 
 For a headless host, configure its role in `config.toml` before running `yoke start`. See the [example configuration](config.example.toml). The per-user `bootstrap.toml` stores only the absolute `config_path`. Set `[storage].install_dir` and `[storage].data_dir` in the configuration file to move the bulk of the installation and data off the system drive.
 
+Configure each execution device under `[harnesses.<id>]`. Yoke looks for local, signed-in agent CLIs by default. You can point to a specific executable, install a managed runtime, or add a custom ACP agent. Web and Android show runtime status under **Settings → Node**. [Harness configuration](docs/harnesses.md)
+
 New installations store history, projects and logs under `.yoke/`. An existing installation can continue to use its older state directory. Stop the tray and standalone processes, then run `yoke upgrade --dry-run` before migrating. [State upgrade and path resolution](docs/install.md#状态目录升级).
 
 ## Build from source

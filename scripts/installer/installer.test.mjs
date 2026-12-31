@@ -11,7 +11,9 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
@@ -116,6 +118,7 @@ function workspace(t) {
     const log = JSON.stringify(args) + "\n" + result.stdout + "\n" + result.stderr;
     if (overrides.fail) assert.notEqual(result.status, 0, log);
     else assert.equal(result.status, 0, log);
+    overrides.inspect?.(result);
     return result.stdout.trim();
   };
   const invoke = (args, options = {}) => call(ps, [...fileArgs, install, ...args], options);
@@ -230,10 +233,28 @@ test("piped installer and archive checksum against an offline release directory"
   const digest = readFileSync(checksum, "utf8");
   writeFileSync(checksum, "0".repeat(64));
   const args = [...f.argsFor(releases), ...f.paths, windows ? "-CliOnly" : "--cli-only"];
-  f.invoke(args, { fail: true });
+  f.invoke(args, {
+    fail: true,
+    inspect: ({ stderr }) => {
+      assert.match(stderr, /Yoke: Verifying SHA-256/);
+      assert.doesNotMatch(stderr, /Yoke: Extracting/);
+    },
+  });
   assert.equal(existsSync(f.root), false);
   writeFileSync(checksum, digest);
-  f.invoke(args);
+  const temp = join(f.home, "system temporary directory");
+  mkdirSync(temp);
+  f.invoke(args, {
+    env: { TEMP: temp, TMP: temp, TMPDIR: temp },
+    inspect: ({ stderr }) => {
+      assert.match(stderr, /Yoke: Downloading .*\.tar\.gz/);
+      const extraction = /^Yoke: Extracting to (.+)$/m.exec(stderr)?.[1]?.trim();
+      assert.ok(extraction);
+      assert.equal(resolve(extraction, "../.."), f.home);
+      assert.equal(existsSync(resolve(extraction, "..")), false);
+      assert.match(stderr, /Yoke: Installing/);
+    },
+  });
   assert.equal(f.run(["--version"]), "1.0.0");
   f.run(["uninstall"]);
   // A piped script has no reliable filesystem location.
@@ -243,6 +264,42 @@ test("piped installer and archive checksum against an offline release directory"
     env: { YOKE_RELEASES: f.packageDir },
   });
   assert.equal(f.run(["--version"]), "1.0.0");
+  f.run(["uninstall"]);
+});
+
+test("disposable extraction moves runtime directories into the staged version", (t) => {
+  const f = workspace(t);
+  const extraction = join(
+    f.home,
+    windows ? ".yoke-install-fixture" : ".yoke-install.fixture",
+    "release",
+  );
+  const runtime = join(extraction, "runtime");
+  mkdirSync(extraction, { recursive: true });
+  renameSync(f.runtime, runtime);
+  const webview = join(runtime, "webview");
+  mkdirSync(webview);
+  const file = join(webview, "index.html");
+  writeFileSync(file, "fixture");
+  const inode = statSync(file, { bigint: true }).ino;
+  f.call(
+    process.execPath,
+    [
+      join(runtime, "installer.mjs"),
+      "install",
+      "--cli-only",
+      "--digest",
+      "1".repeat(64),
+      "--install-dir",
+      f.root,
+    ],
+    { env: { YOKE_INSTALL_STAGING: extraction } },
+  );
+  assert.equal(existsSync(webview), false);
+  assert.equal(
+    statSync(join(f.root, "current/runtime/webview/index.html"), { bigint: true }).ino,
+    inode,
+  );
   f.run(["uninstall"]);
 });
 
@@ -300,6 +357,36 @@ test("reinstallation reuses the selected data directory's own installation path"
   const f = workspace(t);
   writeFileSync(join(f.data, "install-dir"), f.root);
   f.invoke([...f.argsFor(f.packageDir), windows ? "-DataDir" : "--data-dir", f.data]);
+  assert.equal(f.run(["--version"]), "1.0.0");
+  f.run(["uninstall"]);
+});
+
+test("an archive resolves the selected data directory before full extraction", (t) => {
+  const f = workspace(t);
+  const releases = join(f.home, "releases");
+  f.call(process.execPath, [
+    join(scripts, "installer", "package.mjs"),
+    "--runtime",
+    f.runtime,
+    "--cli-only",
+    "--out",
+    releases,
+  ]);
+  mkdirSync(join(f.home, windows ? "Programs" : ".local/opt"), { recursive: true });
+  writeFileSync(join(f.data, "install-dir"), f.root);
+  const args = [
+    ...f.argsFor(releases),
+    windows ? "-DataDir" : "--data-dir",
+    f.data,
+    windows ? "-CliOnly" : "--cli-only",
+  ];
+  f.invoke(args, {
+    inspect: ({ stderr }) => {
+      const extraction = /^Yoke: Extracting to (.+)$/m.exec(stderr)?.[1]?.trim();
+      assert.ok(extraction);
+      assert.equal(resolve(extraction, "../.."), f.home);
+    },
+  });
   assert.equal(f.run(["--version"]), "1.0.0");
   f.run(["uninstall"]);
 });
@@ -383,6 +470,32 @@ if (!windows) {
       assert.equal(existsSync(log), content === managed);
     }
     assert.equal(readFileSync(log, "utf8").trim(), "--user daemon-reload");
+  });
+}
+
+if (windows) {
+  test("uninstall removes only this installation's managed Windows Run entry", (t) => {
+    const f = workspace(t);
+    const run = join(f.home, "YokeDesktop.Run");
+    const owner = join(f.home, "YokeDesktop.Owner");
+    const current = `"${join(f.root, "current", "yoke-desktop.exe")}" --background`;
+    const other = `"${join(f.home, "Another Yoke", "current", "yoke-desktop.exe")}" --background`;
+    const similar = `"${join(f.root, "cur\u00adrent", "yoke-desktop.exe")}" --background`;
+    for (const [value, marker, removed] of [
+      [other, other, false],
+      [current, null, false],
+      [similar, current, false],
+      [current, current, true],
+    ]) {
+      f.invoke([...f.argsFor(f.packageDir), ...f.paths]);
+      writeFileSync(run, value);
+      if (marker) writeFileSync(owner, marker);
+      else rmSync(owner, { force: true });
+      f.run(["uninstall"]);
+      assert.equal(existsSync(run), !removed);
+      assert.equal(existsSync(owner), !removed && marker !== null);
+      if (!removed) assert.equal(readFileSync(run, "utf8"), value);
+    }
   });
 }
 

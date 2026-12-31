@@ -186,12 +186,13 @@ private fun BloomSheetActionRow(
 }
 
 internal fun modelChoices(agent: AgentInfo, models: List<ModelOption>): List<ModelOption> {
-    val backend = models.find { it.id == agent.model }?.backend ?: when {
+    val current = models.find { it.id == agent.model }
+    val backend = agent.backend ?: current?.backend ?: when {
         agent.model.startsWith("gpt-") -> "codex"
         agent.model.substringBefore('/') in setOf("agy", "cursor", "qoder") -> agent.model.substringBefore('/')
         else -> "claude"
     }
-    return models.filter { it.backend == backend }
+    return models.filter { it.backend == backend && (backend != "acp" || it.harness == current?.harness) }
 }
 
 internal fun contextAmount(value: Long): String = when {

@@ -361,7 +361,7 @@ export class ProjectManager {
 
   private modelsFor(hostId?: string): readonly ModelOption[] {
     const host = hostId ? this.host.devices?.().find((h) => h.id === hostId) : undefined;
-    const catalog = host?.models?.length ? host.models : MODEL_OPTIONS;
+    const catalog = host?.models ?? MODEL_OPTIONS;
     return host?.codexOnly ? catalog.filter((option) => option.backend === "codex") : catalog;
   }
 
@@ -374,12 +374,9 @@ export class ProjectManager {
   private defaultModel(hostId?: string): { model: string; effort?: string } {
     const { model, effort } = this.host.projectDefaults?.(hostId) ?? {};
     const catalog = this.modelsFor(hostId);
-    if (this.codexOnly(hostId) && !catalog.some((option) => option.id === model)) {
-      return {
-        model: catalog[0]?.id ?? MODEL_OPTIONS.find((option) => option.backend === "codex")!.id,
-      };
-    }
-    if (!model || !panelModels(catalog).includes(model)) return { model: LEAD_MODEL };
+    const choices = panelModels(catalog);
+    if (!model || !choices.includes(model))
+      return { model: choices.includes(LEAD_MODEL) ? LEAD_MODEL : (choices[0] ?? "") };
     return {
       model,
       ...(effort && effortLevelsForModel(model, catalog).includes(effort) && { effort }),
@@ -1140,7 +1137,10 @@ export class ProjectManager {
   // What a lead may start workers on, its default first.
   private workerModels(id?: string): string[] {
     const first = this.defaultModel(id).model;
-    return [first, ...panelModels(this.modelsFor(id)).filter((m) => m !== first)];
+    return [
+      ...(first ? [first] : []),
+      ...panelModels(this.modelsFor(id)).filter((m) => m !== first),
+    ];
   }
 
   installTools(w: Workspace, agentId?: string, search?: PanelTool) {

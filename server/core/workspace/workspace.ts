@@ -89,6 +89,7 @@ export interface AgentInfo {
 
 // Wire form of an agent: info plus transient runtime state.
 export interface AgentRuntimeInfo extends AgentInfo {
+  backend?: "acp";
   busy: boolean;
   state: RunState;
   activity: string | null;
@@ -1270,8 +1271,11 @@ export class Workspace {
   private handleModelCommand(arg: string, agent: AgentEntry): string {
     const { name, model: current } = agent.info;
     const catalog = this.hostModels();
-    const backend = backendForModel(current, catalog);
-    const choices = catalog.filter((m) => m.backend === backend);
+    const backend = agent.session.getState().config.backend ?? backendForModel(current, catalog);
+    const harness = catalog.find((m) => m.id === current)?.harness;
+    const choices = catalog.filter(
+      (m) => m.backend === backend && (backend !== "acp" || m.harness === harness),
+    );
     const label = (id: string) => catalog.find((m) => m.id === id)?.label ?? id;
     if (!arg) {
       return [
@@ -1284,13 +1288,17 @@ export class Workspace {
     const next = arg;
     if (next === current) return `**${name}** already runs on **${label(current)}**.`;
     if (this.task && !choices.some((m) => m.id === next)) return "Unknown conversation model.";
-    if (backendForModel(next, catalog) !== backend) {
+    if (
+      backendForModel(next, catalog) !== backend ||
+      (backend === "acp" && !choices.some((m) => m.id === next))
+    ) {
       const [kind, of] = {
         claude: ["Claude session", "Claude"],
         codex: ["Codex thread", "Codex"],
         cursor: ["Cursor agent", "Cursor"],
         agy: ["agy conversation", "agy"],
         qoder: ["Qoder CN session", "Qoder CN"],
+        acp: ["custom ACP session", harness ?? "ACP"],
       }[backend];
       return `**${name}** cannot move to \`${next}\`: a ${kind} continues only on a ${of} model.`;
     }
@@ -1994,8 +2002,9 @@ export class Workspace {
       this.abortAgent(agentId);
       return;
     }
-    this.settleStale(entry);
-    if (session.isRunning && !(await session.interrupt())) this.abortAgent(agentId);
+    const starting = entry.input !== undefined && entry.currentMsg?.status === "streaming";
+    if (!starting) this.settleStale(entry);
+    if ((starting || session.isRunning) && !(await session.interrupt())) this.abortAgent(agentId);
   }
 
   async interruptAll(): Promise<void> {
@@ -2141,15 +2150,18 @@ export class Workspace {
   }
 
   agentInfo(a: AgentEntry): AgentRuntimeInfo {
+    const { config } = a.session.getState();
     return {
       ...a.info,
+      ...(config.backend === "acp" && { backend: config.backend }),
       busy: a.session.isRunning,
       state: this.agentState(a),
       activity: a.activity ?? null,
-      effort: a.session.getState().config.effort ?? null,
-      effortLevels: effortLevelsForModel(a.info.model, this.hostModels()),
-      fast: Boolean(a.session.getState().config.fast),
-      goal: a.session.getState().config.goal ?? null,
+      effort: config.effort ?? null,
+      effortLevels:
+        config.backend === "acp" ? [] : effortLevelsForModel(a.info.model, this.hostModels()),
+      fast: Boolean(config.fast),
+      goal: config.goal ?? null,
       backgroundTasks: a.session.backgroundTaskList ?? [],
       context: this.lastContext(a),
       wake: a.session.wake ?? null,

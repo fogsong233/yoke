@@ -269,6 +269,10 @@ export class AgySession extends EventEmitter {
     statSize?: (filePath: string) => number | null;
   } | null = null;
 
+  get usesInjectedRuntime(): boolean {
+    return Boolean((this.constructor as typeof AgySession).hooks?.transport);
+  }
+
   private client: AcpConnection | null = null;
   private permissions?: AcpPermissions;
   private drainLog: (() => void) | null = null;
@@ -605,7 +609,7 @@ export class AgySession extends EventEmitter {
       (this.constructor as typeof AgySession).hooks?.transport?.(this, args, onLogLine) ??
       spawnAgy({
         cwd: this.config.cwd,
-        args,
+        args: [...args, ...(this.launch?.args ?? [])],
         onLogLine,
         executable: this.launch?.executable,
         env:

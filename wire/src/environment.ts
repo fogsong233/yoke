@@ -1,14 +1,15 @@
 import { effectiveAccount, type DeviceConfig } from "./config";
 import { backendForModel } from "./presets";
+import type { Backend } from "./models";
 export function sessionEnvironment(
   config: Pick<DeviceConfig, "accounts" | "cursor" | "providers">,
   defaultAccount: string | null,
   model: string,
   account?: string,
+  backend: Backend = backendForModel(model),
 ): Record<string, string> | undefined {
-  // agy runs on its own Google login.
-  if (backendForModel(model) === "agy" || backendForModel(model) === "qoder") return undefined;
-  if (backendForModel(model) === "cursor") {
+  if (backend === "agy" || backend === "qoder" || backend === "acp") return undefined;
+  if (backend === "cursor") {
     const key = config.cursor?.api_key;
     return key ? { CURSOR_API_KEY: key } : undefined;
   }

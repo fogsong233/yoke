@@ -21,7 +21,12 @@ import { historyOf } from "./workspace/state";
 import { localUploads } from "./uploads";
 import { RemoteHost } from "../core/remote";
 import { createHash, timingSafeEqual } from "node:crypto";
-import { scopedSettings } from "./config/settings";
+import { scopedSettings, SettingsError, type Scope } from "./config/settings";
+import {
+  harnessErrorStatus,
+  harnessSettingsFailure,
+  isHarnessRequest,
+} from "yoke-wire/protocol/harness";
 import * as http from "http";
 import type { AddressInfo } from "net";
 import * as os from "os";
@@ -219,20 +224,39 @@ export class LocalCenter extends LocalWorkspaces {
             "local",
         ),
       async (id, body) => {
-        if (id === null)
-          return scopedSettings(
+        const harnesses = this.execution?.harnesses;
+        const access = harnesses && { ...harnesses, editable: !!this.config.auth };
+        const localSettings = async (scope: Scope, host?: string) => {
+          const response = await scopedSettings(
             baseDir,
+            scope,
+            body,
+            this.modelsForHost(host),
+            access,
+          );
+          if (isHarnessRequest(body)) {
+            this.config.harnesses = loadConfig(baseDir).harnesses;
+            harnesses?.reconcile();
+          }
+          return response;
+        };
+        if (id === null)
+          return localSettings(
             this.hostRegistry.getAll().some((h) => h.type === "remote") || !this.config.node.enabled
               ? "center"
               : "all",
-            body,
-            this.modelsForHost(),
           );
         const h = this.target(id);
         const remote = this.remote(h.id);
-        return remote
-          ? remote.request("settings", { body })
-          : scopedSettings(baseDir, "device", body, this.modelsForHost(h.id));
+        if (!remote) return localSettings("device", h.id);
+        const response = await remote.request("settings", { body });
+        const failure = harnessSettingsFailure.safeParse(response);
+        if (failure.success)
+          throw new SettingsError(
+            "Could not update Harness settings.",
+            harnessErrorStatus[failure.data.harnessError],
+          );
+        return response;
       },
       () => this.libraries,
       (id) => this.cachedDiffBase(this.workspaces.get(id)),
@@ -726,6 +750,7 @@ export class LocalCenter extends LocalWorkspaces {
           JSON.stringify(this.config.liveBrowser) !== JSON.stringify(next.liveBrowser) ||
           (!next.liveBrowser && !!this.config.auth !== !!next.auth);
         this.config = next;
+        this.execution?.harnesses?.reconcile();
         this.surfaces.router.revalidateDelegations();
         for (const host of this.localHosts) host.setIdleReapSeconds?.(next.node.idle_reap_sec);
         if (surfaceChanged) this.configureSurface();
@@ -812,6 +837,7 @@ systemctl --user restart yoke-server
     }
     this.execution?.browser.close();
     this.execution?.models.close();
+    this.execution?.harnesses?.close();
     fs.unwatchFile(configurationFile(this.baseDir, path.join));
     this.closeWorkspaces();
     this.libraries?.close();

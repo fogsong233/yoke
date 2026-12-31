@@ -280,6 +280,7 @@ export interface ProbeAgyOptions {
   transport?: (cwd: string) => Transport;
   onTransport?: (transport: Transport | null) => void;
   rmDir?: (dir: string) => void;
+  launch?: DriverLaunchOptions;
 }
 
 // Zero-quota discovery: spawns `agy acp` in a fresh empty directory, sends ONLY
@@ -330,7 +331,16 @@ export async function probeAgyModels(opts: ProbeAgyOptions = {}): Promise<ModelO
 
   let transport: Transport;
   try {
-    transport = opts.transport ? opts.transport(cwd) : spawnAgy({ cwd, args: [] });
+    transport = opts.transport
+      ? opts.transport(cwd)
+      : spawnAgy({
+          cwd,
+          args: [...(opts.launch?.args ?? [])],
+          executable: opts.launch?.executable,
+          env:
+            opts.launch &&
+            proxyEnv(opts.launch.proxy, { ...process.env, ...opts.launch.runtimeEnv }),
+        });
   } catch {
     cleanupDir();
     return null;
@@ -551,9 +561,9 @@ export function readCodexModels(
   }
 }
 
-function statAgyBinary(): string | null {
+function statAgyBinary(executable?: string): string | null {
   try {
-    const bin = agyBinary();
+    const bin = executable ?? agyBinary();
     const real = fs.realpathSync(bin);
     const st = fs.statSync(real);
     return `${real}:${st.mtimeMs}:${st.size}`;
@@ -562,11 +572,11 @@ function statAgyBinary(): string | null {
   }
 }
 
-function readAgyVersion(): Promise<string | null> {
+function readAgyVersion(launch?: DriverLaunchOptions): Promise<string | null> {
   if (process.env.VITEST) return Promise.resolve(null);
   let bin: string;
   try {
-    bin = agyBinary();
+    bin = launch?.executable ?? agyBinary();
   } catch {
     return Promise.resolve(null);
   }
@@ -574,7 +584,11 @@ function readAgyVersion(): Promise<string | null> {
     execFile(
       bin,
       ["--version"],
-      { timeout: AGY_VERSION_TIMEOUT_MS, windowsHide: true },
+      {
+        timeout: AGY_VERSION_TIMEOUT_MS,
+        windowsHide: true,
+        env: launch && { ...process.env, ...launch.runtimeEnv },
+      },
       (err, stdout) => {
         if (err) return resolve(null);
         const version = stdout.trim();
@@ -673,13 +687,20 @@ export function mergeModels(
     if (group.length > 0) byBackend.push(group);
   }
 
-  // Enforce the protocol cap (MAX_MODEL_COUNT) fairly across backends so one huge
+  return limitModelGroups(byBackend, MAX_MODEL_COUNT);
+}
+
+export function limitModelGroups(
+  byBackend: readonly (readonly ModelOption[])[],
+  max: number,
+): ModelOption[] {
+  // Enforce the protocol cap fairly across backends so one huge
   // catalog (e.g. Codex) can never truncate out another backend (e.g. agy).
   const total = byBackend.reduce((sum, g) => sum + g.length, 0);
-  if (total <= MAX_MODEL_COUNT) return byBackend.flat();
+  if (total <= max) return byBackend.flat();
 
   const limits = byBackend.map((g) => g.length);
-  let remaining = MAX_MODEL_COUNT;
+  let remaining = max;
   const active = new Set(byBackend.map((_, i) => i));
   const allocated = new Array<number>(byBackend.length).fill(0);
   while (remaining > 0 && active.size > 0) {
@@ -714,10 +735,13 @@ export interface ModelDiscoveryOptions {
   refreshCooldownMs?: number;
   now?: () => number;
   autoStart?: boolean;
+  decorate?: (models: ModelOption[]) => ModelOption[];
+  harness?: HarnessRuntime;
 }
 
 export class ModelDiscovery {
   private readonly staticModels: readonly ModelOption[];
+  private readonly decorate: NonNullable<ModelDiscoveryOptions["decorate"]>;
   private readonly onChange?: (models: ModelOption[]) => void;
   private readonly probeAgyFn: () => Promise<ModelOption[] | null>;
   private readonly readCodexFn: () => { models: ModelOption[]; signature: string } | null;
@@ -744,19 +768,28 @@ export class ModelDiscovery {
 
   constructor(opts: ModelDiscoveryOptions = {}) {
     this.staticModels = opts.staticModels ?? MODEL_OPTIONS;
+    this.decorate = opts.decorate ?? ((models) => models);
     this.onChange = opts.onChange;
     const isTest = Boolean(process.env.VITEST);
+    const agyLaunch = () => opts.harness?.launch("agy");
     this.probeAgyFn =
       opts.probeAgy ??
       (isTest
         ? () => Promise.resolve(null)
-        : () =>
-            probeAgyModels({
+        : () => {
+            const launch = agyLaunch();
+            if (opts.harness && !launch) return Promise.resolve(null);
+            return probeAgyModels({
+              launch,
               onTransport: (t) => {
                 this.activeTransport = t;
               },
-            }));
-    const resolveCodexHome = () => opts.getCodexHome?.() ?? opts.codexHome;
+            });
+          });
+    const resolveCodexHome = () =>
+      opts.harness?.configuredEnvironment("codex")?.CODEX_HOME ??
+      opts.getCodexHome?.() ??
+      opts.codexHome;
     this.readCodexFn =
       opts.readCodex ??
       (() => {
@@ -771,15 +804,28 @@ export class ModelDiscovery {
         const sig = statCodexModelsCache(home);
         return sig === null ? null : `${codexModelsCachePath(home)}:${sig}`;
       });
-    this.statAgyFn = opts.statAgy ?? (isTest ? () => null : statAgyBinary);
+    this.statAgyFn =
+      opts.statAgy ??
+      (isTest
+        ? () => null
+        : () => {
+            const launch = agyLaunch();
+            return opts.harness && !launch ? null : statAgyBinary(launch?.executable);
+          });
     this.readAgyVersionFn =
-      opts.readAgyVersion ?? (isTest ? () => Promise.resolve(null) : readAgyVersion);
+      opts.readAgyVersion ??
+      (isTest
+        ? () => Promise.resolve(null)
+        : () => {
+            const launch = agyLaunch();
+            return opts.harness && !launch ? Promise.resolve(null) : readAgyVersion(launch);
+          });
     this.agyVersionIntervalMs = opts.agyVersionIntervalMs ?? AGY_VERSION_INTERVAL_MS;
     this.refreshCooldownMs = opts.refreshCooldownMs ?? REFRESH_COOLDOWN_MS;
     this.nowFn = opts.now ?? Date.now;
     this.customAgyVersion = Boolean(opts.readAgyVersion);
 
-    this.current = mergeModels(this.staticModels, this.discovered);
+    this.current = this.decorate(mergeModels(this.staticModels, this.discovered));
     this.serialized = JSON.stringify(this.current);
 
     if (opts.autoStart !== false) {
@@ -874,6 +920,8 @@ export class ModelDiscovery {
       if (this.closed) return this.current;
       if (agyModels && agyModels.length > 0) {
         this.discovered.agy = agyModels;
+      } else if (this.agySignature === null) {
+        delete this.discovered.agy;
       }
       this.applyMerged();
     }
@@ -881,8 +929,8 @@ export class ModelDiscovery {
     return this.current;
   }
 
-  private applyMerged(): void {
-    const next = mergeModels(this.staticModels, this.discovered);
+  applyMerged(): void {
+    const next = this.decorate(mergeModels(this.staticModels, this.discovered));
     const nextSerialized = JSON.stringify(next);
     if (nextSerialized === this.serialized) return;
     this.current = next;
@@ -900,3 +948,4 @@ export class ModelDiscovery {
     this.activeTransport = null;
   }
 }
+import { proxyEnv, type DriverLaunchOptions, type HarnessRuntime } from "avionics";

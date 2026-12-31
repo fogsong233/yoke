@@ -7,6 +7,9 @@ import { DeviceSurfaces } from "../node/src/surface/devices";
 import { ModelDiscovery } from "../node/src/models";
 import { QuotaMonitor } from "../node/src/quota";
 import { LocalCenter } from "../server/local/center";
+import { HarnessRuntime } from "avionics";
+import { join } from "node:path";
+import { harnessModels } from "../node/src/harnesses";
 
 export class Server extends LocalCenter {
   constructor(port: number, baseDir: string, webDir: string, ice?: IceOptions) {
@@ -16,15 +19,35 @@ export class Server extends LocalCenter {
       webDir,
       ({ baseDir, scope, ice, config, modelsChanged, hasLocalAgents }) => {
         const shares = new DeviceShares(baseDir, localEndpoint);
+        const harnesses = new HarnessRuntime({
+          config: () => config().harnesses,
+          proxies: () => config().harnessProxy,
+          directory: join(baseDir, "harnesses"),
+          onChange: () => models.applyMerged(),
+        });
         const models = new ModelDiscovery({
           getCodexHome: () => config().node.codex_home,
           onChange: modelsChanged,
+          decorate: (catalog) => harnessModels(harnesses, catalog),
+          harness: harnesses,
         });
+        harnesses.prepareManaged();
         const pluginProxy = () => config().harnessProxy?.proxy ?? config().node.proxy;
         const envAllowlist = () => config().node.plugin_env_allowlist;
         return {
           shares,
           models,
+          harnesses: {
+            statuses: (config) => harnesses.statuses(config),
+            install: (id) => harnesses.install(id),
+            reconcile: () => {
+              harnesses.prepareManaged();
+              models.applyMerged();
+            },
+            close: () => {
+              void harnesses.close();
+            },
+          },
           endpoint: (cwd, id, principal) =>
             localEndpoint(baseDir, cwd, scope, ice, id, principal, true),
           host: (id, label) =>
@@ -38,6 +61,7 @@ export class Server extends LocalCenter {
               () => config().harnessProxy,
               pluginProxy,
               envAllowlist,
+              harnesses,
             ),
           quota: new QuotaMonitor(
             () => config().accounts,
@@ -50,6 +74,7 @@ export class Server extends LocalCenter {
               if (common === false) return false;
               return common?.url ?? config().node.proxy;
             },
+            harnesses,
           ),
           browser: new BrowserController(baseDir, nativeFiles, {
             skipGlobalSideEffects: Boolean(process.env.VITEST),

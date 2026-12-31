@@ -37,7 +37,12 @@ function writePackage() {
     const { packages, lockfileVersion } = JSON.parse(
       readFileSync(join(root, "package-lock.json"), "utf8"),
     );
-    for (const name of [...sdk, "@openai/codex", "chrome-devtools-mcp"]) {
+    for (const name of [
+      "@roamhq/wrtc",
+      "@anthropic-ai/claude-agent-sdk",
+      "@qodercn-ai/qodercn-agent-sdk",
+      "chrome-devtools-mcp",
+    ]) {
       dependencies[name] = packages["node_modules/" + name].version;
     }
     packages[""] = pkg;

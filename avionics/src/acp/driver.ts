@@ -7,7 +7,7 @@ import { extname } from "node:path";
 import { pathToFileURL } from "node:url";
 import { bridgeMcpServers, type McpBridge } from "../mcp/bridge";
 import { configureSession, openSessionSpec, snapshotSpec } from "../session-spec";
-import { proxyEnv } from "../proxy";
+import { proxyEnv, type ProxySetting } from "../proxy";
 import { asRecord, errorMessage, type Transport } from "../transport/json-rpc";
 import { spawnJsonRpc } from "../platform/json-rpc-process";
 import { BaseTurnHandle, type Driver, type DriverLaunchOptions, type Session } from "../session";
@@ -52,6 +52,7 @@ export interface AcpDriverSpec {
   readonly args?: readonly string[];
   readonly capabilities: DriverCapabilities;
   readonly env?: Readonly<Record<string, string>>;
+  readonly proxy?: ProxySetting;
   readonly models?: readonly ModelDescriptor[];
   readonly resumeMethod?: "session/load" | "session/resume";
   readonly startupTimeoutMs?: number;
@@ -163,12 +164,18 @@ class AcpSession implements Session {
     const { command, args = [], env, connect } = this.definition;
     const options = {
       command: this.launch.executable ?? command,
-      args,
+      args: [...args, ...(this.launch.args ?? [])],
       cwd: spec.cwd,
-      env: proxyEnv(this.launch.proxy, { ...process.env, ...env, ...spec.env }),
+      env: proxyEnv(this.launch.proxy ?? this.definition.proxy, {
+        ...process.env,
+        ...env,
+        ...this.launch.runtimeEnv,
+        ...spec.env,
+      }),
     };
     return (
-      connect?.(options) ?? spawnJsonRpc(options.command, args, { ...options, versioned: true })
+      connect?.(options) ??
+      spawnJsonRpc(options.command, options.args, { ...options, versioned: true })
     );
   }
 
@@ -660,7 +667,7 @@ export function createAcpDriver(definition: AcpDriverSpec): Driver {
           command: definition.command,
           args,
           cwd: process.cwd(),
-          env: { ...process.env, ...definition.env },
+          env: proxyEnv(definition.proxy, { ...process.env, ...definition.env }),
         };
         transport =
           definition.connect?.(options) ??
@@ -673,7 +680,13 @@ export function createAcpDriver(definition: AcpDriverSpec): Driver {
           throw new Error("Unsupported ACP protocol version");
         return { id, capabilities, available: true, version: init.agentInfo?.version };
       } catch (error) {
-        return { id, capabilities, available: false, reason: errorMessage(error) };
+        return {
+          id,
+          capabilities,
+          available: false,
+          code: "probe_failed",
+          reason: errorMessage(error),
+        };
       } finally {
         rpc?.close();
         await transport?.exited;

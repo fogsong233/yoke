@@ -44,6 +44,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
@@ -798,6 +799,38 @@ internal fun RemoteSettingsEditor(
             }
 
             RemoteSettingsTab.NODE -> {
+                snapshot?.let { current -> current.harnesses?.let { harnesses ->
+                    key(selectedHostId) {
+                        HarnessSettingsEditor(
+                            settings = harnesses,
+                            version = current.version,
+                            busy = saving || loading,
+                            editingBlocked = targetOffline || dirty,
+                            onRefresh = {
+                                val target = selectedHostId
+                                scope.launch {
+                                    centerClient.fetchRemoteSettings(target).onSuccess { if (target == selectedHostId) snapshot = it }
+                                }
+                            },
+                            onEdit = { edit, saved ->
+                                val payload = runCatching { edit.payload(current.version) }.getOrNull()
+                                if (payload == null) {
+                                    error = UiText.harness_invalid_fields
+                                } else {
+                                    val target = selectedHostId
+                                    scope.launch {
+                                        saving = true
+                                        error = null
+                                        centerClient.patchHarnessSettings(target, payload)
+                                            .onSuccess { if (target == selectedHostId) { snapshot = it; saved() } }
+                                            .onFailure { error = UiText.could_not_save_refresh_and_retry }
+                                        saving = false
+                                    }
+                                }
+                            },
+                        )
+                    }
+                } }
                 SettingsSectionHeader(UiText.node_runtime_settings)
                 Surface(
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp),

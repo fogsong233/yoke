@@ -5,7 +5,9 @@ import { createFileEndpoint } from "../node/src/transfer/endpoint";
 import { LocalHost } from "../node/src/session/host";
 import type { DeviceServices } from "../node/src/runtime";
 import { loadConfig } from "../server/local/config/config";
-import { scopedSettings } from "../server/local/config/settings";
+import { scopedSettings, SettingsError } from "../server/local/config/settings";
+import { isHarnessRequest } from "yoke-wire/protocol/harness";
+import { ZodError } from "zod";
 import { loadSettings, saveSettings } from "../server/local/workspace/state";
 import { SystemMonitor } from "../server/local/system";
 import { Source } from "../server/local/library/source";
@@ -88,7 +90,23 @@ const services: DeviceServices = {
   loadDefaultAccount: (base) => loadSettings(base).defaultAccount ?? null,
   saveDefaultAccount: (base, account) =>
     saveSettings(base, { ...loadSettings(base), defaultAccount: account }),
-  settings: (base, body, models) => scopedSettings(base, "device", body, models),
+  settings: async (base, body, models, harnesses) => {
+    try {
+      return await scopedSettings(base, "device", body, models, harnesses);
+    } catch (error) {
+      if (!isHarnessRequest(body)) throw error;
+      if (error instanceof SettingsError) {
+        return {
+          harnessError:
+            error.status === 403 ? "forbidden" : error.status === 409 ? "conflict" : "invalid",
+        };
+      }
+      return {
+        harnessError:
+          error instanceof ZodError || error instanceof SyntaxError ? "invalid" : "failed",
+      };
+    }
+  },
   system: () => new SystemMonitor(),
   openSource: (base, publish, host, noteQuota) => openSource(base, publish, host, false, noteQuota),
 };

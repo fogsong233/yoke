@@ -2,6 +2,7 @@ import { createHash } from "crypto";
 import { EventEmitter } from "events";
 import { emitTool } from "../shared/tool-event";
 import * as http from "http";
+import { pathToFileURL } from "node:url";
 import { z } from "zod";
 import type {
   AgentOptions,
@@ -50,9 +51,11 @@ export interface CursorAgent extends Pick<SDKAgent, "agentId" | typeof Symbol.as
 // behind one, the agent talks HTTP/1.1 through the global proxy agents
 // (setGlobalProxyFromEnv is Node 25.4+; before, NODE_USE_ENV_PROXY=1).
 let proxied = false;
-async function loadSdk(override: CursorSdk | null): Promise<CursorSdk> {
+async function loadSdk(override: CursorSdk | null, entrypoint?: string): Promise<CursorSdk> {
   if (override) return override;
-  const sdk = await import("@cursor/sdk");
+  const sdk = entrypoint
+    ? ((await import(pathToFileURL(entrypoint).href)) as typeof import("@cursor/sdk"))
+    : await import("@cursor/sdk");
   if (!proxied && (process.env.HTTPS_PROXY || process.env.https_proxy)) {
     if (typeof http.setGlobalProxyFromEnv === "function") http.setGlobalProxyFromEnv();
     sdk.Cursor.configure({ local: { useHttp1ForAgent: true } });
@@ -121,6 +124,10 @@ export class CursorSession extends EventEmitter {
   };
 
   static sdk: CursorSdk | null = null;
+
+  get usesInjectedRuntime(): boolean {
+    return Boolean((this.constructor as typeof CursorSession).sdk);
+  }
 
   private agent: CursorAgent | null = null;
   private run: CursorRun | null = null;
@@ -268,7 +275,10 @@ export class CursorSession extends EventEmitter {
   }
 
   private options(): AgentOptions {
-    const apiKey = this.config.providerEnv?.CURSOR_API_KEY ?? process.env.CURSOR_API_KEY;
+    const apiKey =
+      this.launch?.runtimeEnv?.CURSOR_API_KEY ??
+      this.config.providerEnv?.CURSOR_API_KEY ??
+      process.env.CURSOR_API_KEY;
     if (!apiKey) throw new Error("No Cursor API key: set [cursor] api_key in config.toml.");
     return {
       ...AGENT_DEFAULTS,
@@ -299,18 +309,27 @@ export class CursorSession extends EventEmitter {
         this.launch && proxyEnv(this.launch.proxy, { ...process.env, ...this.launch.runtimeEnv });
       if (
         env &&
-        (this.launch?.proxy !== undefined || env.https_proxy || env.HTTPS_PROXY) &&
+        (this.launch?.runtimeEnv ||
+          this.launch?.proxy !== undefined ||
+          env.https_proxy ||
+          env.HTTPS_PROXY) &&
         !override
       ) {
         const controller = new AbortController();
         this.openingWorker = controller;
         try {
-          return await cursorWorker(options, env, id, undefined, controller.signal);
+          return await cursorWorker(
+            options,
+            env,
+            id,
+            this.launch?.sdkEntrypoint,
+            controller.signal,
+          );
         } finally {
           if (this.openingWorker === controller) this.openingWorker = undefined;
         }
       }
-      const sdk = await loadSdk(override);
+      const sdk = await loadSdk(override, this.launch?.sdkEntrypoint);
       return id ? sdk.Agent.resume(id, options) : sdk.Agent.create(options);
     };
     if (this.sessionId) {
@@ -328,6 +347,10 @@ export class CursorSession extends EventEmitter {
       this.sessionId = this.agent.agentId;
     }
     return this.agent;
+  }
+
+  async ready(): Promise<void> {
+    await this.getAgent();
   }
 
   async send(message: string): Promise<void> {

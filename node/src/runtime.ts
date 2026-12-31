@@ -6,6 +6,7 @@ import type { ModelOption } from "yoke-wire/presets";
 import type { PrivateFiles } from "./platform/files";
 import type { DeviceRepository } from "./repo/device-file";
 import type { LocalEndpoint } from "./transfer/endpoint";
+import type { HarnessConfig, HarnessStatus } from "yoke-wire/protocol/harness";
 
 export interface PortableSource {
   readonly id: string;
@@ -40,7 +41,16 @@ export interface DeviceServices {
   };
   loadDefaultAccount(base: string): string | null;
   saveDefaultAccount(base: string, account: string | null): void;
-  settings(base: string, input: unknown, models: readonly ModelOption[]): unknown;
+  settings(
+    base: string,
+    input: unknown,
+    models: readonly ModelOption[],
+    harnesses?: {
+      editable: boolean;
+      statuses(config?: Record<string, HarnessConfig>): Promise<HarnessStatus[]>;
+      install(id: string): boolean;
+    },
+  ): Promise<unknown>;
   system(): { snapshot(): { cpuUsage: number; memUsed: number; memTotal: number } };
   openSource?: (
     base: string,

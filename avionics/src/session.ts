@@ -56,6 +56,9 @@ export interface Session {
 export interface DriverLaunchOptions {
   readonly approve?: ApprovalHandler;
   readonly executable?: string;
+  readonly args?: readonly string[];
+  readonly runtimeEnv?: Readonly<Record<string, string>>;
+  readonly sdkEntrypoint?: string;
   readonly mcpServers?: Readonly<Record<string, McpServerSpec>>;
   readonly proxy?: ProxySetting;
 }

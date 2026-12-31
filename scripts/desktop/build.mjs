@@ -87,6 +87,7 @@ run(
   runtime,
   "--workspaces=false",
   "--omit=dev",
+  "--omit=optional",
   "--ignore-scripts",
   "--no-fund",
   "--no-audit",
@@ -101,26 +102,21 @@ for (const dependency of external) {
   if (JSON.parse(readFileSync(file, "utf8")).version !== manifest.dependencies[dependency])
     throw Error("Wrong dependency " + dependency);
 }
-for (const sdk of [
-  "@anthropic-ai/claude-agent-sdk",
-  "@cursor/sdk",
-  "@openai/codex",
-  "@roamhq/wrtc",
-])
-  accessSync(join(runtime, "node_modules", sdk + "-" + platform, "package.json"));
-const qoder = join(runtime, "node_modules/@qodercn-ai/qodercn-agent-sdk");
-// Avionics uses Qoder's process transport. Its default postinstall only prepares the Worker.
-process.env.QODER_INSTALL_BUNDLED_CLI = "1";
-delete process.env.QODER_SKIP_DOWNLOAD;
-delete process.env.QODER_SKIP_CHECKSUM;
-delete process.env.QODER_CLI_VERSION;
-delete process.env.QODER_CLI_PLATFORM;
-run(join(qoder, "scripts/postinstall.cjs"));
-accessSync(join(qoder, "dist/_bundled", windows ? "qoderclicn.exe" : "qoderclicn"));
-// Avionics runs Qoder in process mode (dist/_bundled/qoderclicn); prune the
-// unused worker bundle, whose musl-linked sharp prebuilds break glibc AppImage
-// dependency scanning.
-rmSync(join(qoder, "dist/_worker"), { recursive: true, force: true });
+// npm's optional edges also contain the full Claude CLI. Keep just the native
+// WebRTC package from this checkout's locked dependencies.
+const rtc = `node_modules/@roamhq/wrtc-${platform}`;
+if (
+  JSON.parse(readFileSync(join(root, rtc, "package.json"), "utf8")).version !==
+  manifest.dependencies["@roamhq/wrtc"]
+)
+  throw Error("Wrong WebRTC native package version");
+accessSync(join(root, rtc, "wrtc.node"));
+cpSync(join(root, rtc), join(runtime, rtc), { recursive: true });
+// Qoder ships a Worker in its npm tarball. The Node driver uses its process API.
+rmSync(join(runtime, "node_modules/@qodercn-ai/qodercn-agent-sdk/dist/_worker"), {
+  recursive: true,
+  force: true,
+});
 for (const source of [
   "installer/installer.mjs",
   "installer/windows.ps1",
@@ -140,7 +136,7 @@ await build({
   bundle: true,
   platform: "node",
   target: "node26",
-  external,
+  external: [...external, "@cursor/sdk"],
 });
 cpSync(join(desktop, "ui"), join(output, "setup"), {
   recursive: true,

@@ -7,6 +7,13 @@ import { parseTOML, type AST } from "toml-eslint-parser";
 import { z } from "zod";
 import { nodeProxy } from "yoke-wire/config";
 import { shareId } from "yoke-wire/protocol/shares";
+import {
+  harnessRequest,
+  isHarnessRequest,
+  type HarnessConfig,
+  type HarnessSettings,
+  type HarnessStatus,
+} from "yoke-wire/protocol/harness";
 import { writePrivateFile } from "../platform/private-files";
 import { parseConfig } from "./config";
 import { MODEL_OPTIONS, effortLevelsForModel, type ModelOption } from "yoke-wire/presets";
@@ -440,18 +447,147 @@ export function patchStorage(raw: string, changes: { data_dir?: string; install_
 }
 
 export type Scope = "center" | "device" | "all";
-export function scopedSettings(
+export interface HarnessSettingsAccess {
+  editable: boolean;
+  statuses(config?: Record<string, HarnessConfig>): Promise<HarnessStatus[]>;
+  install(id: string): boolean;
+}
+
+function rewriteHarness(raw: string, id: string, config: HarnessConfig | undefined): string {
+  const edits: Edit[] = [];
+  const body = parseTOML(raw).body[0].body;
+  for (const item of body) {
+    if (item.type === "TOMLKeyValue") {
+      const names = item.key.keys.map(keyOf);
+      if (names[0] !== "harnesses") continue;
+      if (names[1] === id) edits.push([...item.range, ""]);
+      if (names.length === 1 && item.value.type === "TOMLInlineTable") {
+        // Inline values cannot also be defined in standard tables.
+        const parsed = TOML.parse(raw).harnesses as Record<string, HarnessConfig>;
+        const next = Object.fromEntries(Object.entries(parsed).filter(([key]) => key !== id));
+        if (config) next[id] = config;
+        const plain = Object.fromEntries(
+          Object.entries(next).map(([name, entry]) => [
+            name,
+            Object.fromEntries(Object.entries(entry).filter(([, value]) => value !== undefined)),
+          ]),
+        );
+        return applyEdits(raw, [[...item.value.range, TOML.stringify.value(plain)]]);
+      }
+      continue;
+    }
+    const [section, name] = item.resolvedKey;
+    if (section !== "harnesses") continue;
+    if (name === id) {
+      const end = raw.indexOf("]", item.key.range[1]) + (item.kind === "array" ? 2 : 1);
+      edits.push([item.range[0], end, ""]);
+      for (const entry of item.body) edits.push([...entry.range, ""]);
+    } else if (name === undefined) {
+      for (const entry of item.body) {
+        if (keyOf(entry.key.keys[0]) === id) edits.push([...entry.range, ""]);
+      }
+    }
+  }
+  const remaining = applyEdits(raw, edits);
+  if (!config) return remaining;
+  const newline = raw.includes("\r\n") ? "\r\n" : "\n";
+  const block = TOML.stringify({ harnesses: { [id]: config } });
+  return remaining + newline + block.split("\n").join(newline);
+}
+
+async function harnessSnapshot(
+  raw: string,
+  access: HarnessSettingsAccess,
+): Promise<HarnessSettings> {
+  const harnesses = parseConfig(raw).harnesses ?? {};
+  return {
+    editable: access.editable,
+    entries: (await access.statuses(harnesses)).map((status) => {
+      const { env, proxy, ...config } = harnesses[status.id] ?? {};
+      return {
+        status,
+        config: {
+          ...config,
+          proxy: typeof proxy === "string" && isMasked("harnesses", "proxy", proxy) ? true : proxy,
+        },
+        envKeys: Object.keys(env ?? {}),
+      };
+    }),
+  };
+}
+
+function saveHarness(
+  file: string,
+  raw: string,
+  input: unknown,
+  access: HarnessSettingsAccess,
+): string {
+  if (!access.editable)
+    throw new SettingsError("Harness configuration is read-only on this node.", 403);
+  const { harness: patch } = harnessRequest.parse(input);
+  const conflict = new SettingsError("Settings changed on disk. Reload before saving.", 409);
+  if (version(raw) !== patch.version) throw conflict;
+  const previous = parseConfig(raw).harnesses?.[patch.id];
+  if (patch.action === "install") {
+    if (!access.install(patch.id)) throw new SettingsError("Managed installation is unavailable.");
+    return raw;
+  }
+  let config: HarnessConfig | undefined;
+  if (patch.action === "save") {
+    const env = { ...previous?.env };
+    for (const [key, value] of Object.entries(patch.env ?? {})) {
+      if (value === null) delete env[key];
+      else env[key] = value;
+    }
+    config = {
+      ...patch.config,
+      proxy: patch.clearProxy ? undefined : (patch.config.proxy ?? previous?.proxy),
+      env: Object.keys(env).length ? env : undefined,
+    };
+  } else if (!previous) throw new SettingsError("Harness configuration does not exist.");
+  const next = rewriteHarness(raw, patch.id, config);
+  parseConfig(next);
+  if (!fs.lstatSync(file).isFile())
+    throw new SettingsError("Edit linked configuration files directly.");
+  writePrivateFile(file, next, () => {
+    if (fs.readFileSync(file, "utf8") !== raw) throw conflict;
+  });
+  return next;
+}
+
+export async function scopedSettings(
   base: string,
   scope: Scope,
   body?: unknown,
   models?: readonly ModelOption[],
+  harnesses?: HarnessSettingsAccess,
 ) {
   const file = configurationFile(base, path.join);
   const raw = fs.readFileSync(file, "utf8");
   const allowed = (section: string) =>
     scope === "all" || CENTER_SECTIONS.has(section) === (scope === "center");
+  const access = scope === "center" ? undefined : harnesses;
+  if (isHarnessRequest(body)) {
+    if (!access) throw new SettingsError("Harness configuration is unavailable.", 403);
+    const next = saveHarness(file, raw, body, access);
+    const data = snapshot(next);
+    return {
+      ...data,
+      groups: data.groups.filter((g) => allowed(g.section)),
+      harnesses: await harnessSnapshot(next, access),
+    };
+  }
   if (body !== undefined && patchSchema.parse(body).changes.some((c) => !allowed(c.section)))
     throw new SettingsError("Wrong configuration scope", 403);
   const data = body === undefined ? snapshot(raw) : save(file, raw, body, models);
-  return { ...data, groups: data.groups.filter((g) => allowed(g.section)) };
+  return {
+    ...data,
+    groups: data.groups.filter((g) => allowed(g.section)),
+    ...(access && {
+      harnesses: await harnessSnapshot(
+        body === undefined ? raw : fs.readFileSync(file, "utf8"),
+        access,
+      ),
+    }),
+  };
 }

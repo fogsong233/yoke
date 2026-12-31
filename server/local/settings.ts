@@ -19,7 +19,7 @@ export async function handleSettings(
       (req.headers["sec-fetch-site"] && req.headers["sec-fetch-site"] !== "same-origin")
     )
       throw new SettingsError("Same-origin requests only.", 403);
-    const run = route ?? ((body?: unknown) => Promise.resolve(scopedSettings(base, "all", body)));
+    const run = route ?? ((body?: unknown) => scopedSettings(base, "all", body));
     if (req.method === "GET") {
       res.end(JSON.stringify(await run()));
       return;

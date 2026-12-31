@@ -6,9 +6,15 @@ import fogsong.yoke.core.CenterAddress
 import fogsong.yoke.data.auth.CenterCookieJar
 import fogsong.yoke.data.auth.SessionCipher
 import fogsong.yoke.data.model.HostInfo
+import fogsong.yoke.data.model.HarnessEdit
+import fogsong.yoke.data.model.HarnessInstall
+import fogsong.yoke.data.model.HarnessIssue
+import fogsong.yoke.data.model.HarnessProxy
+import fogsong.yoke.data.model.RemoteSettingsSnapshot
 import fogsong.yoke.data.model.ModelOption
 import fogsong.yoke.logic.CenterClient
 import java.util.concurrent.TimeUnit
+import java.io.File
 import okhttp3.Response
 import okhttp3.WebSocket
 import okhttp3.WebSocketListener
@@ -31,6 +37,25 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34], manifest = Config.NONE)
 class RemoteSettingsEditorTest {
+    @Test
+    fun harnessWireFixturePreservesMaskedFieldsAndTypedActions() {
+        val fixture = JSONObject(File(requireNotNull(System.getProperty("yoke.harness.settings"))).readText())
+        val settings = RemoteSettingsSnapshot.parse(fixture)
+        val harnesses = requireNotNull(settings.harnesses)
+        val acp = harnesses.entries.first()
+        assertEquals(HarnessProxy.URL, acp.config.proxy)
+        assertEquals("", acp.config.proxyUrl)
+        assertEquals(listOf("EXISTING_TOKEN"), acp.envKeys)
+        val cursor = harnesses.entries.last()
+        assertEquals(HarnessIssue.MISSING_SDK, cursor.issue)
+        assertEquals(HarnessInstall.INSTALLING, cursor.install)
+        val edit = HarnessEdit.Save(acp.id, acp.mode, acp.config, """{"EXISTING_TOKEN":null}""")
+            .payload(settings.version).getJSONObject("harness")
+        assertFalse(edit.getJSONObject("config").has("proxy"))
+        assertTrue(edit.getJSONObject("env").isNull("EXISTING_TOKEN"))
+        assertEquals("two words", edit.getJSONObject("config").getJSONArray("args").getString(1))
+        assertEquals("install", HarnessEdit.Install(cursor.id).payload(settings.version).getJSONObject("harness").getString("action"))
+    }
     private class FakeCipher : SessionCipher {
         override fun encrypt(plain: String): String = "enc:$plain"
         override fun decrypt(encoded: String): String? =

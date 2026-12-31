@@ -2,6 +2,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { SettingsDialog } from "../src/workspace/SettingsDialog";
 import { trimmedHtml } from "../src/dev/debugSnapshot";
+import harnessFixture from "../../../wire/tests/harness-settings.json";
 
 const data = {
   version: "v1",
@@ -28,6 +29,38 @@ function open() {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+});
+
+it("renders a node's ACP settings and submits a structured harness request", async () => {
+  const fetch = vi
+    .fn<typeof globalThis.fetch>()
+    .mockImplementation(() => Promise.resolve(Response.json(harnessFixture)));
+  vi.stubGlobal("fetch", fetch);
+  render(<SettingsDialog models={[]} selectedTab="Node" onClose={() => {}} />);
+  await screen.findByText("Harnesses");
+  expect(screen.getByText("EXISTING_TOKEN")).toBeDefined();
+  expect(screen.getByLabelText<HTMLInputElement>("Proxy URL", { selector: "input" }).value).toBe(
+    "",
+  );
+  fireEvent.change(screen.getByLabelText("Arguments (JSON array of strings)"), {
+    target: { value: '["acp", "new arg"]' },
+  });
+  fireEvent.click(
+    within(
+      screen.getByText("Harnesses").closest("section") ??
+        screen.getByText("Harnesses").parentElement!.parentElement!,
+    ).getByRole("button", { name: "Save" }),
+  );
+  const body = fetch.mock.lastCall?.[1]?.body;
+  if (typeof body !== "string") throw new Error("Expected a serialized Harness request");
+  expect(JSON.parse(body)).toMatchObject({
+    harness: {
+      action: "save",
+      id: "sample",
+      version: "fixture",
+      config: { args: ["acp", "new arg"] },
+    },
+  });
 });
 it("only shows native Android settings inside the injected app and invokes the bridge", async () => {
   open();
