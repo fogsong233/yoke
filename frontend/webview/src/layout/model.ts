@@ -11,7 +11,13 @@ export type Split = {
   b: Node;
 };
 export type Node = Group | Split;
-export type Layout = { root: Node; focus: number; maximized: boolean; next: number };
+export type Layout = {
+  root: Node;
+  focus: number;
+  maximized: boolean;
+  next: number;
+  returnFocus?: number;
+};
 export type Edge = "left" | "right" | "top" | "bottom";
 export type Destination = { group: number; edge?: Edge; before?: string };
 export type CloseAction = "tab" | "others" | "left" | "right" | "all";
@@ -64,9 +70,21 @@ export function edit(node: Node, id: number, next: Node | null): Node | null {
   return a === node.a && b === node.b ? node : { ...node, a, b };
 }
 
+function returnFocusFor(previous: Layout, root: Node, focus: number): number | undefined {
+  const target = groups(root).find((pane) => pane.id === focus);
+  if (!target || !isNavigation(target)) return undefined;
+  const prior = focused(previous);
+  const candidate = prior && !isNavigation(prior) ? prior.id : previous.returnFocus;
+  return candidate !== undefined &&
+    groups(root).some((pane) => pane.id === candidate && visible(pane) && !isNavigation(pane))
+    ? candidate
+    : undefined;
+}
+
 function update(layout: Layout, pane: Group, focus = layout.focus): Layout {
   if (focused(layout) === pane && layout.focus === focus) return layout;
-  return { ...layout, root: edit(layout.root, pane.id, pane)!, focus };
+  const root = edit(layout.root, pane.id, pane)!;
+  return { ...layout, root, focus, returnFocus: returnFocusFor(layout, root, focus) };
 }
 
 export function select(layout: Layout, pane: Group, id = pane.active): Layout {
@@ -93,7 +111,13 @@ function remove(layout: Layout, pane: Group, removed: Tab[]): Layout {
     const root = edit(layout.root, pane.id, null)!;
     const focus =
       pane.id === layout.focus ? groups(sibling(layout.root, pane.id)!)[0].id : layout.focus;
-    return { ...layout, root, focus, maximized: layout.maximized && root.kind === "split" };
+    return {
+      ...layout,
+      root,
+      focus,
+      maximized: layout.maximized && root.kind === "split",
+      returnFocus: returnFocusFor(layout, root, focus),
+    };
   }
   const active = pane.tabs.findIndex((tab) => tab.id === pane.active);
   const retained =
@@ -153,7 +177,22 @@ export function refocus(layout: Layout): Layout {
   const panes = visibleGroups(layout.root);
   if (!panes.length || panes.some((p) => p.id === layout.focus)) return layout;
   const focus = (panes.find((p) => !isNavigation(p)) ?? panes[0]).id;
-  return { ...layout, focus, maximized: false };
+  return {
+    ...layout,
+    focus,
+    maximized: false,
+    returnFocus: returnFocusFor(layout, layout.root, focus),
+  };
+}
+
+export function restoreContentFocus(layout: Layout): Layout {
+  const current = focused(layout);
+  if (!current || !isNavigation(current) || layout.returnFocus === undefined) return layout;
+  const target = groups(layout.root).find(
+    (pane) => pane.id === layout.returnFocus && visible(pane) && !isNavigation(pane),
+  );
+  if (!target) return { ...layout, returnFocus: undefined };
+  return { ...layout, focus: target.id, returnFocus: undefined };
 }
 
 export function move(layout: Layout, content: Content, dest: Destination): Layout {
@@ -193,7 +232,14 @@ export function move(layout: Layout, content: Content, dest: Destination): Layou
     a: start ? other : rest,
     b: start ? rest : other,
   };
-  return { root: edit(draft.root, target.id, split)!, next, focus: other.id, maximized: false };
+  const root = edit(draft.root, target.id, split)!;
+  return {
+    root,
+    next,
+    focus: other.id,
+    maximized: false,
+    returnFocus: returnFocusFor(layout, root, other.id),
+  };
 }
 
 export function insertBetween(layout: Layout, content: Content, divider: Split): Layout {
@@ -214,12 +260,14 @@ export function insertBetween(layout: Layout, content: Content, divider: Split):
     b: offset ? addition : divider.b,
   };
   const replacement = offset ? { ...divider, a: split } : { ...divider, b: split };
+  const root = edit(layout.root, divider.id, replacement)!;
   const result = {
     ...layout,
     next,
-    root: edit(layout.root, divider.id, replacement)!,
+    root,
     focus: addition.id,
     maximized: false,
+    returnFocus: returnFocusFor(layout, root, addition.id),
   };
   return source && existing ? remove(result, source, [existing]) : result;
 }
@@ -279,5 +327,11 @@ export function merge(layout: Layout, pane: Group, all = false): Layout {
     selected(pane)?.id ?? selected(target)?.id ?? tabs.find((t) => !t.hidden)?.id,
   );
   const root = all ? combined : edit(edit(layout.root, pane.id, null)!, target.id, combined)!;
-  return { ...layout, root, focus: target.id, maximized: false };
+  return {
+    ...layout,
+    root,
+    focus: target.id,
+    maximized: false,
+    returnFocus: returnFocusFor(layout, root, target.id),
+  };
 }

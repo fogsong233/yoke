@@ -128,6 +128,7 @@
 }
 
 .canvas-bar {
+  --canvas-bar-bg: var(--bg-sidebar);
   display: flex;
   align-items: center;
   gap: 1px;
@@ -136,7 +137,7 @@
   cursor: grab;
   touch-action: none;
   border-bottom: 1px solid var(--border-strong);
-  background: var(--bg-sidebar);
+  background: var(--canvas-bar-bg);
   padding: 0 5px;
   user-select: none;
   min-width: 0;
@@ -156,7 +157,7 @@
 }
 
 :root[data-theme="light"] .canvas-bar {
-  background: var(--bg-rail);
+  --canvas-bar-bg: var(--bg-rail);
 }
 
 .canvas-strip {
@@ -178,13 +179,13 @@
 .canvas-strip[data-scroll-start="true"]::before {
   content: "";
   left: 0;
-  background: linear-gradient(to right, var(--bg-sidebar), transparent);
+  background: linear-gradient(to right, var(--canvas-bar-bg), transparent);
 }
 
 .canvas-strip[data-scroll-end="true"]::after {
   content: "";
   right: 0;
-  background: linear-gradient(to left, var(--bg-sidebar), transparent);
+  background: linear-gradient(to left, var(--canvas-bar-bg), transparent);
 }
 
 .canvas-tabs {

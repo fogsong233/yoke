@@ -8,6 +8,7 @@ import {
   open,
   openBeside,
   pin,
+  restoreContentFocus,
   select,
   selected,
   type CloseAction,
@@ -104,6 +105,9 @@ export function useCanvas(scope: string, initial?: Content, studio = false) {
     commit(next: Layout) {
       activate(selected(focused(next)));
       change(() => next);
+    },
+    restoreFocus() {
+      change(restoreContentFocus);
     },
   };
 }

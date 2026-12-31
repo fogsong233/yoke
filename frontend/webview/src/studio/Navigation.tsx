@@ -215,7 +215,10 @@ export function useNavigation(options: Options) {
           <Projects
             projects={projects}
             query={query}
-            open={(g) => openSession(projects.destination(g), "layout")}
+            open={(g) => {
+              canvas.restoreFocus();
+              openSession(projects.destination(g), "layout");
+            }}
             start={startWorker}
             board={(projectId) => open({ kind: "board", projectId })}
             connected={server.connected}
