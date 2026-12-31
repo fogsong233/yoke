@@ -163,9 +163,9 @@ export class BlockChannel {
   private pending?: (msg: Block, action: number) => void;
   private reject?: (error: Error) => void;
   private partial?: Block;
-  private cold = true;
   private readonly requests: Block[] = [];
   private drainTimeout?: ReturnType<typeof setTimeout>;
+  private drainPoll?: ReturnType<typeof setTimeout>;
 
   constructor(
     private readonly dc: Channel,
@@ -216,6 +216,8 @@ export class BlockChannel {
     this.closed = true;
     this.stream.step(kernel.PEER_CLOSE);
     clearTimeout(this.drainTimeout);
+    clearTimeout(this.drainPoll);
+    this.drainPoll = undefined;
     this.reject?.(new LinkLost());
     this.dc.onmessage = this.dc.onclose = this.dc.onerror = this.dc.onopen = null;
     if (this.dc.onbufferedamountlow) this.dc.onbufferedamountlow = null;
@@ -270,8 +272,8 @@ export class BlockChannel {
       return true;
     }
     dc.send(header);
-    const started = this.cold && !interactive ? performance.now() : undefined;
-    this.cold = false;
+    const native = typeof dc.bufferedAmountLowThreshold !== "number";
+    const started = native && !interactive ? performance.now() : undefined;
     let index = 1;
     const more = () => {
       if (this.closed) return;
@@ -281,13 +283,12 @@ export class BlockChannel {
           if (index === frames.length) return finish();
           dc.send(frames[index]);
         }
-        if (
-          typeof dc.bufferedAmountLowThreshold === "number" &&
-          dc.bufferedAmount > kernel.frameSize
-        ) {
-          return this.waitForDrain(more, kernel.PEER_IDLE_MS);
+        if (dc.bufferedAmount > kernel.frameSize) {
+          if (!native) return this.waitForDrain(more, kernel.PEER_IDLE_MS);
+          return this.waitForBuffer(more, kernel.PEER_IDLE_MS);
         }
-        // Native wrtc lacks a low-water event. Pace its first SCTP burst, then yield to other channels.
+        // Native wrtc lacks a low-water event and lags bufferedAmount behind its C++ thread.
+        // Pace multi-frame file bursts to stay within OS UDP socket buffers, then yield to other channels.
         if (
           started !== undefined &&
           (index - 1) % initialFrames === 0 &&
@@ -306,6 +307,19 @@ export class BlockChannel {
     };
     more();
     return true;
+  }
+
+  private waitForBuffer(resume: () => void, remaining: number) {
+    const started = performance.now();
+    const poll = () => {
+      this.drainPoll = undefined;
+      if (this.closed) return;
+      if (this.dc.bufferedAmount <= kernel.frameSize) return resume();
+      if (performance.now() - started >= remaining) return this.close();
+      this.drainPoll = setTimeout(poll, 4);
+    };
+    clearTimeout(this.drainPoll);
+    this.drainPoll = setTimeout(poll, 4);
   }
 
   private whenWritable(next: () => void, started = performance.now()) {
@@ -332,13 +346,16 @@ export class BlockChannel {
   }
 
   // A large response has no local exchange timer. Bound each stalled burst
-  // even if WebRTC never fires the low-water event.
+  // even if WebRTC never fires the low-water event, and poll periodically so a
+  // missed edge event recovers in milliseconds instead of waiting PEER_IDLE_MS.
   private waitForDrain(resume: () => void, remaining: number) {
     const dc = this.dc;
     const drained = () => {
       if (dc.onbufferedamountlow !== drained) return;
       dc.onbufferedamountlow = null;
       clearTimeout(this.drainTimeout);
+      clearTimeout(this.drainPoll);
+      this.drainPoll = undefined;
       resume();
     };
     dc.bufferedAmountLowThreshold = kernel.frameSize;
@@ -347,6 +364,14 @@ export class BlockChannel {
       if (dc.bufferedAmount > kernel.frameSize) this.close();
       else drained();
     }, remaining);
+    const check = () => {
+      this.drainPoll = undefined;
+      if (this.closed || dc.onbufferedamountlow !== drained) return;
+      if (dc.bufferedAmount <= kernel.frameSize) return drained();
+      this.drainPoll = setTimeout(check, 50);
+    };
+    clearTimeout(this.drainPoll);
+    this.drainPoll = setTimeout(check, 50);
     if (dc.bufferedAmount <= kernel.frameSize) drained();
   }
 
@@ -458,8 +483,7 @@ export class BlockChannel {
           this.close();
         }
       };
-      if (this.dc.onbufferedamountlow) this.whenWritable(next);
-      else next();
+      this.whenWritable(next);
     });
   }
 

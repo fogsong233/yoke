@@ -304,3 +304,71 @@ it("waits for a browser send queue to drain and preserves the exact original byt
     Buffer.concat(packets.slice(1).map((p) => Buffer.from(p))).equals(Buffer.alloc(blockSize, 13)),
   ).toBe(true);
 });
+
+it("applies mid-block backpressure on native channels without bufferedAmountLowThreshold", async () => {
+  vi.useFakeTimers();
+  const { peer, dc } = channel();
+  const packets: ArrayBuffer[] = [];
+  dc.send = (packet) => {
+    packets.push(packet);
+    dc.bufferedAmount += packet.byteLength;
+  };
+  const result = peer.exchange(0, new Uint8Array(blockSize).fill(7));
+  await Promise.resolve();
+  const pausedAt = packets.length;
+  expect(pausedAt).toBeGreaterThan(1);
+  expect(pausedAt).toBeLessThan(17);
+  await vi.advanceTimersByTimeAsync(20);
+  expect(packets.length).toBe(pausedAt);
+  for (let i = 0; i < 20 && packets.length < 17; i++) {
+    dc.bufferedAmount = 0;
+    await vi.advanceTimersByTimeAsync(8);
+  }
+  expect(packets.length).toBe(17);
+  dc.onmessage?.({ data: header(0, 0) });
+  await result;
+  expect(vi.getTimerCount()).toBe(0);
+  peer.close();
+});
+
+it("waits for a full native send buffer on the first block of a new exchange window", async () => {
+  vi.useFakeTimers();
+  const { peer, dc, send } = channel();
+  dc.bufferedAmount = blockSize + 1024;
+  const result = peer.exchange(blockSize, Uint8Array.of(5));
+  await Promise.resolve();
+  expect(peer.available).toBe(true);
+  expect(send).not.toHaveBeenCalled();
+  dc.bufferedAmount = 0;
+  await vi.advanceTimersByTimeAsync(8);
+  expect(send).toHaveBeenCalledTimes(2);
+  dc.onmessage?.({ data: header(blockSize, 0) });
+  await result;
+  expect(vi.getTimerCount()).toBe(0);
+  peer.close();
+});
+
+it("recovers quickly when bufferedAmount drains without firing onbufferedamountlow", async () => {
+  vi.useFakeTimers();
+  const { peer, dc } = channel();
+  const packets: ArrayBuffer[] = [];
+  dc.bufferedAmountLowThreshold = 0;
+  dc.send = (packet) => {
+    packets.push(packet);
+    dc.bufferedAmount += packet.byteLength;
+  };
+  const result = peer.exchange(0, new Uint8Array(blockSize).fill(9));
+  await Promise.resolve();
+  const initial = packets.length;
+  expect(dc.onbufferedamountlow).toBeTypeOf("function");
+  for (let i = 0; i < 16 && packets.length < 17; i++) {
+    dc.bufferedAmount = 0;
+    await vi.advanceTimersByTimeAsync(50);
+  }
+  expect(initial).toBeLessThan(17);
+  expect(packets.length).toBe(17);
+  dc.onmessage?.({ data: header(0, 0) });
+  await result;
+  expect(vi.getTimerCount()).toBe(0);
+  peer.close();
+});
