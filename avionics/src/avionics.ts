@@ -61,6 +61,8 @@ export interface AvionicsOptions extends ProxyOptions {
   readonly scheduling?: SchedulingOptions;
   readonly harnesses?: HarnessConfigs;
   readonly harnessDirectory?: string;
+  /** Default idle watchdog for every session; see DriverLaunchOptions.turnIdleTimeoutMs. */
+  readonly turnIdleTimeoutMs?: number;
 }
 
 export function createAvionics(options: AvionicsOptions = {}): Avionics {
@@ -171,6 +173,7 @@ export function createAvionics(options: AvionicsOptions = {}): Avionics {
       ...optionsForLaunch,
       approve: optionsForLaunch?.approve ?? options.approve,
       proxy: optionsForLaunch?.proxy ?? selectProxy(options, spec.driver),
+      turnIdleTimeoutMs: optionsForLaunch?.turnIdleTimeoutMs ?? options.turnIdleTimeoutMs,
     };
     const inner =
       updater instanceof BackgroundUpdater &&

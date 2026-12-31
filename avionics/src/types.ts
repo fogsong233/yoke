@@ -253,7 +253,7 @@ export type AvionicsEvent =
   | { readonly kind: "compact"; readonly content: string }
   | { readonly kind: "retry"; readonly content: string }
   | { readonly kind: "notice"; readonly level: NoticeLevel; readonly content: string }
-  | { readonly kind: "error"; readonly content: string }
+  | { readonly kind: "error"; readonly content: string; readonly code?: TurnErrorCode }
   | {
       readonly kind: "result";
       readonly content: string;
@@ -263,10 +263,16 @@ export type AvionicsEvent =
       readonly interrupted?: boolean;
     };
 
+/** Failures Avionics classifies itself. Other errors carry only their message. */
+export type TurnErrorCode =
+  /** The turn showed no activity for the configured idle timeout and was stopped. */
+  "timeout";
+
 export interface TurnResult {
   readonly content: string;
   readonly interrupted: boolean;
   readonly error?: string;
+  readonly errorCode?: TurnErrorCode;
   readonly context?: ContextUsage;
   readonly effort?: string;
   readonly thinking?: ThinkingStats;

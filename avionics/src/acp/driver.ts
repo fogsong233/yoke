@@ -11,6 +11,7 @@ import { proxyEnv, type ProxySetting } from "../proxy";
 import { asRecord, errorMessage, type Transport } from "../transport/json-rpc";
 import { spawnJsonRpc } from "../platform/json-rpc-process";
 import { BaseTurnHandle, type Driver, type DriverLaunchOptions, type Session } from "../session";
+import { idleTimeoutMessage, turnIdleTimeout } from "../turn-watchdog";
 import type {
   Attachment,
   CommandDescriptor,
@@ -106,6 +107,8 @@ interface RunningTurn {
   permissions?: AcpPermissions;
   controller: AbortController;
   timer?: NodeJS.Timeout;
+  /** The idle watchdog stopped this turn. */
+  stalled?: number;
 }
 
 class AcpSession implements Session {
@@ -346,6 +349,16 @@ class AcpSession implements Session {
       await this.ready();
       const signal = turn.controller.signal;
       signal.throwIfAborted();
+      const idleMs = turnIdleTimeout(this.launch);
+      turn.handle.watch(
+        idleMs,
+        () => {
+          if (this.turn !== turn || turn.interrupted) return;
+          turn.stalled = idleMs;
+          void this.abort();
+        },
+        () => (turn.permissions?.requests.length ?? 0) > 0,
+      );
       const attachments = input.attachments ?? [];
       if (
         attachments.some(
@@ -400,9 +413,12 @@ class AcpSession implements Session {
         effort: turn.spec.effort,
       };
     } catch (error) {
-      event = turn.interrupted
-        ? { kind: "result", content: "", interrupted: true }
-        : { kind: "error", content: errorMessage(error) };
+      event =
+        turn.stalled !== undefined
+          ? { kind: "error", code: "timeout", content: idleTimeoutMessage(turn.stalled) }
+          : turn.interrupted
+            ? { kind: "result", content: "", interrupted: true }
+            : { kind: "error", content: errorMessage(error) };
     }
     clearTimeout(turn.timer);
     turn.prompting = false;

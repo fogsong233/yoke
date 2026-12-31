@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
 import type { EventEmitter } from "node:events";
+import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { abortable } from "../../lifetime";
 import { bridgeMcpServers, type McpBridge } from "../../mcp/bridge";
 import { configureSession, openSessionSpec, snapshotSpec } from "../../session-spec";
 import { errorMessage } from "../../transport/json-rpc";
 import { BaseTurnHandle, type DriverLaunchOptions, type Session } from "../../session";
+import { idleTimeoutMessage, turnIdleTimeout } from "../../turn-watchdog";
 import type {
   AbortReason,
   CommandDescriptor,
@@ -44,6 +46,10 @@ export interface NativeBackend extends EventEmitter {
   stopped?(): Promise<void> | undefined;
   stopTask?(taskId: string): Promise<void>;
   cancelWake?(): string | null;
+  // Settings a backend applies from its next turn without a new process or MCP bridge.
+  setModel?(model: string, effort?: string, fast?: boolean): void;
+  setEffort?(level: string): void;
+  setFastMode?(on: boolean): void;
 }
 
 interface Definition {
@@ -175,6 +181,8 @@ interface NativeTurn {
   handle: BaseTurnHandle;
   signal: AbortSignal;
   spec: SessionSpec;
+  /** The idle watchdog is stopping this turn. */
+  stalled?: boolean;
 }
 
 export class NativeSession implements Session {
@@ -188,6 +196,7 @@ export class NativeSession implements Session {
   private turn?: NativeTurn;
   private closed = false;
   private reset = false;
+  private restarting = false;
   private context: ReturnType<Session["state"]>["context"] = null;
   private starts = 0;
   private verified?: { backend: NativeBackend; epoch?: number };
@@ -260,9 +269,12 @@ export class NativeSession implements Session {
   }
 
   private emit(event: AvionicsEvent): void {
-    const handle = this.turn?.handle;
-    if (event.kind === "result" || event.kind === "error") this.turn = undefined;
-    handle?.emit(event);
+    const turn = this.turn;
+    const terminal = event.kind === "result" || event.kind === "error";
+    // The watchdog ends a stalled turn itself once the harness has stopped.
+    if (terminal && turn?.stalled && !(event.kind === "error" && event.code === "timeout")) return;
+    if (terminal) this.turn = undefined;
+    turn?.handle.emit(event);
     for (const listener of this.listeners) listener(event);
   }
 
@@ -275,6 +287,7 @@ export class NativeSession implements Session {
     const signal = this.lifetime.signal;
     this.preparing = (async () => {
       if (replace) {
+        this.restarting = true;
         const state = this.backend.getState();
         this.backend.abort("restart");
         await this.backend.stopped?.();
@@ -284,6 +297,7 @@ export class NativeSession implements Session {
           ...state,
           config: nativeConfig(spec, state.config.panelInstructions),
         });
+        this.restarting = false;
       }
       this.bridge = await bridgeMcpServers(spec.mcpServers ?? {}, this.capabilities.mcp, {
         signal,
@@ -298,6 +312,7 @@ export class NativeSession implements Session {
         runtimeEnv: { ...launch.runtimeEnv, ...spec.env },
       });
     })().catch((error: unknown) => {
+      if (replace) this.restarting = false;
       if (this.lifetime.signal === signal) this.preparing = undefined;
       throw error;
     });
@@ -329,13 +344,20 @@ export class NativeSession implements Session {
     if (this.closed || this.turn || this.backend.isRunning)
       throw new Error(this.closed ? "Session is closed" : "Session is busy");
     const handle = new BaseTurnHandle(input.inputId ?? randomUUID());
-    const turn = { handle, signal: this.lifetime.signal, spec: this.spec };
+    const turn: NativeTurn = { handle, signal: this.lifetime.signal, spec: this.spec };
     this.turn = turn;
     const run = async () => {
       try {
         if (input.attachments?.length) throw new Error("This harness does not accept attachments");
         await this.prepare();
         turn.signal.throwIfAborted();
+        const idleMs = turnIdleTimeout(this.launch);
+        const backend = this.backend;
+        handle.watch(
+          idleMs,
+          () => void this.stall(turn, idleMs),
+          () => (backend.pendingApprovals?.length ?? 0) > 0,
+        );
         await this.backend.send(input.text);
         if (this.turn === turn && !this.backend.isRunning) {
           this.emit({ kind: "error", content: "Harness ended the turn without a result" });
@@ -350,6 +372,16 @@ export class NativeSession implements Session {
     this.sending = sending;
     void sending;
     return handle;
+  }
+
+  // A wedged harness otherwise keeps the session busy until someone stops it by hand. The
+  // turn stays open until the harness has stopped, so a queued turn starts on a clean session.
+  private async stall(turn: NativeTurn, idleMs: number): Promise<void> {
+    if (this.turn !== turn || turn.stalled) return;
+    turn.stalled = true;
+    await this.abort("user");
+    if (this.turn === turn)
+      this.emit({ kind: "error", code: "timeout", content: idleTimeoutMessage(idleMs) });
   }
 
   steer(input: TurnInput): Promise<boolean> {
@@ -390,9 +422,37 @@ export class NativeSession implements Session {
 
   configure(patch: SessionPatch): ReturnType<Session["configure"]> {
     return configureSession(this.spec, patch, (next) => {
+      const previous = this.spec;
       this.spec = next;
-      this.reset = true;
+      if (!this.reset && !this.applyInPlace(previous, next)) this.reset = true;
     });
+  }
+
+  // Model, effort and fast mode reach a live backend through its setters. Anything else, a
+  // backend without the needed setter, or a restart already under way restarts it before the
+  // next turn, so the new backend is built from the latest spec.
+  private applyInPlace(previous: SessionSpec, next: SessionSpec): boolean {
+    const backend = this.backend;
+    if (
+      this.restarting ||
+      !isDeepStrictEqual(previous.env, next.env) ||
+      previous.systemPrompt !== next.systemPrompt ||
+      previous.goal !== next.goal
+    )
+      return false;
+    const model = previous.model !== next.model;
+    const effort = !model && previous.effort !== next.effort;
+    const fast = !model && previous.fast !== next.fast;
+    if (
+      (model && (next.model === undefined || !backend.setModel)) ||
+      (effort && (next.effort === undefined || !backend.setEffort)) ||
+      (fast && !backend.setFastMode)
+    )
+      return false;
+    if (model) backend.setModel?.(next.model!, next.effort, next.fast ?? false);
+    if (effort) backend.setEffort?.(next.effort!);
+    if (fast) backend.setFastMode?.(next.fast ?? false);
+    return true;
   }
 
   setMcpServers(mcpServers: Readonly<Record<string, McpServerSpec>>): Promise<void> {
