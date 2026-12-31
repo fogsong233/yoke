@@ -1388,8 +1388,11 @@ describe("the panel's tasks", () => {
     });
     const id = taskId(text);
     const log = /its output in (.+?)\. The panel/.exec(text)![1];
-    // Its trap is set.
-    await until(() => /ready/.test(fs.readFileSync(log, "utf8")));
+    // Wait for both the background subshell's trap marker and the parent shell's pid line.
+    await until(() => {
+      const content = fs.readFileSync(log, "utf8");
+      return /ready/.test(content) && /pid=\d+/.test(content);
+    });
     const child = Number(/pid=(\d+)/.exec(fs.readFileSync(log, "utf8"))![1]);
     await s.stopTask(id);
     await until(() => events.some((e) => e.kind === "subagent_done"));

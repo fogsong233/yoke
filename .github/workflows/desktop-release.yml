@@ -116,6 +116,8 @@ jobs:
       - run: npm run check
       - name: Run Node tests on Linux
         if: runner.os == 'Linux'
+        env:
+          VITEST_MAX_WORKERS: "2"
         run: npm test
       - name: Run Node tests on Windows
         if: runner.os == 'Windows'
