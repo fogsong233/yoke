@@ -3090,7 +3090,7 @@ dependencies = [
 
 [[package]]
 name = "yoke-desktop-native"
-version = "2.0.3"
+version = "2.0.4"
 dependencies = [
  "jpeg-encoder",
  "serde",
@@ -3102,7 +3102,7 @@ dependencies = [
 
 [[package]]
 name = "yoke-media"
-version = "2.0.3"
+version = "2.0.4"
 dependencies = [
  "serde",
  "serde_json",
@@ -3112,7 +3112,7 @@ dependencies = [
 
 [[package]]
 name = "yoke-platform"
-version = "2.0.3"
+version = "2.0.4"
 dependencies = [
  "atspi-common",
  "fast_image_resize",

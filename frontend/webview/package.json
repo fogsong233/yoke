@@ -1,6 +1,6 @@
 {
   "name": "yoke-webview",
-  "version": "2.0.3",
+  "version": "2.0.4",
   "private": true,
   "type": "module",
   "scripts": {
@@ -13,7 +13,7 @@
   "dependencies": {
     "@panzoom/panzoom": "4.6.2",
     "@types/turndown": "^5.0.6",
-    "yoke-wire": "2.0.3",
+    "yoke-wire": "2.0.4",
     "fast-sha256": "1.3.0",
     "hast-util-to-jsx-runtime": "^2.3.6",
     "highlight.js": "^11.11.1",
