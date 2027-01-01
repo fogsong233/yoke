@@ -3,6 +3,7 @@ import { existsSync } from "node:fs";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { surfaceCaptureProfiles, type SurfaceLease } from "yoke-wire/protocol/surface";
 import { desktopAction, DesktopDriver } from "../../src/desktop/driver";
+import { fitStreamDimensions } from "../../src/desktop/video";
 import { ProcessDesktop, type NativeReply, type NativeRequest } from "../../src/desktop/native";
 import { SurfaceManager, type SurfaceActionContext } from "../../src/surface/manager";
 
@@ -227,6 +228,15 @@ describe("DesktopDriver", () => {
       { op: "click", x: 4, y: 5, button: "left" },
       { op: "scroll", x: 5, y: 6, dx: 0, dy: -100 },
     ]);
+  });
+
+  it("caps 4K desktop stream dimensions by route while preserving aspect ratio and even edges", () => {
+    expect(fitStreamDimensions(3840, 2160, 1920)).toEqual({ width: 1920, height: 1080 });
+    expect(fitStreamDimensions(3840, 2160, 1280)).toEqual({ width: 1280, height: 720 });
+    expect(fitStreamDimensions(1920, 1080, 1920)).toEqual({ width: 1920, height: 1080 });
+    expect(fitStreamDimensions(3200, 2000, 1920)).toEqual({ width: 1920, height: 1200 });
+    expect(fitStreamDimensions(1080, 2400, 1920)).toEqual({ width: 864, height: 1920 });
+    expect(fitStreamDimensions(1281, 721, 1920)).toEqual({ width: 1280, height: 720 });
   });
 
   it("rechecks the grant after waiting behind a slow capture", async () => {

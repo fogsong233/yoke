@@ -8,6 +8,26 @@ import {
 import type { BlockChannel } from "yoke-wire/transport/peer";
 import type { DesktopDriver } from "./driver";
 
+const STREAM_BOUNDS = {
+  direct: { maxEdge: 1920, fps: 30 },
+  relay: { maxEdge: 1280, fps: 30 },
+} as const;
+
+export function fitStreamDimensions(width: number, height: number, maxEdge: number) {
+  const longEdge = Math.max(width, height);
+  if (longEdge <= maxEdge) {
+    return {
+      width: Math.max(2, width & ~1),
+      height: Math.max(2, height & ~1),
+    };
+  }
+  const scale = maxEdge / longEdge;
+  return {
+    width: Math.max(2, Math.round((width * scale) / 2) * 2),
+    height: Math.max(2, Math.round((height * scale) / 2) * 2),
+  };
+}
+
 let sequence = 0;
 export class DesktopVideo {
   constructor(private readonly getDriver: (signal: AbortSignal) => Promise<DesktopDriver>) {}
@@ -25,7 +45,12 @@ export class DesktopVideo {
     if (offer.type !== "offer") throw Error("Missing desktop video offer");
     const driver = await this.getDriver(signal);
     const route = link.peer.route;
-    const { width, height } = driver.size;
+    const bounds = STREAM_BOUNDS[route];
+    const { width, height } = fitStreamDimensions(
+      driver.size.width,
+      driver.size.height,
+      bounds.maxEdge,
+    );
     const sdp = await driver.negotiate(
       ++sequence,
       {
@@ -34,6 +59,7 @@ export class DesktopVideo {
         sdp: offer.sdp,
         width,
         height,
+        fps: bounds.fps,
       },
       signal,
     );

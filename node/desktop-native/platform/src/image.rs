@@ -4,6 +4,11 @@ use fast_image_resize::{
     FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer,
 };
 use jpeg_encoder::{ColorType, Encoder};
+use std::cell::RefCell;
+
+thread_local! {
+    static RESIZER: RefCell<Resizer> = RefCell::new(Resizer::new());
+}
 
 const INVALID: &str = "Invalid desktop image";
 const MAX_JPEG: usize = 254 * 1024;
@@ -27,8 +32,8 @@ fn scale(pixels: &[u8], (w, h): Size, (width, height): Size) -> Result<Vec<u8>> 
     let options = ResizeOptions::new()
         .resize_alg(ResizeAlg::Interpolation(FilterType::Bilinear))
         .use_alpha(false);
-    Resizer::new()
-        .resize(&source, &mut dest, &options)
+    RESIZER
+        .with(|resizer| resizer.borrow_mut().resize(&source, &mut dest, &options))
         .map_err(|_| INVALID)?;
     Ok(dest.into_vec())
 }

@@ -32,7 +32,7 @@ impl Rate {
             self.lowest_rtt = Some(self.lowest_rtt.map_or(rtt, |lowest| lowest.min(rtt)));
         }
         let queued = self.lowest_rtt.zip(rtt).is_some_and(|(lowest, current)| {
-            current - lowest > lowest / 2 + 2_184 // 33 ms in RTCP units
+            current - lowest > lowest / 2 + 3_932 // ~60 ms jitter tolerance in RTCP units
         });
         // RTCP fraction_lost is an unsigned fraction in units of 1/256.
         if lost >= 13 || queued {
@@ -47,8 +47,9 @@ impl Rate {
         // prediction chain. Smooth individual keyframes over the sample window.
         self.average_bits = (self.average_bits * 7 + bytes * 8) / 8;
         let budget = self.target.min(self.estimate) as f64 * 1000.;
+        // Cap cadence backoff to 120 ms (~8+ fps) so transient spikes never freeze the stream at 1 fps.
         work.max(refresh).max(Duration::from_secs_f64(
-            (self.average_bits as f64 / budget).min(1.0),
+            (self.average_bits as f64 / budget).min(0.12),
         ))
     }
 

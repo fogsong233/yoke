@@ -56,7 +56,14 @@ impl Duplication {
                     Some(&mut context),
                 )?;
                 let device = device.ok_or_else(Error::empty)?;
-                let source = output.cast::<IDXGIOutput1>()?.DuplicateOutput(&device)?;
+                // Prefer IDXGIOutput5::DuplicateOutput1 requesting BGRA8 so Windows 10/11 HDR
+                // displays hardware-tonemap on the GPU instead of delivering FP16 and falling back to CPU GDI.
+                let source = output
+                    .cast::<IDXGIOutput5>()
+                    .and_then(|out5| {
+                        out5.DuplicateOutput1(&device, 0, &[DXGI_FORMAT_B8G8R8A8_UNORM])
+                    })
+                    .or_else(|_| output.cast::<IDXGIOutput1>()?.DuplicateOutput(&device))?;
                 let desc = D3D11_TEXTURE2D_DESC {
                     Width: w,
                     Height: h,

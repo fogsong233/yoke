@@ -42,13 +42,19 @@ impl Codec {
                 "-profile:v",
                 "baseline",
                 "-preset",
-                "p3",
+                "p1",
                 "-tune",
                 "ull",
                 "-zerolatency",
                 "1",
                 "-delay",
                 "0",
+                "-multipass",
+                "disabled",
+                "-spatial-aq",
+                "0",
+                "-no-scenecut",
+                "1",
                 "-rc",
                 "cbr",
             ],
@@ -108,6 +114,12 @@ impl Codec {
                 "ultrafast",
                 "-tune",
                 "zerolatency",
+                "-rc-lookahead",
+                "0",
+                "-sync-lookahead",
+                "0",
+                "-sliced-threads",
+                "1",
                 "-threads",
                 "2",
             ],
@@ -245,6 +257,10 @@ impl Encoder {
                 "-loglevel",
                 "quiet",
                 "-nostdin",
+                "-fflags",
+                "+nobuffer+flush_packets",
+                "-flags",
+                "low_delay",
                 "-probesize",
                 "32",
                 "-analyzeduration",
@@ -272,11 +288,12 @@ impl Encoder {
         let mut child = cmd
             .args(codec.options())
             // Frame zero is the local warm-up probe, never part of the stream.
+            // Keep GOP long (~5s) to prevent periodic keyframe bitrate spikes; decoder loss triggers PLI/FIR recovery.
             .args(["-force_key_frames", "expr:eq(n,1)"])
             .arg("-g")
-            .arg(video.fps.div_ceil(2).to_string())
+            .arg((video.fps.saturating_mul(5)).max(120).to_string())
             .args(["-bf", "0", "-b:v", &rate, "-maxrate", &rate, "-bufsize"])
-            .arg(format!("{}k", (kbps * 2 / video.fps).max(1)))
+            .arg(format!("{}k", (kbps * 3 / (video.fps * 2).max(1)).max(16)))
             .args([
                 "-f",
                 "tee",
