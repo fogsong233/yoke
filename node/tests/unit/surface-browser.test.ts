@@ -417,6 +417,10 @@ describe("BrowserDriver", () => {
   it("dispatches pointer, scroll, keyboard, text, and navigation input without bringing the page forward", async () => {
     const { driver, cdp, operation } = await fixture();
     await driver.humanInput({ type: "click", button: "right", x: 12, y: 5 }, operation);
+    await driver.humanInput(
+      { type: "click", button: "left", x: 15, y: 6, modifiers: ["Control"] },
+      operation,
+    );
     await driver.humanInput({ type: "move", x: 14, y: 5 }, operation);
     await driver.humanInput(
       { type: "key", key: "A", code: "KeyA", modifiers: ["Shift", "Control"] },
@@ -424,6 +428,10 @@ describe("BrowserDriver", () => {
     );
     await driver.humanInput({ type: "text", text: "登录" }, operation);
     await driver.execute({ type: "scroll", deltaX: 4, deltaY: 60 }, operation);
+    await driver.humanInput(
+      { type: "scroll", x: 15, y: 6, deltaX: 0, deltaY: -120, modifiers: ["Control"] },
+      operation,
+    );
     await driver.humanInput({ type: "nav", action: "back" }, operation);
     expect(
       cdp.commands
@@ -440,6 +448,14 @@ describe("BrowserDriver", () => {
         "Input.dispatchMouseEvent",
         { type: "mouseReleased", button: "right", clickCount: 1, x: 12, y: 5 },
       ],
+      [
+        "Input.dispatchMouseEvent",
+        { type: "mousePressed", button: "left", clickCount: 1, x: 15, y: 6, modifiers: 2 },
+      ],
+      [
+        "Input.dispatchMouseEvent",
+        { type: "mouseReleased", button: "left", clickCount: 1, x: 15, y: 6, modifiers: 2 },
+      ],
       ["Input.dispatchMouseEvent", { type: "mouseMoved", x: 14, y: 5 }],
       [
         "Input.dispatchKeyEvent",
@@ -451,6 +467,10 @@ describe("BrowserDriver", () => {
       ],
       ["Input.insertText", { text: "登录" }],
       ["Input.dispatchMouseEvent", { type: "mouseWheel", deltaX: 4, deltaY: 60, x: 640, y: 360 }],
+      [
+        "Input.dispatchMouseEvent",
+        { type: "mouseWheel", deltaX: 0, deltaY: -120, x: 15, y: 6, modifiers: 2 },
+      ],
       ["Page.navigateToHistoryEntry", { entryId: 4 }],
     ]);
     expect(cdp.commands.map(([method]) => method)).not.toContain("Page.bringToFront");

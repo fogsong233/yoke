@@ -269,6 +269,20 @@ impl Input for X11 {
         )
     }
 
+    fn modifier(&mut self, m: Modifier, pressed: bool) -> Result<()> {
+        let (code, _) = self.lookup(modifier(&m))?;
+        self.event(
+            if pressed {
+                KEY_PRESS_EVENT
+            } else {
+                KEY_RELEASE_EVENT
+            },
+            code,
+            0,
+            0,
+        )
+    }
+
     fn scroll(&mut self, dx: f64, dy: f64) -> Result<()> {
         for (delta, code) in [
             (dy, if dy < 0. { 4 } else { 5 }),

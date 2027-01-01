@@ -104,6 +104,9 @@ impl Input for Linux {
     fn button(&mut self, button: Button, pressed: bool) -> Result<()> {
         self.device.button(button, pressed)
     }
+    fn modifier(&mut self, modifier: Modifier, pressed: bool) -> Result<()> {
+        self.device.modifier(modifier, pressed)
+    }
     fn scroll(&mut self, dx: f64, dy: f64) -> Result<()> {
         self.device.scroll(dx, dy)
     }

@@ -964,12 +964,20 @@ export class BrowserDriver implements SurfaceDriver<BrowserAction, BrowserSnapsh
     return { input, rect, label };
   }
 
+  private modifierBits(modifiers?: string[]) {
+    return ["Alt", "Control", "Meta", "Shift"].reduce(
+      (bits, name, index) => (modifiers?.includes(name) ? bits | (1 << index) : bits),
+      0,
+    );
+  }
+
   private async pointerClick(
     input: Extract<SurfaceHumanInput, { type: "click" }>,
     operation: SurfaceOperation,
   ) {
     const { x, y, button = "left" } = input;
-    const click = { x, y, button, clickCount: 1 };
+    const modifiers = this.modifierBits(input.modifiers);
+    const click = { x, y, button, clickCount: 1, ...(modifiers && { modifiers }) };
     await this.pressAndRelease(
       "Input.dispatchMouseEvent",
       { type: "mousePressed", ...click },
@@ -1017,7 +1025,8 @@ export class BrowserDriver implements SurfaceDriver<BrowserAction, BrowserSnapsh
           operation,
         );
         return;
-      case "scroll":
+      case "scroll": {
+        const modifiers = this.modifierBits(input.modifiers);
         await this.send(
           "Input.dispatchMouseEvent",
           {
@@ -1026,10 +1035,12 @@ export class BrowserDriver implements SurfaceDriver<BrowserAction, BrowserSnapsh
             y: input.y,
             deltaX: input.deltaX,
             deltaY: input.deltaY,
+            ...(modifiers && { modifiers }),
           },
           operation,
         );
         return;
+      }
       case "text":
         await this.send("Input.insertText", { text: input.text }, operation);
         return;
@@ -1049,13 +1060,15 @@ export class BrowserDriver implements SurfaceDriver<BrowserAction, BrowserSnapsh
     operation: SurfaceOperation,
   ) {
     const { x1, y1, x2, y2, durationMs = 240 } = input;
+    const modifiers = this.modifierBits(input.modifiers);
+    const mods = modifiers ? { modifiers } : {};
     operation.check();
     let released = false;
     try {
       // Chromium latches the click count on press, even when the pointer is captured.
       await this.send(
         "Input.dispatchMouseEvent",
-        { type: "mousePressed", x: x1, y: y1, button: "left", buttons: 1, clickCount: 0 },
+        { type: "mousePressed", x: x1, y: y1, button: "left", buttons: 1, clickCount: 0, ...mods },
         operation,
       );
       const steps = Math.ceil(durationMs / 40);
@@ -1069,6 +1082,7 @@ export class BrowserDriver implements SurfaceDriver<BrowserAction, BrowserSnapsh
             y: y1 + ((y2 - y1) * i) / steps,
             button: "left",
             buttons: 1,
+            ...mods,
           },
           operation,
         );
@@ -1081,6 +1095,7 @@ export class BrowserDriver implements SurfaceDriver<BrowserAction, BrowserSnapsh
         button: "left",
         buttons: 0,
         clickCount: 0,
+        ...mods,
       });
       released = true;
       operation.check();
@@ -1110,10 +1125,7 @@ export class BrowserDriver implements SurfaceDriver<BrowserAction, BrowserSnapsh
     operation: SurfaceOperation,
   ) {
     const { key, code } = input;
-    const modifiers = ["Alt", "Control", "Meta", "Shift"].reduce(
-      (bits, name, index) => (input.modifiers?.includes(name) ? bits | (1 << index) : bits),
-      0,
-    );
+    const modifiers = this.modifierBits(input.modifiers);
     const named: Record<string, number> = {
       Enter: 13,
       Tab: 9,

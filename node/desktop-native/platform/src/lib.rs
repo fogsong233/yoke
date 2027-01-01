@@ -67,18 +67,24 @@ pub enum Request {
     Down {
         x: u32,
         y: u32,
+        #[serde(default)]
+        modifiers: Vec<Modifier>,
     },
     Up,
     Click {
         x: u32,
         y: u32,
         button: Button,
+        #[serde(default)]
+        modifiers: Vec<Modifier>,
     },
     Scroll {
         x: u32,
         y: u32,
         dx: f64,
         dy: f64,
+        #[serde(default)]
+        modifiers: Vec<Modifier>,
     },
     Text {
         text: String,
@@ -157,6 +163,7 @@ trait Input {
     fn active(&mut self) -> bool;
     fn move_to(&mut self, x: u32, y: u32) -> Result<()>;
     fn button(&mut self, button: Button, pressed: bool) -> Result<()>;
+    fn modifier(&mut self, modifier: Modifier, pressed: bool) -> Result<()>;
     fn scroll(&mut self, dx: f64, dy: f64) -> Result<()>;
     fn key(&mut self, key: &str, modifiers: &[Modifier]) -> Result<()>;
     fn text(&mut self, text: &str) -> Result<()>;
@@ -166,44 +173,73 @@ struct Controller<I: Input> {
     input: I,
     size: Size,
     pressed: Option<Button>,
+    held_modifiers: Vec<Modifier>,
 }
 
 impl<I: Input> Controller<I> {
-    fn release(&mut self) -> Result<()> {
-        if let Some(button) = self.pressed {
-            self.input.button(button, false)?;
-            self.pressed = None;
+    fn press_modifiers(&mut self, modifiers: &[Modifier]) -> Result<()> {
+        for &m in modifiers {
+            if !self.held_modifiers.contains(&m) {
+                self.input.modifier(m, true)?;
+                self.held_modifiers.push(m);
+            }
         }
         Ok(())
     }
 
+    fn release(&mut self) -> Result<()> {
+        let mut result = Ok(());
+        if let Some(button) = self.pressed {
+            match self.input.button(button, false) {
+                Ok(()) => self.pressed = None,
+                Err(err) => result = result.and(Err(err)),
+            }
+        }
+        let mut remaining = Vec::new();
+        while let Some(m) = self.held_modifiers.pop() {
+            if let Err(err) = self.input.modifier(m, false) {
+                remaining.push(m);
+                result = result.and(Err(err));
+            }
+        }
+        remaining.reverse();
+        self.held_modifiers = remaining;
+        result
+    }
+
     fn apply(&mut self, request: Request) -> Result<()> {
         use Request::*;
-        match request {
+        match &request {
             Size => return Ok(()),
             Up => return self.release(),
             Key { key, modifiers } if key.len() <= 64 && modifiers.len() <= 4 => {
-                return self.input.key(&key, &modifiers);
+                return self.input.key(key, modifiers);
             }
-            Text { text } if text.chars().count() <= 16 => return self.input.text(&text),
-            Scroll { dx, dy, .. } if !(dx.abs() <= 32768. && dy.abs() <= 32768.) => {
+            Text { text } if text.chars().count() <= 16 => return self.input.text(text),
+            Scroll {
+                dx, dy, modifiers, ..
+            } if !(dx.abs() <= 32768. && dy.abs() <= 32768.) || modifiers.len() > 4 => {
                 return Err("Invalid scroll delta".into());
             }
-            Move { x, y } | Down { x, y } | Click { x, y, .. } | Scroll { x, y, .. }
-                if x < self.size.0 && y < self.size.1 =>
+            Down { modifiers, .. } | Click { modifiers, .. } if modifiers.len() > 4 => {
+                return Err("Invalid desktop input".into());
+            }
+            Move { x, y } | Down { x, y, .. } | Click { x, y, .. } | Scroll { x, y, .. }
+                if *x < self.size.0 && *y < self.size.1 =>
             {
-                self.input.move_to(x, y)?
+                self.input.move_to(*x, *y)?
             }
             _ => return Err("Invalid desktop input".into()),
         }
         match request {
-            Down { .. } | Click { .. } => {
+            Down { modifiers, .. } | Click { modifiers, .. } => {
                 self.release()?;
                 let button = if let Click { button, .. } = request {
                     button
                 } else {
                     Button::Left
                 };
+                self.press_modifiers(&modifiers)?;
                 self.input.button(button, true)?;
                 self.pressed = Some(button);
                 if matches!(request, Click { .. }) {
@@ -211,7 +247,19 @@ impl<I: Input> Controller<I> {
                 }
                 Ok(())
             }
-            Scroll { dx, dy, .. } => self.input.scroll(dx, dy),
+            Scroll {
+                dx, dy, modifiers, ..
+            } => {
+                if !modifiers.is_empty() {
+                    self.release()?;
+                    self.press_modifiers(&modifiers)?;
+                    let scrolled = self.input.scroll(dx, dy);
+                    let released = self.release();
+                    scrolled.and(released)
+                } else {
+                    self.input.scroll(dx, dy)
+                }
+            }
             _ => Ok(()),
         }
     }
@@ -269,6 +317,7 @@ pub fn open(stop: Arc<AtomicBool>) -> Result<Desktop> {
                     input,
                     size,
                     pressed: None,
+                    held_modifiers: Vec::new(),
                 };
                 if ready.send(Ok((size, capture))).is_ok() {
                     controller.run(rx, &signal);
@@ -338,7 +387,10 @@ impl Desktop {
         match request {
             Request::Size => {
                 let (width, height) = self.size()?;
-                Ok((json!({ "width": width, "height": height }), vec![]))
+                Ok((
+                    json!({ "width": width, "height": height, "pointerModifiers": true }),
+                    vec![],
+                ))
             }
             Request::Capture {
                 max_width,

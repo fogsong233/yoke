@@ -16,7 +16,10 @@ afterEach(async () => {
   vi.unstubAllEnvs();
 });
 
-function fixture(hook?: (request: NativeRequest) => Promise<void> | void) {
+function fixture(
+  hook?: (request: NativeRequest) => Promise<void> | void,
+  { pointerModifiers = true }: { pointerModifiers?: boolean } = {},
+) {
   const sent: NativeRequest[] = [];
   const lifetime = new AbortController();
   const onEmergencyStop = vi.fn();
@@ -37,7 +40,13 @@ function fixture(hook?: (request: NativeRequest) => Promise<void> | void) {
             header: { width: 640, height: 360, ...(command.semantics && { elements: [element] }) },
             data: jpeg,
           };
-        return { header: command.op === "size" ? size : {}, data: Buffer.alloc(0) };
+        return {
+          header:
+            command.op === "size"
+              ? { ...size, ...(pointerModifiers && { pointerModifiers: true }) }
+              : {},
+          data: Buffer.alloc(0),
+        };
       },
       close,
     };
@@ -179,19 +188,45 @@ describe("DesktopDriver", () => {
     const driver = await open();
     const op = operation();
     await driver.humanInput({ type: "click", x: 2.9, y: 3.1, button: "right" }, op);
+    await driver.humanInput(
+      { type: "click", x: 4, y: 5, button: "left", modifiers: ["Control", "Control"] },
+      op,
+    );
     await driver.humanInput({ type: "key", key: "x", modifiers: ["Control", "Control"] }, op);
     await driver.humanInput({ type: "nav", action: "back" }, op);
-    await driver.humanInput({ type: "scroll", x: 5, y: 6, deltaX: 9, deltaY: -100 }, op);
+    await driver.humanInput(
+      { type: "scroll", x: 5, y: 6, deltaX: 9, deltaY: -100, modifiers: ["Control"] },
+      op,
+    );
     await driver.execute({ type: "text", text: "abcdefghijklmn😀z\r\n漢字" }, op);
     expect(sent.slice(1)).toEqual([
       { op: "click", x: 2, y: 3, button: "right" },
+      { op: "click", x: 4, y: 5, button: "left", modifiers: ["Control"] },
       { op: "key", key: "x", modifiers: ["Control"] },
       { op: "key", key: "ArrowLeft", modifiers: ["Alt"] },
-      { op: "scroll", x: 5, y: 6, dx: 9, dy: -100 },
+      { op: "scroll", x: 5, y: 6, dx: 9, dy: -100, modifiers: ["Control"] },
       { op: "text", text: "abcdefghijklmn😀z" },
       { op: "text", text: "\n漢字" },
     ]);
     expect(op.overlay).toHaveBeenCalledExactlyOnceWith({ action: "type", label: "Type text" });
+  });
+
+  it("omits pointer modifiers when talking to an older native helper without capability", async () => {
+    const { open, sent } = fixture(undefined, { pointerModifiers: false });
+    const driver = await open();
+    const op = operation();
+    await driver.humanInput(
+      { type: "click", x: 4, y: 5, button: "left", modifiers: ["Control"] },
+      op,
+    );
+    await driver.humanInput(
+      { type: "scroll", x: 5, y: 6, deltaX: 0, deltaY: -100, modifiers: ["Control"] },
+      op,
+    );
+    expect(sent.slice(1)).toEqual([
+      { op: "click", x: 4, y: 5, button: "left" },
+      { op: "scroll", x: 5, y: 6, dx: 0, dy: -100 },
+    ]);
   });
 
   it("rechecks the grant after waiting behind a slow capture", async () => {

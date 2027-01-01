@@ -302,6 +302,18 @@ impl Input for Portal {
         )
     }
 
+    fn modifier(&mut self, m: Modifier, pressed: bool) -> Result<()> {
+        self.notify(
+            "NotifyKeyboardKeysym",
+            (
+                &self.session,
+                Options::new(),
+                modifier(&m) as i32,
+                pressed as u32,
+            ),
+        )
+    }
+
     fn scroll(&mut self, dx: f64, dy: f64) -> Result<()> {
         let options = Options::from([("finish", Value::from(true))]);
         self.notify("NotifyPointerAxis", (&self.session, options, dx, dy))

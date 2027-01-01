@@ -125,7 +125,8 @@ export type SurfaceRegion = z.infer<typeof surfaceRegion>;
 const point = { x: z.number().min(0).lt(maxDimension), y: z.number().min(0).lt(maxDimension) };
 const delta = z.number().min(-32_768).max(32_768);
 const keyName = z.string().min(1).max(64).refine(printable);
-const modifiers = ["Alt", "Control", "Meta", "Shift"];
+const inputModifier = z.enum(["Alt", "Control", "Meta", "Shift"]);
+const inputModifiers = z.array(inputModifier).max(4);
 
 function printable(s: string) {
   for (let i = 0; i < s.length; i++) {
@@ -146,6 +147,7 @@ export const humanInput = z.discriminatedUnion("type", [
     type: z.literal("click"),
     ...point,
     button: z.enum(["left", "right", "middle"]).optional(),
+    modifiers: inputModifiers.optional(),
   }),
   z.object({ type: z.literal("move"), ...point }),
   z.object({
@@ -155,17 +157,21 @@ export const humanInput = z.discriminatedUnion("type", [
     x2: point.x,
     y2: point.y,
     durationMs: z.int().min(1).max(surfaceTakeoverIdleMs).optional(),
+    modifiers: inputModifiers.optional(),
   }),
-  z.object({ type: z.literal("scroll"), ...point, deltaX: delta, deltaY: delta }),
+  z.object({
+    type: z.literal("scroll"),
+    ...point,
+    deltaX: delta,
+    deltaY: delta,
+    modifiers: inputModifiers.optional(),
+  }),
   z.object({ type: z.literal("text"), text: surfaceText }),
   z.object({
     type: z.literal("key"),
     key: keyName,
     code: keyName.optional(),
-    modifiers: z
-      .array(z.string().refine((m) => modifiers.includes(m)))
-      .max(4)
-      .optional(),
+    modifiers: inputModifiers.optional(),
   }),
   z.object({ type: z.literal("navigate"), url: z.string().min(1).max(8192) }),
   z.object({
@@ -196,7 +202,7 @@ export function sanitizeSurfaceHumanInput(value: unknown, size: SurfaceSize): Su
       !isSurfacePoint({ x: input.x2, y: input.y2 }, size))
   )
     throw Error("Swipe is outside the surface");
-  if (input.type === "key" && input.modifiers) input.modifiers = [...new Set(input.modifiers)];
+  if ("modifiers" in input && input.modifiers) input.modifiers = [...new Set(input.modifiers)];
   return input;
 }
 

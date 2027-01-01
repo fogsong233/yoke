@@ -183,6 +183,10 @@ impl Input for Windows {
         send(&[mouse(flags, 0, 0, 0)])
     }
 
+    fn modifier(&mut self, value: Modifier, pressed: bool) -> Result<()> {
+        send(&[keyboard(modifier(&value), None, !pressed)])
+    }
+
     fn scroll(&mut self, dx: f64, dy: f64) -> Result<()> {
         for (delta, flags) in [(dx, MOUSEEVENTF_HWHEEL), (-dy, MOUSEEVENTF_WHEEL)] {
             if delta != 0. {

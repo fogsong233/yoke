@@ -17,7 +17,11 @@ export interface VideoOffer {
 export const maxFrameBytes = 254 * 1024;
 const maxHeaderBytes = 128 * 1024;
 const dimension = z.int().min(1).max(16384);
-export const sizeSchema = z.object({ width: dimension, height: dimension });
+export const sizeSchema = z.object({
+  width: dimension,
+  height: dimension,
+  pointerModifiers: z.boolean().optional(),
+});
 export const frameSchema = sizeSchema.extend({
   elements: z
     .array(
@@ -44,9 +48,10 @@ export type NativeRequest =
   | { op: "video"; viewer: number; offer: VideoOffer }
   | { op: "unwatch"; viewer: number }
   | { op: "capture"; maxWidth: number; quality: number; semantics: boolean; region?: SurfaceRegion }
-  | { op: "move" | "down"; x: number; y: number }
-  | { op: "click"; x: number; y: number; button: string }
-  | { op: "scroll"; x: number; y: number; dx: number; dy: number }
+  | { op: "move"; x: number; y: number }
+  | { op: "down"; x: number; y: number; modifiers?: string[] }
+  | { op: "click"; x: number; y: number; button: string; modifiers?: string[] }
+  | { op: "scroll"; x: number; y: number; dx: number; dy: number; modifiers?: string[] }
   | { op: "key"; key: string; modifiers: string[] }
   | { op: "text"; text: string };
 export interface NativeDesktop {

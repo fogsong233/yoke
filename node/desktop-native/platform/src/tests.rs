@@ -23,7 +23,10 @@ fn desktop_is_thread_safe_and_only_typed_requests_cross_the_boundary() {
         json!({"op":"up"}),
         json!({"op":"capture","maxWidth":1440,"quality":72,"semantics":true}),
         json!({"op":"click","x":0,"y":0,"button":"middle"}),
+        json!({"op":"click","x":0,"y":0,"button":"left","modifiers":["Control"]}),
         json!({"op":"scroll","x":1,"y":2,"dx":1.5,"dy":0}),
+        json!({"op":"scroll","x":1,"y":2,"dx":0,"dy":-60,"modifiers":["Control"]}),
+        json!({"op":"down","x":1,"y":2,"modifiers":["Control"]}),
         json!({"op":"key","key":"a","modifiers":["Control"]}),
         json!({"op":"text","text":"é🧩"}),
     ] {
@@ -109,6 +112,8 @@ fn snapshots_preserve_aspect_and_bound_high_entropy_images() {
 
 struct Fake {
     events: Arc<Mutex<Vec<bool>>>,
+    modifiers: Arc<Mutex<Vec<(Modifier, bool)>>>,
+    fail_modifier_release: Arc<AtomicBool>,
     hotkey: Arc<AtomicBool>,
 }
 
@@ -126,6 +131,13 @@ impl Input for Fake {
         self.events.lock().unwrap().push(pressed);
         Ok(())
     }
+    fn modifier(&mut self, modifier: Modifier, pressed: bool) -> Result<()> {
+        if !pressed && self.fail_modifier_release.load(Ordering::Acquire) {
+            return Err("Modifier release rejected".into());
+        }
+        self.modifiers.lock().unwrap().push((modifier, pressed));
+        Ok(())
+    }
     fn scroll(&mut self, _: f64, _: f64) -> Result<()> {
         Ok(())
     }
@@ -141,11 +153,14 @@ impl Input for Fake {
 fn drag_released_on_up_error_close_and_idle_emergency_stop() {
     for emergency in [false, true] {
         let events = Arc::new(Mutex::new(vec![]));
+        let modifiers = Arc::new(Mutex::new(vec![]));
         let hotkey = Arc::new(AtomicBool::new(false));
         let stop = Arc::new(AtomicBool::new(false));
         let signal = stop.clone();
         let input = Fake {
             events: events.clone(),
+            modifiers: modifiers.clone(),
+            fail_modifier_release: Arc::new(AtomicBool::new(false)),
             hotkey: hotkey.clone(),
         };
         let (tx, rx) = mpsc::sync_channel(0);
@@ -154,6 +169,7 @@ fn drag_released_on_up_error_close_and_idle_emergency_stop() {
                 input,
                 size: (10, 10),
                 pressed: None,
+                held_modifiers: Vec::new(),
             };
             controller.run(rx, &signal);
         });
@@ -162,14 +178,45 @@ fn drag_released_on_up_error_close_and_idle_emergency_stop() {
             tx.send((request, reply)).unwrap();
             response.recv_timeout(Duration::from_secs(2)).unwrap()
         };
-        let down = || send(Request::Down { x: 1, y: 0 }).unwrap();
+        let down = || {
+            send(Request::Down {
+                x: 1,
+                y: 0,
+                modifiers: vec![],
+            })
+            .unwrap()
+        };
         assert!(send(Request::Click {
             x: 1,
             y: 0,
-            button: Button::Right
+            button: Button::Right,
+            modifiers: vec![Modifier::Control],
         })
         .is_err());
         assert!(events.lock().unwrap().is_empty());
+        assert_eq!(
+            *modifiers.lock().unwrap(),
+            [(Modifier::Control, true), (Modifier::Control, false)]
+        );
+        send(Request::Scroll {
+            x: 1,
+            y: 0,
+            dx: 0.0,
+            dy: -10.0,
+            modifiers: vec![Modifier::Control, Modifier::Shift],
+        })
+        .unwrap();
+        assert_eq!(
+            *modifiers.lock().unwrap(),
+            [
+                (Modifier::Control, true),
+                (Modifier::Control, false),
+                (Modifier::Control, true),
+                (Modifier::Shift, true),
+                (Modifier::Shift, false),
+                (Modifier::Control, false),
+            ]
+        );
         down();
         send(Request::Up).unwrap();
         send(Request::Up).unwrap();
@@ -191,4 +238,41 @@ fn drag_released_on_up_error_close_and_idle_emergency_stop() {
             [true, false, true, false, true, false]
         );
     }
+}
+
+#[test]
+fn failed_modifier_release_stops_controller_instead_of_leaking_held_key() {
+    let stop = Arc::new(AtomicBool::new(false));
+    let signal = stop.clone();
+    let input = Fake {
+        events: Arc::new(Mutex::new(vec![])),
+        modifiers: Arc::new(Mutex::new(vec![])),
+        fail_modifier_release: Arc::new(AtomicBool::new(true)),
+        hotkey: Arc::new(AtomicBool::new(false)),
+    };
+    let (tx, rx) = mpsc::sync_channel(0);
+    let worker = thread::spawn(move || {
+        let mut controller = Controller {
+            input,
+            size: (10, 10),
+            pressed: None,
+            held_modifiers: Vec::new(),
+        };
+        controller.run(rx, &signal);
+    });
+    let (reply, response) = mpsc::sync_channel(1);
+    tx.send((
+        Request::Click {
+            x: 1,
+            y: 0,
+            button: Button::Left,
+            modifiers: vec![Modifier::Control],
+        },
+        reply,
+    ))
+    .unwrap();
+    // Controller stops immediately without replying when release fails persistently.
+    assert!(response.recv_timeout(Duration::from_secs(2)).is_err());
+    worker.join().unwrap();
+    assert!(stop.load(Ordering::Acquire));
 }

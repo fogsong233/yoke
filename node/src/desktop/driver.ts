@@ -86,6 +86,7 @@ export class DesktopDriver implements SurfaceDriver<DesktopAction, DesktopSnapsh
   private constructor(
     private readonly helper: NativeDesktop,
     readonly size: SurfaceSize,
+    private readonly supportsPointerModifiers: boolean,
   ) {}
 
   static probe() {
@@ -112,7 +113,12 @@ export class DesktopDriver implements SurfaceDriver<DesktopAction, DesktopSnapsh
       const { header } = await helper.exchange({ op: "size" });
       signal?.throwIfAborted();
       if (ended) throw Error("Desktop disconnected");
-      driver = new DesktopDriver(helper, Object.freeze(sizeSchema.parse(header)));
+      const parsed = sizeSchema.parse(header);
+      driver = new DesktopDriver(
+        helper,
+        Object.freeze({ width: parsed.width, height: parsed.height }),
+        parsed.pointerModifiers === true,
+      );
       driver.cleanup = cleanup;
       return driver;
     } catch (error) {
@@ -286,6 +292,8 @@ export class DesktopDriver implements SurfaceDriver<DesktopAction, DesktopSnapsh
             x: Math.floor(input.x),
             y: Math.floor(input.y),
             button: input.button ?? "left",
+            ...(this.supportsPointerModifiers &&
+              input.modifiers?.length && { modifiers: input.modifiers }),
           },
           op,
         );
@@ -301,6 +309,8 @@ export class DesktopDriver implements SurfaceDriver<DesktopAction, DesktopSnapsh
             y: Math.floor(input.y),
             dx: input.deltaX,
             dy: input.deltaY,
+            ...(this.supportsPointerModifiers &&
+              input.modifiers?.length && { modifiers: input.modifiers }),
           },
           op,
         );
@@ -323,7 +333,16 @@ export class DesktopDriver implements SurfaceDriver<DesktopAction, DesktopSnapsh
       }
       case "swipe": {
         const duration = input.durationMs ?? 300;
-        await this.send({ op: "down", x: Math.floor(input.x1), y: Math.floor(input.y1) }, op);
+        await this.send(
+          {
+            op: "down",
+            x: Math.floor(input.x1),
+            y: Math.floor(input.y1),
+            ...(this.supportsPointerModifiers &&
+              input.modifiers?.length && { modifiers: input.modifiers }),
+          },
+          op,
+        );
         try {
           const start = performance.now();
           let t = 0;
