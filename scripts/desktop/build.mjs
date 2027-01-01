@@ -5,10 +5,11 @@ import {
   existsSync,
   mkdirSync,
   readFileSync,
+  readdirSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
-import { join, resolve } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import { build } from "esbuild";
 import { verifyNative } from "./native.mjs";
 import { checksums } from "./checksums.mjs";
@@ -27,6 +28,20 @@ const args = process.argv.slice(2);
 const npm = process.env.npm_execpath;
 const { YOKE_UPDATE_URL: endpoint, YOKE_UPDATE_PUBKEY: pubkey } = process.env;
 
+function configureGtkBundle(env) {
+  const gtk = spawnSync("pkg-config", ["--variable=libdir", "gtk+-3.0"], { encoding: "utf8" });
+  const libDir = gtk.stdout?.trim();
+  if (gtk.status !== 0 || !libDir || !existsSync(libDir)) return;
+
+  // On Ubuntu 24.04 the module query tool lives in the GTK library package directory.
+  const helperDir = readdirSync(libDir, { withFileTypes: true })
+    .filter((entry) => entry.isDirectory())
+    .map((entry) => join(libDir, entry.name))
+    .find((directory) => existsSync(join(directory, "gtk-query-immodules-3.0")));
+  if (helperDir) env.PATH = [env.PATH, helperDir].filter(Boolean).join(delimiter);
+  env.LD_GTK_LIBRARY_PATH ??= libDir;
+}
+
 function run(script, ...args) {
   const env = windows
     ? process.env
@@ -35,6 +50,7 @@ function run(script, ...args) {
         NO_STRIP: process.env.NO_STRIP ?? "true",
         APPIMAGE_EXTRACT_AND_RUN: process.env.APPIMAGE_EXTRACT_AND_RUN ?? "1",
       };
+  if (!windows && script === cli && args[0] === "build") configureGtkBundle(env);
   const result = spawnSync(process.execPath, [script, ...args], {
     stdio: "inherit",
     cwd: desktop,
