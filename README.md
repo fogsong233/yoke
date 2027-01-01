@@ -101,4 +101,4 @@ Use `npm run build:node` for an execution node, `npm run build:server` for a cen
 
 ## License
 
-[Apache License 2.0](LICENSE).
+[GNU General Public License v3.0](LICENSE).

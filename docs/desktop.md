@@ -56,7 +56,7 @@ Windows 安装器默认位于 `frontend/desktop/src-tauri/target/release/bundle/
 
 正式构建会校验 `native-manifest.json` 中的平台、版本、发布模式和随包文件的 SHA-256，完成后在 `bundle/SHA256SUMS` 写入安装包摘要。在 `bundle` 下运行 `sha256sum -c SHA256SUMS`，或用 PowerShell 的 `Get-FileHash` 逐个核对。摘要用于检查文件完整性，发布更新还需要独立的签名。
 
-GitHub Releases 采用不含空格的平台安装包名。Windows 的媒体文件位于 `runtime/bin/gstreamer`，包含核心库、插件扫描器、D3D11/D3D12、硬编码、H.264 解析和 RTP/WebRTC/ICE/DTLS/SRTP 插件及其依赖。Windows 软件编码使用系统 Media Foundation。自行安装 x264 插件后，可通过 `GST_PLUGIN_PATH_1_0` 指向插件目录。Windows 发布构建从 Visual Studio 取用应用本地 VC++ CRT，独立 SDK 环境可通过 `YOKE_VC_REDIST` 指定官方 CRT 文件目录。[GStreamer 下载与构建](https://gstreamer.freedesktop.org/download/) [Microsoft VC++ 文件分发](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files)
+GitHub Releases 采用不含空格的平台安装包名。Windows 的媒体文件位于 `runtime/bin/gstreamer`，包含核心库、插件扫描器、D3D11/D3D12、硬编码、x264/Media Foundation 软件编码、H.264 解析和 RTP/WebRTC/ICE/DTLS/SRTP 插件及其依赖。Windows 发布构建从 Visual Studio 取用应用本地 VC++ CRT，独立 SDK 环境可通过 `YOKE_VC_REDIST` 指定官方 CRT 文件目录。[GStreamer 下载与构建](https://gstreamer.freedesktop.org/download/) [Microsoft VC++ 文件分发](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files)
 
 Linux 媒体辅助程序使用 GStreamer 1.24 以上版本，发布构建基于 Ubuntu 24.04。`.deb` 通过发行版安装媒体依赖。AppImage 与便携节点使用以下命令准备媒体插件。
 

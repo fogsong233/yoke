@@ -101,4 +101,4 @@ npm run build
 
 ## 许可证
 
-[Apache License 2.0](LICENSE)。
+[GNU 通用公共许可证 v3.0（GPL-3.0-or-later）](LICENSE)。

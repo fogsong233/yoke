@@ -26,6 +26,7 @@ const windowsPlugins = [
   "amfcodec",
   "qsv",
   "mediafoundation",
+  "x264",
   "videoconvertscale",
   "videoparsersbad",
   "rtp",
@@ -185,6 +186,7 @@ export function stageWindowsRuntime(sdk, folder, helper, { release = false } = {
     "orc",
     "pcre2",
     "proxy-libintl",
+    "x264",
     "zlib",
   ]) {
     cpSync(join(sdk, "share", "licenses", component), join(folder, "licenses", component), {
