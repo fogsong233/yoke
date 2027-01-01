@@ -14,6 +14,7 @@ import fogsong.yoke.control.LeasePermit
 import fogsong.yoke.control.PROMPT_TIMEOUT_MS
 import fogsong.yoke.control.PendingAiConsent
 import fogsong.yoke.control.ScreenPromptActivity
+import fogsong.yoke.control.ShizukuBridge
 import fogsong.yoke.core.CenterAddress
 import fogsong.yoke.core.CenterCall
 import fogsong.yoke.core.CenterConfig
@@ -209,6 +210,9 @@ internal class AndroidNodeService(
     private val busy get() = sessions.busy || execution.busy
     private var trustCenterControl = false
     private var shareSystemAudio = false
+    private var allowAgentControlSelf = false
+    private var shizukuKeepAlive = false
+    private var lastShizukuRestoreMs = 0L
     private var quota: JSONObject? = null
     private lateinit var connectivity: ConnectivityManager
     private lateinit var power: PowerManager
@@ -311,6 +315,9 @@ internal class AndroidNodeService(
         store = NodeStore(this)
         trustCenterControl = store.trustCenterControl()
         shareSystemAudio = store.shareSystemAudio()
+        allowAgentControlSelf = store.allowAgentControlSelf()
+        shizukuKeepAlive = store.shizukuKeepAlive()
+        ArteamAccessibilityService.allowSelfControl = allowAgentControlSelf
         centerConfig = store.centerConfig() ?: CenterConfig(
             getSharedPreferences("settings", MODE_PRIVATE).getString("center", null)?.let(CenterAddress::parse),
             store.hostId(), Build.MODEL.take(80).ifBlank { "Android" }, "",
@@ -452,9 +459,15 @@ internal class AndroidNodeService(
                 aiControl.reset("Android accessibility was disabled")
                 leases.revoke()
                 remote.cancelConsent("Android accessibility was disabled", reset = true)
+                if (shizukuKeepAlive && !destroyed) {
+                    maybeRestoreAccessibilityViaShizuku(force = false, reply = null)
+                }
             }
             publishState()
             publishSettings()
+        }
+        if (shizukuKeepAlive && ArteamAccessibilityService.instance == null) {
+            maybeRestoreAccessibilityViaShizuku(force = false, reply = null)
         }
         getSystemService(AppOpsManager::class.java).startWatchingMode(
             AppOpsManager.OPSTR_SYSTEM_ALERT_WINDOW, packageName, appOpsListener,
@@ -807,6 +820,23 @@ internal class AndroidNodeService(
                     aiControl.setPolicy(scope)
                     publishSettings()
                 }
+                NodeIpc.SETTINGS_SET_ALLOW_SELF_CONTROL -> {
+                    val enabled = data.getBoolean("enabled")
+                    store.setAllowAgentControlSelf(enabled)
+                    allowAgentControlSelf = enabled
+                    ArteamAccessibilityService.allowSelfControl = enabled
+                    publishSettings()
+                }
+                NodeIpc.SETTINGS_SET_SHIZUKU_KEEP_ALIVE -> {
+                    val enabled = data.getBoolean("enabled")
+                    store.setShizukuKeepAlive(enabled)
+                    shizukuKeepAlive = enabled
+                    if (enabled) maybeRestoreAccessibilityViaShizuku(force = true, reply = reply)
+                    publishSettings()
+                }
+                NodeIpc.SETTINGS_SHIZUKU_RESTORE -> {
+                    maybeRestoreAccessibilityViaShizuku(force = true, reply = reply)
+                }
                 NodeIpc.BRIDGE_STATUS -> if (client != null) {
                     if (!matchesActiveCenter(client.boundHostId, client.boundOrigin)) {
                         disconnect(client, notifyPage = true)
@@ -1018,7 +1048,29 @@ internal class AndroidNodeService(
         trustCenterControl = trustCenterControl,
         shareSystemAudio = shareSystemAudio,
         aiControlScope = aiControl.policy,
+        allowAgentControlSelf = allowAgentControlSelf,
+        shizukuKeepAlive = shizukuKeepAlive,
     )
+
+    private fun maybeRestoreAccessibilityViaShizuku(force: Boolean, reply: Messenger?) {
+        val now = SystemClock.elapsedRealtime()
+        if (!force && now - lastShizukuRestoreMs < 10_000L) return
+        lastShizukuRestoreMs = now
+        queryWorker.execute {
+            val ok = ShizukuBridge.restoreAccessibility(applicationContext)
+            main.post {
+                if (destroyed) return@post
+                if (reply != null) {
+                    nativeStatus(
+                        reply,
+                        if (ok) UiText.shizuku_accessibility_restored else UiText.shizuku_restore_failed,
+                    )
+                }
+                publishState()
+                publishSettings()
+            }
+        }
+    }
 
     private fun observeUi(reply: Messenger): UiObserver = uiObservers.getOrPut(reply.binder) {
         lateinit var observer: UiObserver

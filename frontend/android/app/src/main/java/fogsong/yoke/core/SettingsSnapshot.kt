@@ -2,6 +2,8 @@ package fogsong.yoke.core
 
 import fogsong.yoke.ArteamAccessibilityService
 import fogsong.yoke.control.AiControlScope
+import fogsong.yoke.control.ShizukuBridge
+import fogsong.yoke.control.ShizukuStatus
 import fogsong.yoke.runtime.CodexSelection
 import fogsong.yoke.runtime.CodexStatus
 
@@ -25,6 +27,8 @@ internal data class DevicePermissions(
     val projectionPending: Boolean = false,
     val audioCapture: Boolean = false,
     val accessibilityConfigured: Boolean = accessibility,
+    val shizukuStatus: ShizukuStatus = ShizukuStatus.NOT_INSTALLED,
+    val writeSecureSettings: Boolean = false,
 ) {
     fun wire(native: Boolean) = json(
         "accessibility" to accessibility,
@@ -39,6 +43,8 @@ internal data class DevicePermissions(
             put("projectionPending", projectionPending)
             put("audioCapture", audioCapture)
             put("accessibilityConfigured", accessibilityConfigured)
+            put("shizukuStatus", shizukuStatus.name)
+            put("writeSecureSettings", writeSecureSettings)
         }
     }
 
@@ -60,6 +66,8 @@ internal data class DevicePermissions(
                     Settings.Secure.getString(context.contentResolver, Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES)
                         .orEmpty().split(':').any { android.content.ComponentName.unflattenFromString(it) == component }
                 }.getOrDefault(false),
+                ShizukuBridge.status(context),
+                ShizukuBridge.hasWriteSecureSettings(context),
             )
 
         fun parse(json: JSONObject) = DevicePermissions(
@@ -73,6 +81,8 @@ internal data class DevicePermissions(
             json.optBoolean("projectionPending"),
             json.optBoolean("audioCapture"),
             json.optBoolean("accessibilityConfigured", json.optBoolean("accessibility")),
+            ShizukuStatus.parse(json.string("shizukuStatus")),
+            json.optBoolean("writeSecureSettings"),
         )
 
         private fun childProcessFlag(context: Context): Boolean? = runCatching {
@@ -95,6 +105,8 @@ internal data class SettingsSnapshot(
     val trustCenterControl: Boolean = false,
     val shareSystemAudio: Boolean = false,
     val aiControlScope: AiControlScope = AiControlScope.THIS_TURN,
+    val allowAgentControlSelf: Boolean = false,
+    val shizukuKeepAlive: Boolean = false,
 ) {
     fun wire(native: Boolean): JSONObject {
         val model = codex.catalog.resolve(selection)
@@ -112,6 +124,8 @@ internal data class SettingsSnapshot(
                 put("trustCenterControl", trustCenterControl)
                 put("shareSystemAudio", shareSystemAudio)
                 put("aiControlScope", aiControlScope.name)
+                put("allowAgentControlSelf", allowAgentControlSelf)
+                put("shizukuKeepAlive", shizukuKeepAlive)
             }
         }
     }
@@ -131,6 +145,8 @@ internal data class SettingsSnapshot(
                 value.optBoolean("trustCenterControl"),
                 value.optBoolean("shareSystemAudio"),
                 AiControlScope.parse(value.string("aiControlScope")) ?: AiControlScope.THIS_TURN,
+                value.optBoolean("allowAgentControlSelf"),
+                value.optBoolean("shizukuKeepAlive"),
             )
         }
     }

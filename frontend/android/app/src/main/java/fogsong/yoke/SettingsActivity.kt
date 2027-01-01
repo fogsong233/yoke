@@ -1,5 +1,7 @@
 package fogsong.yoke
 
+import fogsong.yoke.control.ShizukuBridge
+import fogsong.yoke.control.ShizukuStatus
 import fogsong.yoke.core.DeviceSetupGuide
 import fogsong.yoke.core.NodeIpc
 import fogsong.yoke.core.PairingDraft
@@ -175,6 +177,7 @@ import fogsong.yoke.ui.screens.permissions.PermissionPrompt
 import fogsong.yoke.ui.screens.settings.SettingsPage
 import fogsong.yoke.ui.screens.settings.SettingsRootScreen
 import fogsong.yoke.ui.screens.settings.SettingsViewModel
+import rikka.shizuku.Shizuku
 
 internal class SettingsActivity : ComponentActivity() {
     private val pairing by lazy { ViewModelProvider(this)[PairingDraft::class.java] }
@@ -200,6 +203,17 @@ internal class SettingsActivity : ComponentActivity() {
     private var binding: ServiceConnection? = null
     private val reply = Messenger(Handler(main.looper, ::receive))
     private val retryBinding = Runnable(::bindNode)
+    private val shizukuPermissionListener = Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
+        if (requestCode != ShizukuBridge.PERMISSION_REQUEST_CODE) return@OnRequestPermissionResultListener
+        val granted = grantResult == PackageManager.PERMISSION_GRANTED
+        toast(if (granted) UiText.shizuku_granted_toast else UiText.shizuku_denied_toast)
+        if (service != null) {
+            send(NodeIpc.SETTINGS_REFRESH)
+            if (granted && snapshot?.shizukuKeepAlive == true) {
+                send(NodeIpc.SETTINGS_SHIZUKU_RESTORE)
+            }
+        }
+    }
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -267,6 +281,9 @@ internal class SettingsActivity : ComponentActivity() {
                     onStopProjection = { startNode(NodeIpc.STOP_PROJECTION) },
                     onAiControlScope = { scope -> send(NodeIpc.SETTINGS_SET_AI_CONTROL_SCOPE) { putString("scope", scope.name) } },
                     onToggleTrustControl = ::toggleTrustControl,
+                    onToggleAllowSelfControl = ::toggleAllowSelfControl,
+                    onToggleShizukuKeepAlive = ::toggleShizukuKeepAlive,
+                    onShizukuAction = ::handleShizukuAction,
                     onToggleShareAudio = ::toggleShareAudio,
                     onAccessibility = guide::accessibility,
                     onOverlay = guide::overlay,
@@ -295,6 +312,7 @@ internal class SettingsActivity : ComponentActivity() {
     override fun onStart() {
         super.onStart()
         started = true
+        runCatching { Shizuku.addRequestPermissionResultListener(shizukuPermissionListener) }
         appearanceStore.reload()
         app.onActivityStarted()
         bindNode()
@@ -307,6 +325,7 @@ internal class SettingsActivity : ComponentActivity() {
 
     override fun onStop() {
         started = false
+        runCatching { Shizuku.removeRequestPermissionResultListener(shizukuPermissionListener) }
         app.onActivityStopped()
         main.removeCallbacks(retryBinding)
         if (service != null) send(NodeIpc.SETTINGS_UNSUBSCRIBE)
@@ -450,6 +469,34 @@ internal class SettingsActivity : ComponentActivity() {
 
     private fun toggleTrustControl(enabled: Boolean) {
         send(NodeIpc.SETTINGS_SET_TRUST_CONTROL) { putBoolean("enabled", enabled) }
+    }
+
+    private fun toggleAllowSelfControl(enabled: Boolean) {
+        send(NodeIpc.SETTINGS_SET_ALLOW_SELF_CONTROL) { putBoolean("enabled", enabled) }
+    }
+
+    private fun toggleShizukuKeepAlive(enabled: Boolean) {
+        if (enabled && ShizukuBridge.status(this) == ShizukuStatus.PERMISSION_REQUIRED) {
+            ShizukuBridge.requestPermission()
+        }
+        send(NodeIpc.SETTINGS_SET_SHIZUKU_KEEP_ALIVE) { putBoolean("enabled", enabled) }
+    }
+
+    private fun handleShizukuAction() {
+        when (ShizukuBridge.status(this)) {
+            ShizukuStatus.NOT_INSTALLED -> toast(UiText.shizuku_not_installed)
+            ShizukuStatus.NOT_RUNNING -> {
+                val launch = packageManager.getLaunchIntentForPackage("moe.shizuku.privileged.api")
+                if (launch != null) runCatching { startActivity(launch) }
+                else toast(UiText.shizuku_not_running)
+            }
+            ShizukuStatus.PERMISSION_REQUIRED -> {
+                if (!ShizukuBridge.requestPermission()) toast(UiText.shizuku_not_running)
+            }
+            ShizukuStatus.AUTHORIZED -> {
+                send(NodeIpc.SETTINGS_SHIZUKU_RESTORE)
+            }
+        }
     }
 
     private fun toggleShareAudio(enabled: Boolean) {

@@ -37,6 +37,9 @@ internal object NodeIpc {
     const val SETTINGS_SET_AI_CONTROL_SCOPE = 25
     const val AI_CONTROL_REVIEW = 26
     const val REMOTE_CONTROL_REVIEW = 27
+    const val SETTINGS_SET_ALLOW_SELF_CONTROL = 28
+    const val SETTINGS_SET_SHIZUKU_KEEP_ALIVE = 29
+    const val SETTINGS_SHIZUKU_RESTORE = 30
     const val LIFETIME = "lifetime"
     const val PAYLOAD_LIMIT = 196_608
 }

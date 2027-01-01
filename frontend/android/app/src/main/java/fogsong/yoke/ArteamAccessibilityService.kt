@@ -119,8 +119,11 @@ internal class ArteamAccessibilityService : AccessibilityService() {
     }
 
     fun controlWindowAllowed(fingers: List<FingerPath> = emptyList()): Boolean {
+        val selfAllowed = allowSelfControl
         val activePackage = activeWindow()?.packageName
-        if (activePackage == null || activePackage == packageName || protectedPackage(activePackage)) return false
+        if (activePackage == null || (!selfAllowed && activePackage == packageName) || protectedPackage(activePackage)) {
+            return false
+        }
         val windows = windows
         try {
             return windows.none { window ->
@@ -137,7 +140,7 @@ internal class ArteamAccessibilityService : AccessibilityService() {
                 try {
                     val owner = root?.packageName?.toString()
                     if (owner != null) protectedPackage(owner) ||
-                        (window.type == AccessibilityWindowInfo.TYPE_APPLICATION && owner == packageName)
+                        (!selfAllowed && window.type == AccessibilityWindowInfo.TYPE_APPLICATION && owner == packageName)
                     else window.type == AccessibilityWindowInfo.TYPE_SYSTEM && focused
                 } finally {
                     root?.recycle()
@@ -286,6 +289,8 @@ internal class ArteamAccessibilityService : AccessibilityService() {
         )
         private fun protectedPackage(name: String) = name in PROTECTED_PACKAGES ||
             name.endsWith(".permissioncontroller") || name.endsWith(".packageinstaller")
+
+        @Volatile var allowSelfControl: Boolean = false
 
         @Volatile var instance: ArteamAccessibilityService? = null
             private set

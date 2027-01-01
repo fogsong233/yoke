@@ -1,6 +1,7 @@
 package fogsong.yoke.ui.screens.settings
 
 import fogsong.yoke.control.AiControlScope
+import fogsong.yoke.control.ShizukuStatus
 import fogsong.yoke.core.CenterPhase
 import fogsong.yoke.core.PairingDraft
 import fogsong.yoke.core.SettingsSnapshot
@@ -225,6 +226,9 @@ internal fun SettingsRootScreen(
     onStopProjection: () -> Unit,
     onAiControlScope: (AiControlScope) -> Unit,
     onToggleTrustControl: (Boolean) -> Unit,
+    onToggleAllowSelfControl: (Boolean) -> Unit = {},
+    onToggleShizukuKeepAlive: (Boolean) -> Unit = {},
+    onShizukuAction: () -> Unit = {},
     onToggleShareAudio: (Boolean) -> Unit,
     onAccessibility: () -> Unit,
     onOverlay: () -> Unit,
@@ -280,6 +284,9 @@ internal fun SettingsRootScreen(
                 onStopProjection = onStopProjection,
                 onAiControlScope = onAiControlScope,
                 onToggleTrustControl = onToggleTrustControl,
+                onToggleAllowSelfControl = onToggleAllowSelfControl,
+                onToggleShizukuKeepAlive = onToggleShizukuKeepAlive,
+                onShizukuAction = onShizukuAction,
                 onToggleShareAudio = onToggleShareAudio,
                 onAccessibility = onAccessibility,
                 onOverlay = onOverlay,
@@ -1226,6 +1233,9 @@ private fun PermissionsSettingsPage(
     onStopProjection: () -> Unit,
     onAiControlScope: (AiControlScope) -> Unit,
     onToggleTrustControl: (Boolean) -> Unit,
+    onToggleAllowSelfControl: (Boolean) -> Unit,
+    onToggleShizukuKeepAlive: (Boolean) -> Unit,
+    onShizukuAction: () -> Unit,
     onToggleShareAudio: (Boolean) -> Unit,
     onAccessibility: () -> Unit,
     onOverlay: () -> Unit,
@@ -1300,6 +1310,17 @@ private fun PermissionsSettingsPage(
                     onCheckedChange = onToggleShareAudio,
                 )
                 SettingsDivider()
+                SettingsSwitchRow(
+                    icon = Icons.Rounded.Security,
+                    title = UiText.allow_agent_control_self,
+                    summary = if (state.allowAgentControlSelf)
+                        UiText.allow_agent_control_self_on
+                    else
+                        UiText.allow_agent_control_self_off,
+                    checked = state.allowAgentControlSelf,
+                    onCheckedChange = onToggleAllowSelfControl,
+                )
+                SettingsDivider()
                 SettingsNavRow(
                     icon = Icons.Rounded.AccessibilityNew,
                     title = UiText.accessibility_service,
@@ -1309,6 +1330,50 @@ private fun PermissionsSettingsPage(
                         else -> UiText.disabled
                     },
                     onClick = onAccessibility,
+                )
+                SettingsDivider()
+                SettingsNavRow(
+                    icon = Icons.Rounded.Tune,
+                    title = UiText.shizuku_service,
+                    summary = when {
+                        permissions.writeSecureSettings && permissions.shizukuStatus == ShizukuStatus.AUTHORIZED ->
+                            UiText.shizuku_authorized_secure
+                        permissions.shizukuStatus == ShizukuStatus.AUTHORIZED ->
+                            UiText.shizuku_authorized
+                        permissions.shizukuStatus == ShizukuStatus.PERMISSION_REQUIRED ->
+                            UiText.shizuku_permission_required
+                        permissions.shizukuStatus == ShizukuStatus.NOT_RUNNING ->
+                            UiText.shizuku_not_running
+                        else -> UiText.shizuku_not_installed
+                    },
+                    trailingBadge = when (permissions.shizukuStatus) {
+                        ShizukuStatus.PERMISSION_REQUIRED -> {
+                            {
+                                FilledTonalButton(
+                                    onClick = onShizukuAction,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                ) { Text(UiText.shizuku_authorize_action) }
+                            }
+                        }
+                        ShizukuStatus.AUTHORIZED -> {
+                            {
+                                FilledTonalButton(
+                                    onClick = onShizukuAction,
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                ) { Text(UiText.shizuku_restore_action) }
+                            }
+                        }
+                        else -> null
+                    },
+                    onClick = onShizukuAction,
+                )
+                SettingsDivider()
+                SettingsSwitchRow(
+                    icon = Icons.Rounded.Refresh,
+                    title = UiText.shizuku_keep_alive,
+                    summary = UiText.shizuku_keep_alive_summary,
+                    checked = state.shizukuKeepAlive,
+                    onCheckedChange = onToggleShizukuKeepAlive,
                 )
                 SettingsDivider()
                 SettingsNavRow(

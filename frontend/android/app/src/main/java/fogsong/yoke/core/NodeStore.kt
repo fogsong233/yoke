@@ -97,6 +97,18 @@ internal class NodeStore(context: Context, name: String = "node.db") :
         transaction { setSetting(it, "share_system_audio", enabled.toString()) }
     }
 
+    fun allowAgentControlSelf(): Boolean = setting(readableDatabase, "allow_agent_control_self") == "true"
+
+    fun setAllowAgentControlSelf(enabled: Boolean) {
+        transaction { setSetting(it, "allow_agent_control_self", enabled.toString()) }
+    }
+
+    fun shizukuKeepAlive(): Boolean = setting(readableDatabase, "shizuku_keep_alive") == "true"
+
+    fun setShizukuKeepAlive(enabled: Boolean) {
+        transaction { setSetting(it, "shizuku_keep_alive", enabled.toString()) }
+    }
+
     // Check the Center snapshot version and commit the patch under one writer lock.
     fun updateCodexSelection(change: (CodexSelection) -> CodexSelection): CodexSelection = transaction { db ->
         change(codexSelection(db)).also { setSetting(db, "codex_selection", it.wire().toString()) }
