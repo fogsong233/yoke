@@ -1,27 +1,19 @@
-mod encoder;
 mod negotiation;
-mod rate;
+#[cfg(target_os = "linux")]
+mod nice;
+mod pipeline;
+mod session;
 #[cfg(test)]
 mod tests;
 #[path = "../../../../wire/rust/src/video_size.rs"]
 mod video_size;
 
-use encoder::Encoders;
-use negotiation::Peer;
-use rate::Rate;
+pub use pipeline::Source;
 use serde::Deserialize;
-use std::future::{poll_fn, Future};
-use std::pin::pin;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::task::Poll;
-use std::time::{Duration, Instant};
-use tokio::sync::{oneshot, watch, Notify};
-use tokio::time::{sleep, timeout};
-use webrtc::media::Sample;
-use webrtc::peer_connection::peer_connection_state::RTCPeerConnectionState as State;
-use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
-use webrtc::track::track_local::track_local_static_sample::TrackLocalStaticSample;
+use std::sync::{Arc, OnceLock};
+use std::time::Duration;
+use tokio::sync::{oneshot, Notify};
 
 #[derive(Deserialize, Copy, Clone, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -50,7 +42,7 @@ pub struct Offer {
 }
 
 #[derive(Copy, Clone)]
-struct Video {
+pub(crate) struct Video {
     width: u32,
     height: u32,
     fps: u32,
@@ -73,10 +65,6 @@ impl Video {
         Ok(Self { width, height, fps })
     }
 
-    fn bytes(self) -> usize {
-        (self.width * self.height * 4) as usize
-    }
-
     fn fit_level(&mut self, level: u8) {
         (self.width, self.height) = video_size::fit(self.width, self.height, level);
         self.fps = self
@@ -90,7 +78,55 @@ impl Video {
     }
 }
 
-pub type Capture = Arc<dyn Fn(u32, u32) -> Result<Vec<u8>, String> + Send + Sync>;
+pub fn init() -> Result<(), String> {
+    static INIT: OnceLock<Result<(), String>> = OnceLock::new();
+    INIT.get_or_init(|| {
+        gst::init().map_err(|e| e.to_string())?;
+        if gst::ElementFactory::find("rtpgccbwe").is_none() {
+            gstrsrtp::plugin_register_static().map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    })
+    .clone()
+}
+
+pub fn check_runtime() -> Result<(String, Vec<String>), String> {
+    init()?;
+    for element in [
+        "webrtcbin",
+        "nicesrc",
+        "nicesink",
+        "clocksync",
+        "rtpbin",
+        "rtpfunnel",
+        "rtph264pay",
+        "capssetter",
+        "h264parse",
+        "dtlssrtpenc",
+        "dtlssrtpdec",
+        "srtpenc",
+        "srtpdec",
+        "rtpgccbwe",
+        "rtphdrexttwcc",
+    ] {
+        if gst::ElementFactory::find(element).is_none() {
+            return Err(format!("GStreamer element {element} unavailable"));
+        }
+    }
+    #[cfg(windows)]
+    let source = yoke_platform::VideoSource::PrimaryMonitor { hdr: false };
+    #[cfg(target_os = "linux")]
+    let source = yoke_platform::VideoSource::X11;
+    let mut encoders: Vec<_> = Source::Desktop(source)
+        .plans()?
+        .iter()
+        .map(|plan| plan.codec().to_string())
+        .collect();
+    encoders.sort();
+    encoders.dedup();
+    let (major, minor, patch, _) = gst::version();
+    Ok((format!("{major}.{minor}.{patch}"), encoders))
+}
 
 pub struct Cancellation {
     desktop: Arc<AtomicBool>,
@@ -116,32 +152,28 @@ impl Cancellation {
         self.viewer.load(Ordering::Acquire) || self.desktop.load(Ordering::Acquire)
     }
 
-    async fn revoked(&self) {
+    pub async fn revoked(&self) {
         while !self.stopped() {
             tokio::select! {
                 _ = self.wake.notified() => {},
-                _ = sleep(Duration::from_millis(8)) => {},
+                _ = tokio::time::sleep(Duration::from_millis(8)) => {},
             }
         }
-    }
-
-    // The track may wait for a transport lock before writing. Recheck both
-    // permissions on every poll, even before the emergency watchdog wakes.
-    async fn send_if_live<F: Future>(&self, send: F) -> Option<F::Output> {
-        let mut send = pin!(send);
-        poll_fn(|cx| {
-            if self.stopped() {
-                Poll::Ready(None)
-            } else {
-                send.as_mut().poll(cx).map(Some)
-            }
-        })
-        .await
     }
 }
 
 pub struct Stream {
     stop: Arc<Cancellation>,
+    task: Option<tokio::task::JoinHandle<()>>,
+}
+
+impl Stream {
+    pub async fn close(mut self) {
+        self.stop.revoke();
+        if let Some(task) = self.task.take() {
+            let _ = task.await;
+        }
+    }
 }
 
 impl Drop for Stream {
@@ -150,150 +182,32 @@ impl Drop for Stream {
     }
 }
 
-const RECONNECT_GRACE: Duration = Duration::from_millis(6500);
-
-async fn connected(states: &mut watch::Receiver<State>, grace: Duration) -> bool {
-    let next =
-        states.wait_for(|state| matches!(state, State::Connected | State::Failed | State::Closed));
-    matches!(timeout(grace, next).await, Ok(Ok(state)) if *state == State::Connected)
-}
-
 pub async fn answer(
     offer: Offer,
-    capture: Capture,
+    source: Source,
     stop: Arc<Cancellation>,
 ) -> Result<(Stream, String), String> {
     if stop.stopped() {
         return Err("Desktop sharing stopped".into());
     }
-    let stream = Stream { stop: stop.clone() };
-    let mut video = Video::from_offer(&offer)?;
-    let config = negotiation::config(&offer)?;
-    let remote = RTCSessionDescription::offer(offer.sdp).map_err(|_| "Invalid desktop SDP")?;
-    let mut encoders = Encoders::configured()?;
-    let peer = Peer::new(&remote, config, &mut video).await?;
-    let (changes, mut states) = watch::channel(peer.connection.connection_state());
-    peer.connection
-        .on_peer_connection_state_change(Box::new(move |state| {
-            let _ = changes.send(state);
-            Box::pin(async {})
-        }));
-    let (send, receive) = oneshot::channel::<Result<String, String>>();
-    tokio::spawn(async move {
-        let run = async {
-            let result = timeout(Duration::from_secs(12), peer.describe(remote))
-                .await
-                .unwrap_or_else(|_| Err("Desktop media setup timed out".into()));
-            let (sdp, sender) = match result {
-                Ok(pair) => pair,
-                Err(e) => {
-                    let _ = send.send(Err(e));
-                    return;
-                }
-            };
-            if stop.stopped() || send.send(Ok(sdp)).is_err() {
-                return;
-            }
-            let rate = Mutex::new(Rate::new(video.max_kbps()));
-            let mut grace = Duration::from_secs(15);
-            while connected(&mut states, grace).await {
-                grace = RECONNECT_GRACE;
-                // Pause capture during an ICE outage. A new encoder starts the recovered
-                // connection with a keyframe, independent of any packets lost in transit.
-                tokio::select! {
-                    biased;
-                    _ = states.wait_for(|state| *state != State::Connected) => {},
-                    _ = rate::feedback(&sender, &rate) => break,
-                    _ = publish(&peer.track, video, &mut encoders, capture.clone(), &stop, &rate) => break,
-                }
-            }
-        };
-        tokio::select! {
-            biased;
-            _ = stop.revoked() => {},
-            _ = run => {},
-        }
-        stop.revoke();
-        let _ = peer.connection.close().await;
+    let (send, receive) = oneshot::channel();
+    let run_stop = stop.clone();
+    let task = tokio::spawn(async move {
+        session::run(offer, source, run_stop.clone(), send).await;
+        run_stop.revoke();
     });
-    let sdp = receive.await.map_err(|_| "Desktop sharing stopped")??;
-    if stream.stop.stopped() {
-        return Err("Desktop sharing stopped".into());
-    }
-    Ok((stream, sdp))
-}
-
-async fn publish(
-    track: &TrackLocalStaticSample,
-    requested: Video,
-    encoders: &mut Encoders,
-    capture: Capture,
-    stop: &Arc<Cancellation>,
-    rate: &Mutex<Rate>,
-) -> Result<(), String> {
-    let mut previous = None;
-    'restart: loop {
-        let mut encoder = encoders.start(requested).await?;
-        let started = Instant::now();
-        let video = requested;
-        let period = Duration::from_secs_f64(1. / video.fps as f64);
-        loop {
-            // FFmpeg's CLI cannot request an IDR from the running codec. Recover
-            // an explicitly reported decoder outage without restarting on rate changes.
-            if rate.lock().unwrap().refresh_requested(started.elapsed()) {
-                continue 'restart;
-            }
-            let start = Instant::now();
-            let source = capture.clone();
-            let revoked = stop.clone();
-            let rgba = tokio::task::spawn_blocking(move || {
-                if revoked.stopped() {
-                    return Err("Desktop sharing stopped".into());
-                }
-                source(video.width, video.height)
-            })
-            .await
-            .map_err(|e| e.to_string())??;
-            if stop.stopped() {
-                return Ok(());
-            }
-            if rgba.len() != video.bytes() {
-                return Err("Invalid RGBA frame size".into());
-            }
-            let Ok(data) = encoder.encode(&rgba).await else {
-                encoders.failed(&encoder).await;
-                continue 'restart;
-            };
-            if stop.stopped() {
-                return Ok(());
-            }
-            let cadence = {
-                let mut rate = rate.lock().unwrap();
-                if data
-                    .windows(4)
-                    .any(|nal| nal[..3] == [0, 0, 1] && nal[3] & 0x1f == 5)
-                {
-                    rate.keyframe();
-                }
-                rate.cadence(period, data.len(), start.elapsed())
-            };
-            let duration = previous
-                .replace(start)
-                .map_or(period, |last| start.duration_since(last));
-            let frame = Sample {
-                data: data.into(),
-                duration,
-                ..Default::default()
-            };
-            let sent = timeout(
-                Duration::from_millis(500),
-                stop.send_if_live(track.write_sample(&frame)),
-            )
-            .await
-            .map_err(|_| "Desktop video send timed out")?;
-            let Some(sent) = sent else { return Ok(()) };
-            sent.map_err(|e| e.to_string())?;
-            sleep(cadence.saturating_sub(start.elapsed())).await;
+    let stream = Stream {
+        stop,
+        task: Some(task),
+    };
+    match receive.await {
+        Ok(Ok(sdp)) if !stream.stop.stopped() => Ok((stream, sdp)),
+        result => {
+            stream.close().await;
+            result
+                .ok()
+                .and_then(Result::err)
+                .map_or_else(|| Err("Desktop sharing stopped".into()), Err)
         }
     }
 }

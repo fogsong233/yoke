@@ -16,6 +16,8 @@ use zbus::{
     Connection, Proxy,
 };
 
+pub use portal::PipeWireRemote;
+
 fn wait<T>(
     runtime: &Runtime,
     timeout: Duration,
@@ -120,21 +122,28 @@ impl Input for Linux {
 
 pub(crate) enum Capture {
     X11(Box<x11::Screen>),
-    Portal(pipewire::Frames),
+    Portal(pipewire::Frames, PipeWireRemote),
 }
 
 impl Capture {
     pub(crate) fn bgra(&mut self, size: Size) -> Result<&[u8]> {
         match self {
             Self::X11(screen) => screen.bgra(size),
-            Self::Portal(stream) => stream.bgra(size),
+            Self::Portal(stream, _) => stream.bgra(size),
         }
     }
 
     pub(crate) fn inspect(&self, size: Size, stop: Arc<AtomicBool>) -> Option<Inspection> {
         match self {
             Self::X11(_) => Inspection::start(move || accessibility::controls(size, stop)),
-            Self::Portal(_) => None,
+            Self::Portal(..) => None,
+        }
+    }
+
+    pub(crate) fn video_source(&self) -> crate::VideoSource {
+        match self {
+            Self::X11(_) => crate::VideoSource::X11,
+            Self::Portal(_, remote) => crate::VideoSource::PipeWire(remote.clone()),
         }
     }
 }
@@ -154,8 +163,8 @@ pub(crate) fn open() -> Result<(Size, Linux, Capture)> {
         env::var_os("WAYLAND_DISPLAY").is_some_and(|s| !s.is_empty()),
     );
     let (size, device, capture): (Size, Box<dyn Input>, Capture) = if is_wayland {
-        let (size, portal, frames) = portal::open()?;
-        (size, Box::new(portal), Capture::Portal(frames))
+        let (size, portal, frames, remote) = portal::open()?;
+        (size, Box::new(portal), Capture::Portal(frames, remote))
     } else {
         let (size, x11, screen) = x11::open()?;
         (size, Box::new(x11), Capture::X11(Box::new(screen)))

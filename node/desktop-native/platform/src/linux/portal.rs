@@ -146,7 +146,28 @@ struct Grant {
     closed: SignalStream<'static>,
     input: Proxy<'static>,
     stream: Stream,
-    fd: OwnedFd,
+    remote: PipeWireRemote,
+}
+
+#[derive(Clone)]
+pub struct PipeWireRemote {
+    cast: Proxy<'static>,
+    session: OwnedObjectPath,
+    pub node: u32,
+    pub serial: Option<u64>,
+}
+
+impl PipeWireRemote {
+    pub async fn connect(&self) -> Result<OwnedFd> {
+        // Each pipewiresrc owns a connection to the already authorized node.
+        // Duplicating a connected socket would share its protocol stream.
+        let fd: BusFd = self
+            .cast
+            .call("OpenPipeWireRemote", &(&self.session, Options::new()))
+            .await
+            .map_err(|_| DENIED)?;
+        Ok(fd.into())
+    }
 }
 
 async fn authorize() -> Result<Grant> {
@@ -170,13 +191,15 @@ async fn authorize() -> Result<Grant> {
     ask(&bus, Request::Devices(&session)).await?;
     ask(&bus, Request::Sources(&session)).await?;
     let stream = ask(&bus, Request::Start(&session)).await?.authorized()?;
-    let cast = Proxy::new(&bus, SERVICE, ROOT, CAST)
+    let cast = Proxy::new_owned(bus.clone(), SERVICE, ROOT, CAST)
         .await
         .map_err(|_| DENIED)?;
-    let fd: BusFd = cast
-        .call("OpenPipeWireRemote", &(&session, Options::new()))
-        .await
-        .map_err(|_| DENIED)?;
+    let remote = PipeWireRemote {
+        cast,
+        session: session.clone(),
+        node: stream.id,
+        serial: stream.serial,
+    };
     let input = Proxy::new_owned(bus.clone(), SERVICE, ROOT, REMOTE)
         .await
         .map_err(|_| DENIED)?;
@@ -186,7 +209,7 @@ async fn authorize() -> Result<Grant> {
         closed,
         input,
         stream,
-        fd: fd.into(),
+        remote,
     })
 }
 
@@ -202,14 +225,16 @@ pub(super) struct Portal {
     runtime: Runtime,
 }
 
-pub(super) fn open() -> Result<(Size, Portal, pipewire::Frames)> {
+pub(super) fn open() -> Result<(Size, Portal, pipewire::Frames, PipeWireRemote)> {
     let runtime = Builder::new_multi_thread()
         .worker_threads(1)
         .enable_all()
         .build()
         .map_err(|_| DENIED)?;
     let grant = wait(&runtime, Duration::from_secs(75), authorize())?;
-    let (size, pipeline, frames) = pipewire::open(grant.fd, grant.stream.id, grant.stream.serial)?;
+    let remote = grant.remote;
+    let fd = wait(&runtime, Duration::from_secs(5), remote.connect())?;
+    let (size, pipeline, frames) = pipewire::open(fd, remote.node, remote.serial)?;
     let mut portal = Portal {
         revoked: Cell::new(false),
         runtime,
@@ -224,7 +249,7 @@ pub(super) fn open() -> Result<(Size, Portal, pipewire::Frames)> {
     if !portal.active() {
         return Err(DENIED.into());
     }
-    Ok((size, portal, frames))
+    Ok((size, portal, frames, remote))
 }
 
 impl Drop for Portal {

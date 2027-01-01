@@ -1,6 +1,6 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { existsSync } from "node:fs";
-import { dirname, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { z } from "zod";
 import type { IceServer, Route } from "yoke-wire/transport/route";
 import type { SurfaceRegion } from "yoke-wire/protocol/surface";
@@ -152,7 +152,8 @@ export class ProcessDesktop implements NativeDesktop {
     this.buffer = Buffer.alloc(0);
     this.child.stdin.end();
     if (this.child.exitCode === null && this.child.signalCode === null) {
-      const kill = setTimeout(() => this.child.kill(), 1500);
+      // EOF retires the native viewers and allows TURN deallocation before exit.
+      const kill = setTimeout(() => this.child.kill(), 4000);
       kill.unref();
       void this.exited.then(() => clearTimeout(kill));
     }
@@ -170,12 +171,14 @@ export function helperPath() {
   if (configured !== undefined) return configured ? resolve(configured) : undefined;
   const runtime = dirname(process.execPath);
   const base = dirname(resolve(process.argv[1] ?? process.execPath));
-  return [
-    join(base, "bin", name),
-    join(base, "node", "bin", name),
-    join(runtime, "bin", name),
-    join(runtime, name),
-  ].find((path) => existsSync(path));
+  const folders = [join(base, "bin"), join(base, "node", "bin"), join(runtime, "bin"), runtime];
+  return folders
+    .flatMap((folder) =>
+      process.platform === "win32"
+        ? [join(folder, "gstreamer", "bin", name), join(folder, name)]
+        : [join(folder, name)],
+    )
+    .find(existsSync);
 }
 export function desktopAvailable(): boolean {
   const path = helperPath();
@@ -191,13 +194,17 @@ export function desktopAvailable(): boolean {
 export function startDesktopHelper(disconnected: (emergency: boolean) => void): NativeDesktop {
   const path = helperPath();
   if (!path || !desktopAvailable()) throw Error("Interactive desktop unavailable");
-  const ffmpeg = join(dirname(path), process.platform === "win32" ? "ffmpeg.exe" : "ffmpeg");
-  const env =
-    existsSync(ffmpeg) && !process.env.YOKE_FFMPEG
-      ? { ...process.env, YOKE_FFMPEG: ffmpeg }
-      : process.env;
-  return new ProcessDesktop(
-    spawn(path, [], { windowsHide: true, cwd: dirname(path), env }),
-    disconnected,
-  );
+  const bin = dirname(path);
+  const env = { ...process.env };
+  if (process.platform === "win32") {
+    env.PATH = [bin, process.env.PATH].filter(Boolean).join(delimiter);
+    const prefix = dirname(bin);
+    const bundled = join(prefix, "lib", "gstreamer-1.0");
+    const scanner = join(prefix, "libexec", "gstreamer-1.0", "gst-plugin-scanner.exe");
+    if (process.env.YOKE_DESKTOP_NATIVE === undefined && existsSync(scanner)) {
+      env.GST_PLUGIN_SYSTEM_PATH_1_0 = bundled;
+      env.GST_PLUGIN_SCANNER_1_0 = scanner;
+    }
+  }
+  return new ProcessDesktop(spawn(path, [], { windowsHide: true, cwd: bin, env }), disconnected);
 }

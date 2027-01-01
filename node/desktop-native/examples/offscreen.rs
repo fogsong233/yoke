@@ -1,13 +1,15 @@
-//! No display, permission prompt, global keyboard hook or OS input.
+//! The default fixture has no display or OS input. The Windows timing probe
+//! can opt into capture without opening the platform input controller.
 use serde_json::{json, Value};
 use std::sync::{
     atomic::{AtomicBool, AtomicU8, Ordering},
     Arc,
 };
-use yoke_desktop_native::{serve, Capture};
+use yoke_desktop_native::{serve, Desktop};
+use yoke_media::Source;
 use yoke_platform::Request;
-struct Pattern(AtomicU8);
-impl Capture for Pattern {
+struct Pattern(AtomicU8, Source);
+impl Pattern {
     fn frame(&self, width: u32, height: u32) -> Result<Vec<u8>, String> {
         if width != 640 || height != 360 {
             return Err("Unsupported frame".into());
@@ -21,6 +23,13 @@ impl Capture for Pattern {
         }
         Ok(data)
     }
+}
+
+impl Desktop for Pattern {
+    fn video_source(&self) -> Source {
+        self.1.clone()
+    }
+
     fn request(&self, request: Request) -> Result<(Value, Vec<u8>), String> {
         let mut data = Vec::new();
         match request {
@@ -42,5 +51,19 @@ impl Capture for Pattern {
 }
 #[tokio::main(worker_threads = 2)]
 async fn main() {
-    serve(Pattern(AtomicU8::new(0)), Arc::new(AtomicBool::new(false)));
+    let source = Source::TestPattern;
+    #[cfg(windows)]
+    let source = if std::env::args_os().nth(1).as_deref() == Some("--primary-monitor".as_ref()) {
+        let monitor = yoke_platform::primary_video_source();
+        let yoke_platform::VideoSource::PrimaryMonitor { hdr } = monitor;
+        eprintln!("[desktop-video] primary monitor HDR: {hdr}");
+        Source::Desktop(monitor)
+    } else {
+        source
+    };
+    serve(
+        Pattern(AtomicU8::new(0), source),
+        Arc::new(AtomicBool::new(false)),
+    )
+    .await;
 }

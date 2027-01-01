@@ -297,6 +297,7 @@ describe("desktop video authorization and transport", () => {
       sdp: offerSdp,
       width: 640,
       height: 480,
+      fps: 60,
     });
     await watch([second.binding]);
     await vi.waitFor(() =>

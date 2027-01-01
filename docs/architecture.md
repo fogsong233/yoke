@@ -16,7 +16,7 @@
 
 本地进程共用[配置定位](../server/local/config/storage.ts)与 [Rust 选择规则](../wire/rust/src/storage.rs)。宿主向内核传入候选位置的可用性，文件内容与凭证留在本机。桌面和安装器调用同一套[随包命令](../scripts/runtime/cli.ts)，Windows 节点管理器读取同一构建中的 `storage.js`。引导文件只含绝对路径 `config_path`。选定配置后先解析 `[storage]`，再在数据目录获取[进程锁](../server/local/platform/instance.ts)，复核路径后启动。运行期间的文件监视、设置更新和私有文件检查绑定原配置。切换目录需要停机。[迁移](../scripts/runtime/migrate.ts)锁住源和目标，校验每个文件，最后提交配置。默认卸载保留引导和数据。操作步骤见[安装指南](install.md)。
 
-[桌面控制](desktop-control.md)复用中心的画面权限与租约。中心确认观看关系后，[节点](../node/src/surface/live.ts)按观看者、连接和通道绑定媒体任务。[控制端](../frontend/webview/src/transport/desktop-video.ts)在高优先级控制通道协商单条接收视频轨。[原生程序](../node/desktop-native/)从系统采集画面，经 FFmpeg 编码后通过独立的 WebRTC 连接发送视频，连续帧不经过 Node 或 WebView 的消息桥。输入通过控制通道提交，文件和一般设备事件继续使用各自的既有通道。撤销观看会取消该观看者的媒体任务，撤销控制会让对应的输入租约失效。
+[桌面控制](desktop-control.md)复用中心的画面权限与租约。中心确认观看关系后，[节点](../node/src/surface/live.ts)按观看者、连接和通道绑定媒体任务。[控制端](../frontend/webview/src/transport/desktop-video.ts)在高优先级控制通道协商单条接收视频轨。[原生程序](../node/desktop-native/)为每名观看者建立 GStreamer 采集和编码管线，由独立的 `webrtcbin` 发送 H.264 RTP 视频。连续帧不经过 Node 或 WebView 的消息桥。输入通过控制通道提交，撤销观看会回收对应管线，撤销控制会让对应的输入租约失效。
 
 ## 按功能找代码
 

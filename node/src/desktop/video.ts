@@ -9,7 +9,7 @@ import type { BlockChannel } from "yoke-wire/transport/peer";
 import type { DesktopDriver } from "./driver";
 
 const STREAM_BOUNDS = {
-  direct: { maxEdge: 1920, fps: 30 },
+  direct: { maxEdge: 1920, fps: 60 },
   relay: { maxEdge: 1280, fps: 30 },
 } as const;
 

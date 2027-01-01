@@ -45,7 +45,7 @@ npm run build:node
 npm run build:desktop-native
 ```
 
-构建需要 Rust 1.95 或更新版本和带 libx264 的 FFmpeg。可以设置 `YOKE_FFMPEG` 指向目标系统的 FFmpeg 绝对路径。打包脚本将本机程序、FFmpeg、构建信息和 SHA-256 清单放到 `dist/node/bin/`。将该目录与 Node 产物一同部署。自定义部署可设置 `YOKE_DESKTOP_NATIVE` 指向本机可执行文件。对外发布前需核对所选编码器的分发条件。
+构建需要 Rust 1.95 或更新版本和 GStreamer 1.24 以上的开发文件。Windows 使用固定版本的 MSVC x64 SDK，Linux 使用发行版包。构建脚本把辅助程序、适用的运行时和 SHA-256 清单放在 `dist/node/bin/`，部署时保留目录结构。自定义部署可通过 `YOKE_DESKTOP_NATIVE` 指定辅助程序，使用 `--check-media` 检查依赖和编码器。[构建与校验](desktop.md#构建与校验)
 
 ### 视频协商与输入顺序
 
@@ -65,7 +65,7 @@ Android 打开独立画面时，直连控制通道有 8 秒建链预算，TURN �
 
 ### Windows
 
-使用已登录且已解锁的普通用户启动节点。Rust 驱动在主显示器上优先使用 DXGI Desktop Duplication。可用 `YOKE_DESKTOP_CAPTURE=dxgi` 要求 DXGI，或用 `gdi` 选择兼容采集。会话保持可操作且画幅未变时，默认 `auto` 可在初始化不支持、静止桌面首帧超时或 HDR 返回不兼容纹理时改用 GDI。
+使用已登录且已解锁的普通用户启动节点。视频从主显示器采集。SDR 使用 WGC 或 DXGI 和 D3D11 硬编，HDR 优先使用 D3D12 捕获及 GPU 色调映射。静态截图可用 `YOKE_DESKTOP_CAPTURE=dxgi` 固定 DXGI，或用 `gdi` 选择 GDI。默认 `auto` 可在会话有效且画幅未变时兼容回退。对 D3D11 视频设置 `dxgi` 也会固定采集接口。
 
 - 截图和坐标覆盖主显示器。鼠标、快捷键和 Unicode 文本使用 [SendInput](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-sendinput)。系统权限隔离可能阻止输入到更高权限的窗口。
 - 不支持 Windows 服务会话、断开的远程桌面、锁屏或 UAC 安全桌面。切换到不可操作的桌面或改变分辨率会停止共享。
@@ -82,7 +82,9 @@ Android 打开独立画面时，直连控制通道有 8 秒建链预算，TURN �
 需要图形会话的 D-Bus、PipeWire 以及实现 [RemoteDesktop](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.RemoteDesktop.html) 和 [ScreenCast](https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.ScreenCast.html) 的桌面 Portal 后端。Debian / Ubuntu 上安装以下组件并使用与当前桌面匹配的 Portal 后端。
 
 ```sh
-sudo apt-get install gstreamer1.0-plugins-base gstreamer1.0-pipewire xdg-desktop-portal
+sudo apt-get update
+bash scripts/desktop/install-gstreamer-linux.sh runtime
+sudo apt-get install xdg-desktop-portal
 ```
 
 - 首次打开时在目标设备上按系统提示选择一个显示器并授予键盘和指针权限。每次新建 Portal 会话都要经过系统授权，不保存恢复令牌。
@@ -91,9 +93,9 @@ sudo apt-get install gstreamer1.0-plugins-base gstreamer1.0-pipewire xdg-desktop
 
 ## 画面、坐标与性能
 
-中心确认观看后，执行端为观看者建立独立媒体任务。LAN 使用经授权的二进制 JPEG 帧流，WebRTC 使用 FFmpeg 编码的 H.264 视频轨。Direct 和 TURN 共用解码器协商上限。RTCP 的 RTT、丢包率和带宽估计与实际编码耗时共同调节采集节拍和有效吞吐，调节节拍时继续使用同一编码器。
+中心确认观看后，执行端为观看者建立独立媒体任务。LAN 使用经授权的二进制 JPEG 帧流，WebRTC 使用 GStreamer 编码的 H.264 视频轨。Direct 和 Relay 遵守同一解码器协商上限。Relay 使用 TURN 专用候选。支持 TWCC 的接收端通过 RTCP 反馈驱动 GCC 调节编码码率和发包节奏。
 
-`YOKE_DESKTOP_ENCODER` 默认 `auto`，并发探测硬件编码器，缓存可用结果，硬件不可用时回退到 libx264。选择 `hardware` 禁止软件回退，选择 `software` 跳过硬件探测。短暂掉线时暂停采集，恢复连接后发送关键帧。收到解码器的关键帧请求时恢复预测链。普通文件传输继续使用设备连接池。
+`YOKE_DESKTOP_ENCODER` 默认 `auto`，按注册能力和首帧结果选择硬编或软件编码。`hardware` 只尝试硬编，`software` 直接选择软件编码。短暂掉线时暂停采集，恢复连接后从关键帧开始。协商了 PLI 的接收端可以请求新的关键帧。[视频管线与环回](../node/desktop-native/media/README.md)
 
 画质可选自动、原画、清晰和流畅。放大或平移停稳后，控制端提交归一化可见区域和实际视口像素尺寸。执行端从原始桌面裁剪区域并编码补帧。JPEG 仍限制为 254 KiB，复杂场景会缩小输出满足大小限制。鼠标、手势和控件矩形始终映射到完整桌面的坐标，画幅代次改变时丢弃旧坐标。
 

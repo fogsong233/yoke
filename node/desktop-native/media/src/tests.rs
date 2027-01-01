@@ -1,187 +1,112 @@
 use super::*;
-use serde_json::json;
-use webrtc::peer_connection::policy::ice_transport_policy::RTCIceTransportPolicy;
+use crate::negotiation::Negotiation;
 
-fn direct() -> Offer {
-    serde_json::from_value(json!({
-        "route":"direct", "width":1080, "height":1920, "fps":30, "sdp":"",
-        "servers":[{"urls":["stun:localhost:3478"]}]
-    }))
-    .unwrap()
-}
-
-#[tokio::test]
-async fn disconnected_peer_can_recover_but_failure_and_timeout_are_terminal() {
-    let (tx, mut states) = watch::channel(State::Connected);
-    assert!(connected(&mut states, RECONNECT_GRACE).await);
-    tx.send(State::Disconnected).unwrap();
-    let reconnect = async {
-        sleep(Duration::from_millis(20)).await;
-        tx.send(State::Connecting).unwrap();
-        tokio::task::yield_now().await;
-        tx.send(State::Connected).unwrap();
-    };
-    let (resumed, ()) = tokio::join!(connected(&mut states, RECONNECT_GRACE), reconnect);
-    assert!(resumed);
-    tx.send(State::Disconnected).unwrap();
-    assert!(!connected(&mut states, Duration::from_millis(10)).await);
-    for terminal in [State::Failed, State::Closed] {
-        tx.send(terminal).unwrap();
-        let result = timeout(
-            Duration::from_millis(100),
-            connected(&mut states, RECONNECT_GRACE),
-        )
-        .await;
-        assert_eq!(result.unwrap(), false);
+fn offer() -> Offer {
+    Offer {
+        sdp: [
+            "v=0",
+            "o=- 1856493561455460190 2 IN IP4 127.0.0.1",
+            "s=-",
+            "t=0 0",
+            "m=video 9 UDP/TLS/RTP/SAVPF 97 102",
+            "c=IN IP4 0.0.0.0",
+            "a=mid:0",
+            "a=recvonly",
+            "a=rtcp-mux",
+            "a=rtpmap:97 VP8/90000",
+            "a=rtpmap:102 H264/90000",
+            "a=fmtp:102 level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f",
+            "a=rtcp-fb:102 nack",
+            "a=rtcp-fb:102 nack pli",
+            "a=rtcp-fb:102 transport-cc",
+            "a=extmap:3/recvonly http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01",
+            "a=candidate:1 1 UDP 2122260223 192.0.2.10 50724 typ host generation 0",
+            "",
+        ].join("\r\n"),
+        route: Route::Direct,
+        servers: vec![],
+        width: 3840,
+        height: 2160,
+        fps: Some(60),
     }
 }
 
-#[tokio::test]
-async fn revocation_interrupts_the_reconnect_wait() {
-    let (_tx, mut states) = watch::channel(State::Disconnected);
-    let stop = Cancellation::new(Arc::new(AtomicBool::new(false)));
-    let wait = async {
-        tokio::select! {
-            _ = stop.revoked() => {},
-            _ = connected(&mut states, RECONNECT_GRACE) => panic!("ignored revocation"),
-        }
-    };
-    let revoke = async {
-        tokio::task::yield_now().await;
-        stop.revoke();
-    };
-    let (result, ()) = tokio::join!(timeout(Duration::from_millis(250), wait), revoke);
-    result.unwrap();
+#[test]
+fn negotiates_h264_feedback_and_preserves_profile_level_limits() {
+    init().unwrap();
+    let offer = offer();
+    let mut video = Video::from_offer(&offer).unwrap();
+    let negotiated = Negotiation::new(&offer, &mut video).unwrap();
+    assert_eq!((video.width, video.height, video.fps), (1280, 720, 30));
+    assert_eq!(negotiated.payload, 102);
+    assert!(negotiated.nack);
+    assert_eq!(negotiated.twcc, Some(3));
+    let caps = negotiated.caps.structure(0).unwrap();
+    assert!(caps.get::<bool>("rtcp-fb-nack-pli").unwrap());
+    assert!(caps.get::<bool>("rtcp-fb-transport-cc").unwrap());
+    assert_eq!(caps.get::<&str>("profile-level-id").unwrap(), "42e01f");
 }
 
 #[test]
-fn relay_never_silently_uses_direct_ice() {
-    let mut offer = direct();
-    assert_eq!(
-        negotiation::config(&offer).unwrap().ice_transport_policy,
-        RTCIceTransportPolicy::All
+fn validates_both_orientations_and_rejects_invalid_requests() {
+    init().unwrap();
+    let mut offer = offer();
+    offer.width = 2160;
+    offer.height = 3840;
+    let mut video = Video::from_offer(&offer).unwrap();
+    Negotiation::new(&offer, &mut video).unwrap();
+    assert_eq!((video.width, video.height, video.fps), (720, 1280, 30));
+    offer.width = u32::MAX;
+    assert!(Video::from_offer(&offer).is_err());
+    offer.width = 2160;
+    offer.fps = Some(0);
+    assert!(Video::from_offer(&offer).is_err());
+}
+
+#[test]
+fn route_constraints_apply_to_servers_and_remote_candidates() {
+    init().unwrap();
+    let mut offer = offer();
+    let mut video = Video::from_offer(&offer).unwrap();
+    let turn = "turn:192.0.2.10:3478?transport=udp";
+    offer.servers.push(IceServer {
+        urls: vec![turn.into()],
+        username: "user".into(),
+        credential: "secret".into(),
+    });
+    assert!(
+        Negotiation::new(&offer, &mut video).is_err(),
+        "TURN in Direct"
     );
     offer.route = Route::Relay;
-    assert!(negotiation::config(&offer).is_err());
+    assert!(
+        Negotiation::new(&offer, &mut video).is_err(),
+        "host candidate in Relay"
+    );
+    offer.sdp = offer.sdp.replace("typ host", "typ relay");
+    assert!(Negotiation::new(&offer, &mut video).is_ok());
+    offer.servers[0].urls = vec!["turns:192.0.2.10?transport=udp".into()];
+    assert!(Negotiation::new(&offer, &mut video).is_err());
+    offer.servers[0].urls = vec!["stun:192.0.2.10".into()];
+    assert!(Negotiation::new(&offer, &mut video).is_err());
     offer.servers.clear();
-    assert!(negotiation::config(&offer).is_err());
-    offer.servers.push(IceServer {
-        urls: vec![
-            "turn:localhost:3478?transport=udp".into(),
-            "turns:localhost:5349?transport=tcp".into(),
-        ],
-        username: "temporary".into(),
-        credential: String::new(),
-    });
-    assert!(negotiation::config(&offer).is_err());
-    offer.servers[0].credential = "short-lived".into();
-    let config = negotiation::config(&offer).unwrap();
-    assert_eq!(config.ice_transport_policy, RTCIceTransportPolicy::Relay);
-    assert_eq!(config.ice_servers[0].urls, offer.servers[0].urls);
-    assert_eq!(config.ice_servers[0].username, "temporary");
-    assert_eq!(config.ice_servers[0].credential, "short-lived");
-    offer.route = Route::Direct;
-    assert!(negotiation::config(&offer).is_err());
-}
-
-#[test]
-fn video_bounds_cover_both_orientations_before_allocating() {
-    let mut offer = direct();
-    assert_eq!(Video::from_offer(&offer).unwrap().max_kbps(), 7776);
-    offer.route = Route::Relay;
-    assert_eq!(Video::from_offer(&offer).unwrap().fps, 30);
-    offer.width = 1280;
-    offer.height = 720;
-    assert_eq!(Video::from_offer(&offer).unwrap().fps, 30);
-    offer.fps = Some(15);
-    assert_eq!(Video::from_offer(&offer).unwrap().max_kbps(), 1728);
-    for width in [317, 1282, 16384] {
-        offer.width = width;
-        let mut output = Video::from_offer(&offer).unwrap();
-        output.fit_level(40);
-        assert!(output.width.div_ceil(16) * output.height.div_ceil(16) <= 8192);
-        assert_eq!((output.width % 2, output.height % 2), (0, 0));
-    }
-    for width in [0, 1, 16385, u32::MAX] {
-        offer.width = width;
-        assert!(Video::from_offer(&offer).is_err());
-    }
-}
-
-#[test]
-fn profile_level_caps_keep_portrait_and_landscape_aspect_ratio() {
-    for (width, height, expected) in [
-        (1920, 1980, (944, 974)),
-        (1980, 1920, (974, 944)),
-        (3841, 2161, (1280, 720)),
-    ] {
-        let mut offer = direct();
-        offer.width = width;
-        offer.height = height;
-        let mut output = Video::from_offer(&offer).unwrap();
-        output.fit_level(31);
-        assert_eq!((output.width, output.height), expected);
-        assert!((output.width * height).abs_diff(output.height * width) <= 2 * width.max(height));
-    }
-    let mut video = Video::from_offer(&direct()).unwrap();
-    video.fit_level(40);
-    assert_eq!((video.width, video.height), (1080, 1920));
-    video.fit_level(31);
-    assert_eq!((video.width, video.height), (720, 1280));
-    video.width = 1440;
-    video.height = 1080;
-    video.fit_level(31);
-    assert_eq!((video.width, video.height), (1104, 828));
+    assert!(Negotiation::new(&offer, &mut video).is_err());
 }
 
 #[tokio::test]
-async fn rejected_or_revoked_offer_never_captures_and_releases_the_viewer() {
-    for revoked in [false, true] {
-        let stop = Cancellation::new(Arc::new(AtomicBool::new(revoked)));
-        let capture = Arc::new(|_, _| panic!("unexpected capture"));
-        assert!(answer(direct(), capture, stop.clone()).await.is_err());
-        assert!(stop.stopped());
-    }
-}
-
-#[tokio::test]
-async fn cancellation_after_encode_or_during_send_suppresses_the_frame() {
-    for global in [false, true] {
-        for queued in [false, true] {
-            let emergency = Arc::new(AtomicBool::new(false));
-            let stop = Cancellation::new(emergency.clone());
-            let cancel = || {
-                if global {
-                    emergency.store(true, Ordering::Release)
-                } else {
-                    stop.revoke()
-                }
-            };
-            if !queued {
-                cancel();
-            }
-            let mut polls = 0;
-            let write = poll_fn(|cx| {
-                polls += 1;
-                if polls == 1 && queued {
-                    cancel();
-                    cx.waker().wake_by_ref();
-                    Poll::Pending
-                } else {
-                    Poll::Ready(())
-                }
-            });
-            assert_eq!(stop.send_if_live(write).await, None);
-            assert_eq!(polls, u8::from(queued));
-        }
-    }
-}
-
-#[test]
-fn dropping_a_stream_cancels_only_its_own_viewer() {
-    let emergency = Arc::new(AtomicBool::new(false));
-    let stop = Cancellation::new(emergency.clone());
-    drop(Stream { stop: stop.clone() });
+async fn revoked_and_rejected_offers_release_the_viewer() {
+    let global = Arc::new(AtomicBool::new(false));
+    let stop = Cancellation::new(global.clone());
+    let mut invalid = offer();
+    invalid.sdp.push_str("m=audio 9 UDP/TLS/RTP/SAVPF 111\r\n");
+    assert!(answer(invalid, Source::TestPattern, stop.clone())
+        .await
+        .is_err());
     assert!(stop.stopped());
-    assert!(!emergency.load(Ordering::Acquire));
+    let next = Cancellation::new(global);
+    next.revoke();
+    assert!(answer(offer(), Source::TestPattern, next.clone())
+        .await
+        .is_err());
+    assert!(next.stopped());
 }

@@ -43,18 +43,10 @@ fn desktop_is_thread_safe_and_only_typed_requests_cross_the_boundary() {
 }
 
 #[test]
-fn validates_both_source_and_output_dimensions() {
+fn validates_source_dimensions() {
     assert!(check_size(0, 480).is_err());
     assert!(check_size(16384, 16384).is_err());
     assert!(check_size(8000, 8000).is_ok());
-    assert!(image::video_size(1920, 1080).is_ok());
-    assert!(image::video_size(1080, 1920).is_ok());
-    assert!(image::video_size(1280, 720).is_ok());
-    assert!(image::video_size(1279, 720).is_err());
-    assert!(image::video_size(3840, 2160).is_ok());
-    assert!(image::video_size(7680, 4320).is_ok());
-    assert!(image::video_size(16384, 16384).is_err());
-    assert!(image::video_size(1, u32::MAX).is_err());
 }
 
 #[test]
@@ -84,14 +76,6 @@ fn crops_unscaled_4k_pixels_across_rows_and_rejects_overflow() {
         height: 2,
     };
     assert!(image::crop(&screen, (width, height), overflow).is_err());
-}
-
-#[test]
-fn video_is_packed_rgba_even_when_native_padding_is_zero() {
-    let pixels = [0, 12, 253, 0].repeat(16);
-    let rgba = image::rgba(&pixels, (4, 4), (2, 2)).unwrap();
-    assert_eq!(rgba, [253, 12, 0, 255].repeat(4));
-    assert!(image::rgba(&pixels[..60], (4, 4), (2, 2)).is_err());
 }
 
 #[test]

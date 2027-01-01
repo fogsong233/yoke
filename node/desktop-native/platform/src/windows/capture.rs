@@ -3,7 +3,7 @@ use crate::{Result, Size, UNAVAILABLE};
 use windows::{
     core::{Error, Interface},
     Win32::{
-        Foundation::{E_FAIL, E_NOINTERFACE, HMODULE},
+        Foundation::{E_FAIL, E_NOINTERFACE, HMODULE, POINT},
         Graphics::{
             Direct3D::D3D_DRIVER_TYPE_UNKNOWN,
             Direct3D11::*,
@@ -12,6 +12,29 @@ use windows::{
         },
     },
 };
+
+pub fn video_source() -> crate::VideoSource {
+    unsafe fn primary_is_hdr() -> windows::core::Result<bool> {
+        let monitor = MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY);
+        let factory: IDXGIFactory1 = CreateDXGIFactory1()?;
+        for i in 0.. {
+            let adapter = factory.EnumAdapters1(i)?;
+            for j in 0.. {
+                let Ok(output) = adapter.EnumOutputs(j) else {
+                    break;
+                };
+                if output.GetDesc()?.Monitor == monitor {
+                    let info = output.cast::<IDXGIOutput6>()?.GetDesc1()?;
+                    return Ok(info.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020);
+                }
+            }
+        }
+        Ok(false)
+    }
+    crate::VideoSource::PrimaryMonitor {
+        hdr: unsafe { primary_is_hdr() }.unwrap_or(false),
+    }
+}
 
 struct Duplication {
     source: IDXGIOutputDuplication,
