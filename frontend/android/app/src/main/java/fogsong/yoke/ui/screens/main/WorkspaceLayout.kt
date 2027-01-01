@@ -79,6 +79,10 @@ private const val MIN_RIGHT = 292f
 private const val TWO = MIN_CHAT + MIN_RIGHT + HANDLE
 private const val THREE = TWO + MIN_LEFT + HANDLE
 private const val TABLET_THREE_MIN = 840f
+private const val MIN_TABLET_HEIGHT = 500f
+
+internal fun isTabletWorkspace(widthDp: Float, heightDp: Float): Boolean =
+    widthDp >= TWO && heightDp >= MIN_TABLET_HEIGHT
 
 internal data class PaneWidths(val left: Float, val right: Float, val maxLeft: Float, val maxRight: Float)
 
@@ -132,7 +136,7 @@ internal fun WorkspaceLayout(
             .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
     ) {
         val width = maxWidth.value
-        if (width < TWO) {
+        if (!isTabletWorkspace(width, maxHeight.value)) {
             BloomDrawer(drawerState, gesturesEnabled, drawerContent = {
                 drawerContent { scope.launch { drawerState.close() } }
             }) {
@@ -256,7 +260,7 @@ internal fun DualStageWorkspaceLayout(
                 .windowInsetsPadding(WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)),
         ) {
             val width = maxWidth.value
-            val isTablet = width >= TWO
+            val isTablet = isTabletWorkspace(width, maxHeight.value)
 
             if (!isTablet) {
                 val leftFace = if (stageSide == StageSide.RIGHT) DualStageFace.CHAT else DualStageFace.STAGE
@@ -601,6 +605,7 @@ private fun MobileDualStagePager(
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                 val onStage = latestActiveFace == DualStageFace.STAGE
+                if (onStage && touchCoordinator?.isTouchLocked() == true) return@awaitEachGesture
                 val inLeftEdge = down.position.x <= edgePx
                 val inRightEdge = down.position.x >= (widthPx - edgePx)
                 val hasStageScroller = touchCoordinator?.hasActiveStageScroller() == true
@@ -664,6 +669,9 @@ private fun MobileDualStagePager(
             if (!gesturesEnabled) return@pointerInput
             awaitEachGesture {
                 val down = awaitFirstDown(requireUnconsumed = false)
+                if (latestActiveFace == DualStageFace.STAGE && touchCoordinator?.isTouchLocked() == true) {
+                    return@awaitEachGesture
+                }
                 val slop = viewConfiguration.touchSlop
                 val tracker = VelocityTracker()
                 tracker.addPosition(down.uptimeMillis, down.position)

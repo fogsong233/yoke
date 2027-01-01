@@ -29,6 +29,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.key
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -140,7 +141,18 @@ internal fun SurfaceScreen(
         }
     }
     if (deviceId == null && activeSurface != null) {
-        LiveViewportPane(activeSurface, state, client, Modifier.fillMaxSize()) {
+        val appearanceStore = remember(context) { fogsong.yoke.app.NativeAppContainer.get(context).appearanceStore }
+        val prefs by appearanceStore.state.collectAsState()
+        LiveViewportPane(
+            surface = activeSurface,
+            state = state,
+            client = client,
+            modifier = Modifier.fillMaxSize(),
+            autoTakeover = prefs.autoTakeoverRemote,
+            onToggleAutoTakeover = { enabled ->
+                appearanceStore.update { it.copy(autoTakeoverRemote = enabled) }
+            },
+        ) {
             viewModel.unwatch(activeSurface.hostId, activeSurface.id)
         }
         return

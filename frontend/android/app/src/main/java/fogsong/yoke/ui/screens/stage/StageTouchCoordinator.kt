@@ -21,6 +21,7 @@ import java.lang.ref.WeakReference
 internal class StageTouchCoordinator {
     private val activeViews = LinkedHashMap<String, WeakReference<View>>()
     private val activeScrolls = LinkedHashMap<String, ScrollState>()
+    private val activeTouchLocks = LinkedHashMap<String, Any>()
 
     fun register(key: String, view: View) {
         activeViews[key] = WeakReference(view)
@@ -44,9 +45,22 @@ internal class StageTouchCoordinator {
         }
     }
 
+    fun acquireTouchLock(key: String, owner: Any = key) {
+        activeTouchLocks[key] = owner
+    }
+
+    fun releaseTouchLock(key: String, owner: Any? = null) {
+        val current = activeTouchLocks[key]
+        if (owner == null || current === owner) {
+            activeTouchLocks.remove(key)
+        }
+    }
+
+    fun isTouchLocked(): Boolean = activeTouchLocks.isNotEmpty()
+
     fun hasActiveStageScroller(): Boolean {
         pruneDeadViews()
-        return activeViews.isNotEmpty() || activeScrolls.isNotEmpty()
+        return activeTouchLocks.isNotEmpty() || activeViews.isNotEmpty() || activeScrolls.isNotEmpty()
     }
 
     /**
@@ -58,6 +72,7 @@ internal class StageTouchCoordinator {
      */
     fun canActiveStageScrollHorizontally(dragDx: Float): Boolean {
         pruneDeadViews()
+        if (activeTouchLocks.isNotEmpty()) return true
         if (dragDx == 0f) return false
         val scrollDir = if (dragDx > 0f) -1 else 1
         val viewCanScroll = activeViews.values.any { ref ->

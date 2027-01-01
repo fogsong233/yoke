@@ -135,6 +135,8 @@ internal fun StagePane(
     onSendPluginChat: suspend (String, Boolean) -> Boolean,
     onDownload: (String, String?, String, Long) -> Unit,
     pluginReplies: Flow<JSONObject> = emptyFlow(),
+    autoTakeoverRemote: Boolean = true,
+    onToggleAutoTakeoverRemote: ((Boolean) -> Unit)? = null,
     headerGestureModifier: Modifier = Modifier,
     modifier: Modifier = Modifier,
 ) {
@@ -516,6 +518,9 @@ internal fun StagePane(
                                     tab = activeTab,
                                     centerState = centerState,
                                     client = client,
+                                    isVisible = isTablet || standalone || stageState.mobileFace == DualStageFace.STAGE,
+                                    autoTakeoverRemote = autoTakeoverRemote,
+                                    onToggleAutoTakeoverRemote = onToggleAutoTakeoverRemote,
                                 )
                                 is StageTab.PluginView -> Unit
                             }
@@ -1106,14 +1111,26 @@ private fun StageScreenContent(
     tab: StageTab.Screen,
     centerState: CenterUiState,
     client: CenterClient,
+    isVisible: Boolean = true,
+    autoTakeoverRemote: Boolean = true,
+    onToggleAutoTakeoverRemote: ((Boolean) -> Unit)? = null,
 ) {
     val bloom = LocalBloomColors.current
     val lifecycle = LocalLifecycleOwner.current.lifecycle
     val appContext = LocalContext.current.applicationContext
+    val touchCoordinator = LocalStageTouchCoordinator.current
     val surface = remember(centerState.surfaces, tab.hostId, tab.surfaceId) {
         centerState.surfaces.firstOrNull { it.hostId == tab.hostId && it.id == tab.surfaceId }
     }
     val watching = centerState.activeSurfaceHostId == tab.hostId && centerState.activeSurfaceId == tab.surfaceId
+
+    DisposableEffect(touchCoordinator, tab.key, isVisible) {
+        val token = Any()
+        if (isVisible) touchCoordinator?.acquireTouchLock(tab.key, token)
+        onDispose {
+            touchCoordinator?.releaseTouchLock(tab.key, token)
+        }
+    }
 
     LaunchedEffect(centerState.connected, tab.hostId, tab.surfaceId) {
         if (centerState.connected) {
@@ -1155,6 +1172,9 @@ private fun StageScreenContent(
             state = centerState,
             client = client,
             modifier = Modifier.fillMaxSize().navigationBarsPadding(),
+            visible = isVisible,
+            autoTakeover = autoTakeoverRemote,
+            onToggleAutoTakeover = onToggleAutoTakeoverRemote,
         )
     } else {
         val error = centerState.surfaceError.takeIf { watching }

@@ -1,23 +1,18 @@
 package fogsong.yoke.ui.screens.surface
 
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
-import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculateCentroidSize
 import androidx.compose.foundation.gestures.calculatePan
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -25,38 +20,357 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.translate
-import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.hapticfeedback.HapticFeedback
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerId
+import androidx.compose.ui.input.pointer.changedToUp
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import fogsong.yoke.core.UiText
-import me.saket.telephoto.zoomable.ZoomableState
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 
-// A direct gesture belongs to the geometry on which it began. Let Telephoto own all
-// multi-touch gestures and never turn the second finger lifting into a remote tap.
-internal fun Modifier.directSurfaceInput(
-    input: SurfaceInput?,
-    zoom: ZoomableState,
-    remote: IntSize,
-): Modifier = if (input == null) this else pointerInput(input, zoom, remote) {
+private const val LONG_PRESS_RIGHT_CLICK_MS = 420L
+private const val DOUBLE_TAP_DRAG_WINDOW_MS = 260L
+private const val SCROLL_SEND_INTERVAL_MS = 36L
+private const val SCROLL_GAIN = 1.65f
+
+/**
+ * Unified silky remote-surface gesture engine (zero mode-switching):
+ * - Single tap -> Left click (or Right click if middle modifier box is active), with held Ctrl
+ * - Double tap -> Double left click; tap-then-drag -> Left-button drag
+ * - Long press (~420ms) -> Right click with haptic feedback
+ * - Single-finger drag:
+ *   - If left Scroll Mode box is active -> smooth remote scroll
+ *   - Otherwise -> silky 1:1 viewport pan (including panning above open IME)
+ * - Two-finger parallel drag (up/down/left/right) -> smooth 4-way remote scroll (respecting Ctrl)
+ * - Two-finger pinch -> smooth focal-point zoom + pan
+ */
+internal fun Modifier.remoteSurfaceGestures(
+    viewportState: RemoteViewportState,
+    modifiers: RemoteModifierState,
+    scope: CoroutineScope,
+    haptic: HapticFeedback,
+    viewportProvider: () -> IntSize,
+    remoteProvider: () -> IntSize,
+    baseInsetsProvider: () -> ViewportInsets,
+    imeInsetProvider: () -> Float,
+    rightRailZoomProvider: () -> Float,
+    inputProvider: () -> SurfaceInput?,
+    inputModeProvider: () -> RemoteInputMode,
+    allowRightClickProvider: () -> Boolean,
+    pointerRemoteProvider: () -> Offset,
+    onPointerRemoteChange: (Offset) -> Unit,
+    onFocusRemote: (Offset) -> Unit,
+    onRipple: (Offset, Boolean) -> Unit,
+    onViewOnlyTap: () -> Unit,
+): Modifier = pointerInput(viewportState, modifiers) {
+    var lastTapTimeMs = 0L
+    var lastTapViewPos = Offset.Zero
+
     awaitEachGesture {
-        val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-        val mapping = SurfaceMapping(zoom.transformedContentBounds, remote)
-        val start = mapping.toRemote(down.position) ?: return@awaitEachGesture
-        var dragging = false
-        while (true) {
-            val change = awaitPointerEvent(PointerEventPass.Initial).changes.singleOrNull() ?: break
-            if (change.id != down.id || change.isConsumed || zoom.transformedContentBounds != mapping.bounds) break
-            dragging = dragging || (change.position - down.position).getDistance() >= viewConfiguration.touchSlop
-            if (dragging) change.consume()
-            if (!change.pressed) {
-                val end = mapping.toRemote(change.position, clamp = dragging) ?: break
-                if (dragging) input.drag(start, end, change.uptimeMillis - down.uptimeMillis)
-                else input.click(end)
-                break
+        val firstDown = awaitFirstDown(requireUnconsumed = false)
+        val viewport = viewportProvider()
+        val remote = remoteProvider()
+        val baseInsets = baseInsetsProvider()
+        val imeInset = imeInsetProvider()
+        val rightRailZoom = rightRailZoomProvider()
+        val initialBounds = viewportState.bounds(viewport, remote, baseInsets, imeInset, rightRailZoom)
+        val startMapping = SurfaceMapping(initialBounds, remote)
+        val input = inputProvider()
+        val pointerMode = input != null && inputModeProvider() == RemoteInputMode.POINTER
+        val startRemote = if (pointerMode) pointerRemoteProvider() else startMapping.toRemote(firstDown.position)
+
+        val nearLastTap = input != null &&
+            (firstDown.uptimeMillis - lastTapTimeMs) <= DOUBLE_TAP_DRAG_WINDOW_MS &&
+            (firstDown.position - lastTapViewPos).getDistance() <= viewConfiguration.touchSlop * 2.6f
+
+        var multiTouch = false
+        var twoFingerKind = TwoFingerGestureKind.UNDECIDED
+        var activePairIds: Set<PointerId> = emptySet()
+        var initialSpan = 0f
+        var initialCentroid = Offset.Zero
+        var twoFingerAnchorRemote: Offset? = null
+        var singleDragging = false
+        var dragAsRemoteSwipe = false
+        var dragAsRemoteScroll = false
+        var dragAsPointerMove = false
+        var longPressFired = false
+        var pendingScroll = Offset.Zero
+        var lastScrollSentMs = firstDown.uptimeMillis
+        var lastPointerMoveSentMs = firstDown.uptimeMillis
+
+        // Long-press right-click timer (fires live at 420ms without waiting for lift)
+        var longPressJob: Job? = if (input != null && allowRightClickProvider() && startRemote != null && !nearLastTap && !modifiers.scrollModeActive) {
+            scope.launch {
+                delay(LONG_PRESS_RIGHT_CLICK_MS)
+                val liveInput = inputProvider() ?: return@launch
+                val targetRemote = if (pointerMode) pointerRemoteProvider() else startRemote
+                if (liveInput.click(targetRemote, right = true, modifiers = modifiers.activeModifiers)) {
+                    longPressFired = true
+                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                    modifiers.markCtrlUsed()
+                    val rippleView = if (pointerMode) startMapping.toView(targetRemote) else firstDown.position
+                    onFocusRemote(targetRemote)
+                    onRipple(rippleView, true)
+                }
             }
+        } else null
+
+        fun cancelLongPress() {
+            longPressJob?.cancel()
+            longPressJob = null
+        }
+
+        try {
+            while (true) {
+                val event = awaitPointerEvent()
+                val pressedChanges = event.changes.filter { it.pressed }
+                val activeCount = pressedChanges.size
+                val now = event.changes.firstOrNull()?.uptimeMillis ?: firstDown.uptimeMillis
+
+                if (activeCount == 0) {
+                    cancelLongPress()
+                    val upChange = event.changes.firstOrNull { it.id == firstDown.id } ?: event.changes.firstOrNull()
+                    // Ignore cancelled gestures (ACTION_CANCEL delivers consumed up events).
+                    val cleanUp = upChange != null && upChange.changedToUp()
+                    val liveInput = inputProvider()
+                    if (multiTouch) {
+                        if (cleanUp && twoFingerKind == TwoFingerGestureKind.TWO_FINGER_SCROLL &&
+                            pendingScroll != Offset.Zero && liveInput != null && twoFingerAnchorRemote != null
+                        ) {
+                            modifiers.markCtrlUsed()
+                            liveInput.scroll(twoFingerAnchorRemote!!, -pendingScroll * SCROLL_GAIN, modifiers.activeModifiers)
+                        }
+                    } else if (!longPressFired && cleanUp) {
+                        if (singleDragging) {
+                            if (dragAsRemoteScroll && pendingScroll != Offset.Zero && liveInput != null && startRemote != null) {
+                                modifiers.markScrollUsed()
+                                modifiers.markCtrlUsed()
+                                liveInput.scroll(startRemote, -pendingScroll * SCROLL_GAIN, modifiers.activeModifiers)
+                            } else if (dragAsPointerMove && liveInput != null) {
+                                val currentPtr = pointerRemoteProvider()
+                                liveInput.move(currentPtr)
+                                onFocusRemote(currentPtr)
+                            } else if (dragAsRemoteSwipe && liveInput != null && startRemote != null) {
+                                val currentBounds = viewportState.bounds(
+                                    viewportProvider(), remoteProvider(), baseInsetsProvider(),
+                                    imeInsetProvider(), rightRailZoomProvider(),
+                                )
+                                val endRemote = if (pointerMode) {
+                                    pointerRemoteProvider()
+                                } else {
+                                    SurfaceMapping(currentBounds, remoteProvider())
+                                        .toRemote(upChange.position, clamp = true)
+                                }
+                                if (endRemote != null) {
+                                    modifiers.markCtrlUsed()
+                                    if (liveInput.drag(
+                                            startRemote,
+                                            endRemote,
+                                            now - firstDown.uptimeMillis,
+                                            modifiers.activeModifiers,
+                                        )
+                                    ) {
+                                        onFocusRemote(endRemote)
+                                    }
+                                }
+                            }
+                        } else {
+                            // Crisp tap!
+                            upChange.consume()
+                            val curBounds = viewportState.bounds(
+                                viewportProvider(), remoteProvider(), baseInsetsProvider(),
+                                imeInsetProvider(), rightRailZoomProvider(),
+                            )
+                            val mapping = SurfaceMapping(curBounds, remoteProvider())
+                            val tapRemote = if (pointerMode) pointerRemoteProvider() else mapping.toRemote(upChange.position)
+                            val ripplePos = if (pointerMode && tapRemote != null) mapping.toView(tapRemote) else upChange.position
+                            if (liveInput != null && tapRemote != null) {
+                                val right = allowRightClickProvider() && modifiers.rightClickActive
+                                val activeMods = if (allowRightClickProvider()) modifiers.activeModifiers else emptySet()
+                                if (liveInput.click(tapRemote, right = right, modifiers = activeMods)) {
+                                    modifiers.consumeClickRight()
+                                    onFocusRemote(tapRemote)
+                                    onRipple(ripplePos, right)
+                                    if (!right) {
+                                        lastTapTimeMs = now
+                                        lastTapViewPos = upChange.position
+                                    }
+                                }
+                            } else if (liveInput == null) {
+                                onViewOnlyTap()
+                            }
+                        }
+                    }
+                    break
+                }
+
+                if (activeCount >= 2) {
+                    cancelLongPress()
+                    val centroid = event.calculateCentroid(useCurrent = true)
+                    val span = event.calculateCentroidSize(useCurrent = true)
+                    val currentIds = pressedChanges.mapTo(HashSet()) { it.id }
+                    if (!multiTouch || (twoFingerKind == TwoFingerGestureKind.UNDECIDED && currentIds != activePairIds)) {
+                        multiTouch = true
+                        twoFingerKind = TwoFingerGestureKind.UNDECIDED
+                        activePairIds = currentIds
+                        initialSpan = span.coerceAtLeast(1f)
+                        initialCentroid = centroid
+                        val curBounds = viewportState.bounds(
+                            viewportProvider(), remoteProvider(), baseInsetsProvider(),
+                            imeInsetProvider(), rightRailZoomProvider(),
+                        )
+                        twoFingerAnchorRemote = SurfaceMapping(curBounds, remoteProvider())
+                            .toRemote(centroid, clamp = true)
+                        pendingScroll = Offset.Zero
+                        lastScrollSentMs = now
+                    } else {
+                        val centroidDelta = event.calculatePan()
+                        val zoomDelta = event.calculateZoom()
+                        if (twoFingerKind == TwoFingerGestureKind.UNDECIDED) {
+                            twoFingerKind = classifyTwoFingerGesture(
+                                initialSpan = initialSpan,
+                                currentSpan = span,
+                                centroidTravel = (centroid - initialCentroid).getDistance(),
+                                touchSlop = viewConfiguration.touchSlop,
+                                canScroll = input != null && twoFingerAnchorRemote != null,
+                            )
+                        }
+                        when (twoFingerKind) {
+                            TwoFingerGestureKind.TWO_FINGER_SCROLL -> {
+                                event.changes.forEach { it.consume() }
+                                pendingScroll += centroidDelta
+                                if (now - lastScrollSentMs >= SCROLL_SEND_INTERVAL_MS &&
+                                    pendingScroll != Offset.Zero && input != null && twoFingerAnchorRemote != null
+                                ) {
+                                    modifiers.markCtrlUsed()
+                                    input.scroll(
+                                        twoFingerAnchorRemote!!,
+                                        -pendingScroll * SCROLL_GAIN,
+                                        modifiers.activeModifiers,
+                                    )
+                                    pendingScroll = Offset.Zero
+                                    lastScrollSentMs = now
+                                }
+                            }
+                            TwoFingerGestureKind.PINCH_ZOOM -> {
+                                event.changes.forEach { it.consume() }
+                                viewportState.applyTransform(
+                                    viewport = viewportProvider(),
+                                    remote = remoteProvider(),
+                                    baseInsets = baseInsetsProvider(),
+                                    imeInsetPx = imeInsetProvider(),
+                                    rightRailPxWhenZoomed = rightRailZoomProvider(),
+                                    centroid = centroid,
+                                    zoomFactor = zoomDelta,
+                                    panDelta = centroidDelta,
+                                )
+                            }
+                            TwoFingerGestureKind.UNDECIDED -> {
+                                event.changes.forEach { it.consume() }
+                            }
+                        }
+                    }
+                    continue
+                }
+
+                // Single pointer remaining
+                if (multiTouch) {
+                    // Never turn lifting the second finger into a single-finger drag or tap.
+                    event.changes.forEach { it.consume() }
+                    continue
+                }
+                val change = pressedChanges.first()
+                if (change.id != firstDown.id) continue
+                if (longPressFired) {
+                    change.consume()
+                    continue
+                }
+                val delta = change.position - change.previousPosition
+                if (!singleDragging) {
+                    val dist = (change.position - firstDown.position).getDistance()
+                    if (dist >= viewConfiguration.touchSlop) {
+                        cancelLongPress()
+                        singleDragging = true
+                        dragAsRemoteScroll = input != null && modifiers.scrollModeActive && startRemote != null
+                        dragAsRemoteSwipe = !dragAsRemoteScroll && nearLastTap && startRemote != null
+                        dragAsPointerMove = !dragAsRemoteScroll && !dragAsRemoteSwipe && pointerMode
+                        val initialTravel = change.position - firstDown.position
+                        if (dragAsRemoteScroll) {
+                            modifiers.markScrollUsed()
+                            pendingScroll = initialTravel
+                            lastScrollSentMs = now
+                        } else if (dragAsPointerMove || (dragAsRemoteSwipe && pointerMode)) {
+                            val curBounds = viewportState.bounds(
+                                viewportProvider(), remoteProvider(), baseInsetsProvider(),
+                                imeInsetProvider(), rightRailZoomProvider(),
+                            )
+                            val mapping = SurfaceMapping(curBounds, remoteProvider())
+                            val nextView = mapping.toView(pointerRemoteProvider()) + initialTravel
+                            mapping.toRemote(nextView, clamp = true)?.let { nextRemote ->
+                                onPointerRemoteChange(nextRemote)
+                                if (dragAsPointerMove) input?.move(nextRemote)
+                                lastPointerMoveSentMs = now
+                            }
+                        } else if (!dragAsRemoteSwipe) {
+                            // Apply the initial slop travel smoothly so panning feels instant.
+                            viewportState.applyTransform(
+                                viewport = viewportProvider(),
+                                remote = remoteProvider(),
+                                baseInsets = baseInsetsProvider(),
+                                imeInsetPx = imeInsetProvider(),
+                                rightRailPxWhenZoomed = rightRailZoomProvider(),
+                                centroid = change.position,
+                                zoomFactor = 1f,
+                                panDelta = initialTravel,
+                            )
+                        }
+                        change.consume()
+                    }
+                } else if (delta != Offset.Zero) {
+                    change.consume()
+                    if (dragAsRemoteScroll && input != null && startRemote != null) {
+                        pendingScroll += delta
+                        if (now - lastScrollSentMs >= SCROLL_SEND_INTERVAL_MS && pendingScroll != Offset.Zero) {
+                            modifiers.markScrollUsed()
+                            modifiers.markCtrlUsed()
+                            input.scroll(startRemote, -pendingScroll * SCROLL_GAIN, modifiers.activeModifiers)
+                            pendingScroll = Offset.Zero
+                            lastScrollSentMs = now
+                        }
+                    } else if (dragAsPointerMove || (dragAsRemoteSwipe && pointerMode)) {
+                        val curBounds = viewportState.bounds(
+                            viewportProvider(), remoteProvider(), baseInsetsProvider(),
+                            imeInsetProvider(), rightRailZoomProvider(),
+                        )
+                        val mapping = SurfaceMapping(curBounds, remoteProvider())
+                        val nextView = mapping.toView(pointerRemoteProvider()) + delta
+                        mapping.toRemote(nextView, clamp = true)?.let { nextRemote ->
+                            onPointerRemoteChange(nextRemote)
+                            if (dragAsPointerMove && now - lastPointerMoveSentMs >= SCROLL_SEND_INTERVAL_MS) {
+                                input?.move(nextRemote)
+                                lastPointerMoveSentMs = now
+                            }
+                        }
+                    } else if (!dragAsRemoteSwipe) {
+                        viewportState.applyTransform(
+                            viewport = viewportProvider(),
+                            remote = remoteProvider(),
+                            baseInsets = baseInsetsProvider(),
+                            imeInsetPx = imeInsetProvider(),
+                            rightRailPxWhenZoomed = rightRailZoomProvider(),
+                            centroid = change.position,
+                            zoomFactor = 1f,
+                            panDelta = delta,
+                        )
+                    }
+                }
+            }
+        } finally {
+            cancelLongPress()
         }
     }
 }
@@ -82,95 +396,29 @@ internal fun RemoteCursor(point: Offset) {
 }
 
 @Composable
-internal fun RemoteTrackpad(
-    input: SurfaceInput,
-    zoom: ZoomableState,
-    viewport: IntSize,
-    remote: IntSize,
-    cursor: () -> Offset,
-    moveCursor: (Offset) -> Unit,
-) {
-    var anchor by remember(input) { mutableStateOf<Offset?>(null) }
-    Column(
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(5.dp),
-    ) {
-        Box(
-            Modifier.fillMaxWidth().height(112.dp)
-                .background(Color.White.copy(alpha = .095f), RoundedCornerShape(8.dp))
-                .semantics { contentDescription = UiText.remote_trackpad }
-                .pointerInput(input, zoom, viewport, remote) {
-                    awaitEachGesture {
-                        val first = awaitFirstDown()
-                        val mapping = SurfaceMapping(zoom.transformedContentBounds, remote)
-                        if (mapping.bounds.isEmpty) return@awaitEachGesture
-                        val window = mapping.bounds.intersect(Rect(0f, 0f, viewport.width.toFloat(), viewport.height.toFloat()))
-                        if (window.isEmpty) return@awaitEachGesture
-                        val initial = cursor()
-                        var pair = false
-                        var dragging = false
-                        var moved = false
-                        var travel = Offset.Zero
-                        var wheel = Offset.Zero
-                        var last = first.uptimeMillis
-                        while (true) {
-                            val event = awaitPointerEvent()
-                            if (event.changes.any { it.isConsumed } || mapping.bounds != zoom.transformedContentBounds) break
-                            val count = event.changes.count { it.pressed }
-                            val now = event.changes.first().uptimeMillis
-                            if (count == 0) {
-                                if (pair) {
-                                    if (!moved) input.click(initial, right = true)
-                                    else if (wheel != Offset.Zero) input.scroll(initial, -wheel)
-                                } else if (dragging) input.drag(initial, cursor(), now - first.uptimeMillis)
-                                else if (!moved && anchor == null) input.click(initial)
-                                else if (anchor == null) input.move(cursor())
-                                break
-                            }
-                            pair = pair || count > 1
-                            if (pair && count == 1) continue
-                            val delta = event.calculatePan()
-                            travel += delta
-                            if (!pair && !moved && anchor == null &&
-                                now - first.uptimeMillis >= viewConfiguration.longPressTimeoutMillis) dragging = true
-                            if (!moved && travel.getDistance() < viewConfiguration.touchSlop) continue
-                            val step = if (moved) delta else travel
-                            moved = true
-                            event.changes.forEach { it.consume() }
-                            if (pair) {
-                                wheel += step
-                                if (now - last >= 60 && wheel != Offset.Zero) {
-                                    input.scroll(initial, -wheel)
-                                    wheel = Offset.Zero
-                                    last = now
-                                }
-                            } else {
-                                val target = mapping.toView(cursor()) + step
-                                val next = mapping.toRemote(Offset(
-                                    target.x.coerceIn(window.left, window.right),
-                                    target.y.coerceIn(window.top, window.bottom),
-                                ), clamp = true) ?: break
-                                moveCursor(next)
-                                if (!dragging && anchor == null && now - last >= 60) {
-                                    input.move(next)
-                                    last = now
-                                }
-                            }
-                        }
-                    }
-                },
+internal fun TouchRippleOverlay(ripple: TouchRipple?) {
+    if (ripple == null) return
+    val progress = remember(ripple.id) { Animatable(0f) }
+    LaunchedEffect(ripple.id) {
+        progress.snapTo(0f)
+        progress.animateTo(1f, animationSpec = tween(280))
+    }
+    val t = progress.value
+    if (t >= 1f) return
+    val baseColor = if (ripple.rightClick) Color(0xFF60A5FA) else Color.White
+    Canvas(Modifier.fillMaxSize()) {
+        val radius = (8.dp + 18.dp * t).toPx()
+        val alpha = (1f - t) * 0.72f
+        drawCircle(
+            color = baseColor.copy(alpha = alpha * 0.28f),
+            radius = radius,
+            center = ripple.viewPos,
         )
-        KeyRow {
-            CommandKey(UiText.remote_left) { anchor = null; input.click(cursor()) }
-            CommandKey(UiText.remote_drag, anchor != null) {
-                val start = anchor
-                if (start == null) anchor = cursor()
-                else {
-                    input.drag(start, cursor(), 280)
-                    anchor = null
-                }
-            }
-            CommandKey(UiText.remote_right) { anchor = null; input.click(cursor(), right = true) }
-        }
+        drawCircle(
+            color = baseColor.copy(alpha = alpha),
+            radius = radius,
+            center = ripple.viewPos,
+            style = Stroke(width = 1.8.dp.toPx()),
+        )
     }
 }

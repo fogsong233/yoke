@@ -39,6 +39,7 @@ internal data class AppearancePrefs(
     val compactMode: Boolean = false,
     val autoScroll: Boolean = true,
     val webFont: Boolean = true,
+    val autoTakeoverRemote: Boolean = true,
 )
 
 internal class AppearanceStore(private val prefs: SharedPreferences) {
@@ -53,6 +54,7 @@ internal class AppearanceStore(private val prefs: SharedPreferences) {
         compactMode = prefs.getBoolean(KEY_COMPACT_MODE, false),
         webFont = prefs.getBoolean("web_font", true),
         autoScroll = prefs.getBoolean(KEY_AUTO_SCROLL, true),
+        autoTakeoverRemote = prefs.getBoolean(KEY_AUTO_TAKEOVER_REMOTE, true),
     )
 
     fun reload() {
@@ -72,6 +74,7 @@ internal class AppearanceStore(private val prefs: SharedPreferences) {
             .putBoolean(KEY_COMPACT_MODE, next.compactMode)
             .putBoolean("web_font", next.webFont)
             .putBoolean(KEY_AUTO_SCROLL, next.autoScroll)
+            .putBoolean(KEY_AUTO_TAKEOVER_REMOTE, next.autoTakeoverRemote)
             .apply()
     }
 
@@ -129,6 +132,7 @@ internal class AppearanceStore(private val prefs: SharedPreferences) {
         private const val KEY_READING_SIZE = "reading_size_sp"
         private const val KEY_COMPACT_MODE = "compact_mode"
         private const val KEY_AUTO_SCROLL = "auto_scroll"
+        private const val KEY_AUTO_TAKEOVER_REMOTE = "auto_takeover_remote"
         private const val KEY_ACTIVE_WS = "active_ws_id"
         private const val DRAFT_PREFIX = "draft_"
 

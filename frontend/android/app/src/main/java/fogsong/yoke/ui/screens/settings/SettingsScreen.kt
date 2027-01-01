@@ -273,6 +273,8 @@ internal fun SettingsRootScreen(
             SettingsPage.PERMISSIONS -> PermissionsSettingsPage(
                 centerClient = centerClient,
                 state = nodeState,
+                prefs = prefs,
+                onUpdatePrefs = onUpdatePrefs,
                 developerHint = developerHint,
                 onBack = onBack,
                 onStopProjection = onStopProjection,
@@ -1217,6 +1219,8 @@ private fun P2PSettingsPage(
 private fun PermissionsSettingsPage(
     centerClient: CenterClient,
     state: SettingsSnapshot?,
+    prefs: AppearancePrefs,
+    onUpdatePrefs: ((AppearancePrefs) -> AppearancePrefs) -> Unit,
     developerHint: String?,
     onBack: () -> Unit,
     onStopProjection: () -> Unit,
@@ -1236,78 +1240,88 @@ private fun PermissionsSettingsPage(
     var chooseAiScope by remember { mutableStateOf(false) }
     SettingsSubScaffold(UiText.permissions, onBack) {
         AgentPermissionsRow(centerClient)
-        if (permissions == null) {
-            LinearProgressIndicator(Modifier.fillMaxWidth())
-            return@SettingsSubScaffold
-        }
         SettingsSectionHeader(UiText.live_control)
         SettingsGroupCard {
-            SettingsNavRow(
-                icon = Icons.Rounded.Cast,
-                title = UiText.screen_sharing,
-                summary = permissions.sharingLabel,
-                trailingBadge = if (permissions.projection) {
-                    {
-                        Button(
-                            onClick = onStopProjection,
-                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                        ) { Text(UiText.stop) }
-                    }
-                } else null,
-                enabled = false,
-                onClick = {},
-            )
-            SettingsDivider()
-            SettingsNavRow(
-                icon = Icons.Rounded.AutoAwesome,
-                title = UiText.ai_control_scope,
-                summary = UiText.aiScope(state.aiControlScope),
-                onClick = { chooseAiScope = true },
-            )
-            SettingsDivider()
             SettingsSwitchRow(
-                icon = Icons.Rounded.VerifiedUser,
-                title = UiText.allow_direct_remote_control_from_the_paired,
-                summary = if (state.trustCenterControl)
-                    UiText.signed_in_web_users_can_control_this
-                else
-                    UiText.off_by_default_enable_to_skip_the,
-                checked = state.trustCenterControl,
-                onCheckedChange = onToggleTrustControl,
+                icon = Icons.Rounded.Computer,
+                title = UiText.auto_takeover_remote,
+                summary = UiText.auto_takeover_remote_summary,
+                checked = prefs.autoTakeoverRemote,
+                onCheckedChange = { enabled -> onUpdatePrefs { it.copy(autoTakeoverRemote = enabled) } },
             )
-            SettingsDivider()
-            SettingsSwitchRow(
-                icon = Icons.Rounded.Mic,
-                title = UiText.share_system_audio,
-                summary = when {
-                    !audioSupported -> UiText.requires_android_10_or_later_sending_video
-                    state.shareSystemAudio && permissions.audioCapture -> UiText.sending_playback_audio_over_webrtc_the_microphone
-                    state.shareSystemAudio -> UiText.audio_permission_denied_sharing_video_only_label
-                    else -> UiText.off_by_default_only_playback_audio_is
-                },
-                checked = audioSupported && state.shareSystemAudio,
-                enabled = audioSupported,
-                onCheckedChange = onToggleShareAudio,
-            )
-            SettingsDivider()
-            SettingsNavRow(
-                icon = Icons.Rounded.AccessibilityNew,
-                title = UiText.accessibility_service,
-                summary = when {
-                    permissions.accessibility -> UiText.enabled
-                    permissions.accessibilityConfigured -> UiText.accessibility_pending
-                    else -> UiText.disabled
-                },
-                onClick = onAccessibility,
-            )
-            SettingsDivider()
-            SettingsNavRow(
-                icon = Icons.Rounded.Layers,
-                title = UiText.floating_emergency_stop,
-                summary = if (permissions.overlay) UiText.enabled else UiText.disabled,
-                onClick = onOverlay,
-            )
+            if (permissions != null) {
+                SettingsDivider()
+                SettingsNavRow(
+                    icon = Icons.Rounded.Cast,
+                    title = UiText.screen_sharing,
+                    summary = permissions.sharingLabel,
+                    trailingBadge = if (permissions.projection) {
+                        {
+                            Button(
+                                onClick = onStopProjection,
+                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            ) { Text(UiText.stop) }
+                        }
+                    } else null,
+                    enabled = false,
+                    onClick = {},
+                )
+                SettingsDivider()
+                SettingsNavRow(
+                    icon = Icons.Rounded.AutoAwesome,
+                    title = UiText.ai_control_scope,
+                    summary = UiText.aiScope(state.aiControlScope),
+                    onClick = { chooseAiScope = true },
+                )
+                SettingsDivider()
+                SettingsSwitchRow(
+                    icon = Icons.Rounded.VerifiedUser,
+                    title = UiText.allow_direct_remote_control_from_the_paired,
+                    summary = if (state.trustCenterControl)
+                        UiText.signed_in_web_users_can_control_this
+                    else
+                        UiText.off_by_default_enable_to_skip_the,
+                    checked = state.trustCenterControl,
+                    onCheckedChange = onToggleTrustControl,
+                )
+                SettingsDivider()
+                SettingsSwitchRow(
+                    icon = Icons.Rounded.Mic,
+                    title = UiText.share_system_audio,
+                    summary = when {
+                        !audioSupported -> UiText.requires_android_10_or_later_sending_video
+                        state.shareSystemAudio && permissions.audioCapture -> UiText.sending_playback_audio_over_webrtc_the_microphone
+                        state.shareSystemAudio -> UiText.audio_permission_denied_sharing_video_only_label
+                        else -> UiText.off_by_default_only_playback_audio_is
+                    },
+                    checked = audioSupported && state.shareSystemAudio,
+                    enabled = audioSupported,
+                    onCheckedChange = onToggleShareAudio,
+                )
+                SettingsDivider()
+                SettingsNavRow(
+                    icon = Icons.Rounded.AccessibilityNew,
+                    title = UiText.accessibility_service,
+                    summary = when {
+                        permissions.accessibility -> UiText.enabled
+                        permissions.accessibilityConfigured -> UiText.accessibility_pending
+                        else -> UiText.disabled
+                    },
+                    onClick = onAccessibility,
+                )
+                SettingsDivider()
+                SettingsNavRow(
+                    icon = Icons.Rounded.Layers,
+                    title = UiText.floating_emergency_stop,
+                    summary = if (permissions.overlay) UiText.enabled else UiText.disabled,
+                    onClick = onOverlay,
+                )
+            }
+        }
+        if (permissions == null) {
+            LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 12.dp))
+            return@SettingsSubScaffold
         }
         SettingsSectionHeader(UiText.files_notifications_and_background)
         SettingsGroupCard {

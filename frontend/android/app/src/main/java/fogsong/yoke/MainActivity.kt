@@ -614,6 +614,10 @@ internal class MainActivity : ComponentActivity() {
                                                 .onFailure { toast(it.message ?: UiText.cannot_download_this_file) }
                                         },
                                         pluginReplies = centerClient.pluginReplies,
+                                        autoTakeoverRemote = prefs.autoTakeoverRemote,
+                                        onToggleAutoTakeoverRemote = { enabled ->
+                                            appearanceStore.update { it.copy(autoTakeoverRemote = enabled) }
+                                        },
                                         headerGestureModifier = headerSwipeModifier,
                                     )
                                 },

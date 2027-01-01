@@ -27,24 +27,28 @@ internal fun remoteAddress(address: String): String {
 }
 
 internal class SurfaceInput(private val contains: (Offset) -> Boolean = { true }, private val submit: (JSONObject) -> Boolean) {
-    fun click(at: Offset, right: Boolean = false) = contains(at) && submit(
-        JSONObject().put("type", "click").point(at).put("button", if (right) "right" else "left"),
+    fun click(at: Offset, right: Boolean = false, modifiers: Set<SurfaceModifier> = emptySet()) = contains(at) && submit(
+        JSONObject().put("type", "click").point(at).put("button", if (right) "right" else "left")
+            .withModifiers(modifiers),
     )
 
     fun move(at: Offset) = contains(at) && submit(JSONObject().put("type", "move").point(at))
 
-    fun scroll(at: Offset, delta: Offset) = contains(at) && submit(
+    fun scroll(at: Offset, delta: Offset, modifiers: Set<SurfaceModifier> = emptySet()) = contains(at) && submit(
         JSONObject().put("type", "scroll").point(at)
             .put("deltaX", delta.x.toDouble().coerceIn(-32768.0, 32768.0))
-            .put("deltaY", delta.y.toDouble().coerceIn(-32768.0, 32768.0)),
+            .put("deltaY", delta.y.toDouble().coerceIn(-32768.0, 32768.0))
+            .withModifiers(modifiers),
     )
 
-    fun drag(from: Offset, to: Offset, duration: Long) = contains(from) && contains(to) && submit(
-        JSONObject().put("type", "swipe")
-            .put("x1", from.x.toDouble()).put("y1", from.y.toDouble())
-            .put("x2", to.x.toDouble()).put("y2", to.y.toDouble())
-            .put("durationMs", duration.coerceIn(1L, 2000L)),
-    )
+    fun drag(from: Offset, to: Offset, duration: Long, modifiers: Set<SurfaceModifier> = emptySet()) =
+        contains(from) && contains(to) && submit(
+            JSONObject().put("type", "swipe")
+                .put("x1", from.x.toDouble()).put("y1", from.y.toDouble())
+                .put("x2", to.x.toDouble()).put("y2", to.y.toDouble())
+                .put("durationMs", duration.coerceIn(1L, 2000L))
+                .withModifiers(modifiers),
+        )
 
     fun key(key: SurfaceKey, modifiers: Set<SurfaceModifier>) = submit(
         JSONObject().put("type", "key").put("key", key.name).put("code", key.code)
@@ -62,6 +66,9 @@ internal class SurfaceInput(private val contains: (Offset) -> Boolean = { true }
     fun nav(nav: SurfaceNav) = submit(JSONObject().put("type", "nav").put("action", nav.action))
 
     private fun JSONObject.point(at: Offset): JSONObject = put("x", at.x.toDouble()).put("y", at.y.toDouble())
+
+    private fun JSONObject.withModifiers(modifiers: Set<SurfaceModifier>): JSONObject =
+        if (modifiers.isEmpty()) this else put("modifiers", JSONArray(modifiers.map { it.key }))
 }
 
 internal fun CenterUiState.ownsSurface(target: RemoteSurfaceInfo, epoch: Long): Boolean =

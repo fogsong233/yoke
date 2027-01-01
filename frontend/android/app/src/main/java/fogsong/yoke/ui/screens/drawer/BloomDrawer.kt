@@ -129,7 +129,10 @@ internal fun BloomDrawer(
                     if (!gesturesEnabled) return@pointerInput
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
-                        if (down.position.x > leftEdgeOpenPx || touchCoordinator?.hasActiveStageScroller() != true) {
+                        if (touchCoordinator?.isTouchLocked() == true ||
+                            down.position.x > leftEdgeOpenPx ||
+                            touchCoordinator?.hasActiveStageScroller() != true
+                        ) {
                             return@awaitEachGesture
                         }
                         val slop = viewConfiguration.touchSlop
@@ -168,10 +171,11 @@ internal fun BloomDrawer(
                         }
                     }
                 }
-                .pointerInput(gesturesEnabled, px) {
+                .pointerInput(gesturesEnabled, px, touchCoordinator) {
                     if (!gesturesEnabled) return@pointerInput
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
+                        if (touchCoordinator?.isTouchLocked() == true) return@awaitEachGesture
                         val velocity = VelocityTracker()
                         velocity.addPosition(down.uptimeMillis, down.position)
                         val start = awaitHorizontalTouchSlopOrCancellation(down.id) { change, dx ->
