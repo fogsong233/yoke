@@ -41,7 +41,7 @@ curl.exe -fsSL $url -o "$env:TEMP\install-yoke.ps1"
 powershell -NoProfile -ExecutionPolicy Bypass -File "$env:TEMP\install-yoke.ps1" -InstallDir 'D:\Apps\Yoke' -DataDir 'D:\Yoke Data'
 ```
 
-**Android ARM64**. Download the signed APK from [Yoke Android 2.0.4](https://github.com/fogsong233/yoke/releases/tag/android-v2.0.4).
+**Android ARM64**. Download the signed APK from [Yoke Android 2.0.5](https://github.com/fogsong233/yoke/releases/tag/android-v2.0.5).
 
 The [desktop releases](https://github.com/fogsong233/yoke/releases/latest) also offer Windows EXE and MSI, Linux AppImage and deb, and checksummed desktop and CLI archives. The CLI and desktop bundles include the Node.js runtime. The Linux desktop requires WebKitGTK 4.1 and the system tray libraries. See the [installation guide](docs/install.md) for offline installation.
 
