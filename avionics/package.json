@@ -75,6 +75,7 @@
     "eventsource-parser": "^3.1.0",
     "lmfpd-sdk": "^0.4.0",
     "semver": "^7.8.6",
+    "undici": "7.29.0",
     "zod": "^4.6.5"
   },
   "optionalDependencies": {

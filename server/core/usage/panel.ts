@@ -7,6 +7,7 @@ import {
   usageClientRequest,
   usageClientTypes,
   usageLibraryRequest,
+  type FingerprintProgressListener,
   type FingerprintSyncOutcome,
   type FingerprintTarget,
   type FingerprintUpdate,
@@ -26,12 +27,18 @@ type LocalAccess = {
   workspace: (id: string) => Workspace | undefined;
   project: (id: string) => unknown;
   pricing?: () => PricingContext;
-  probe: (target: ProbeTarget, runId: string, signal: AbortSignal) => Promise<ProbeOutcome>;
+  probe: (
+    target: ProbeTarget,
+    runId: string,
+    signal: AbortSignal,
+    onProgress?: FingerprintProgressListener,
+  ) => Promise<ProbeOutcome>;
   syncFingerprint?: (
     target: FingerprintTarget,
     force: boolean | undefined,
     runId: string,
     signal: AbortSignal,
+    onProgress?: FingerprintProgressListener,
   ) => Promise<FingerprintSyncOutcome>;
 };
 type LibraryRequest = ReturnType<typeof usageLibraryRequest.parse>;
@@ -80,7 +87,7 @@ export class LibraryUsage {
     private readonly local: LocalAccess,
     private readonly visible: () => ReadonlySet<string>,
   ) {}
-  request(request: LibraryRequest, signal: AbortSignal) {
+  request(request: LibraryRequest, signal: AbortSignal, onProgress?: FingerprintProgressListener) {
     const { local } = this;
     switch (request.type) {
       case "usage_query": {
@@ -99,13 +106,17 @@ export class LibraryUsage {
         return null;
       case "fingerprint_run":
         return this.requests.run(request.runId, signal, (scope) =>
-          local.probe(request, request.runId, scope),
+          local.probe(request, request.runId, scope, (progress) => {
+            if (!scope.aborted) onProgress?.(progress);
+          }),
         );
       case "fingerprint_sync": {
         const sync = local.syncFingerprint;
         if (!sync) return Promise.resolve<FingerprintSyncOutcome>({ status: "unsupported" });
         return this.syncs.run(request.runId, signal, (scope) =>
-          sync(request, request.force, request.runId, scope),
+          sync(request, request.force, request.runId, scope, (progress) => {
+            if (!scope.aborted) onProgress?.(progress);
+          }),
         );
       }
     }
@@ -138,7 +149,7 @@ export class UsagePanel {
     if (!authorized()) return Promise.resolve();
     const request = usageClientRequest.parse(raw);
     const send: typeof reply = (value) => {
-      if (authorized()) reply(value);
+      if (!lifetime.aborted && authorized()) reply(value);
     };
     return this.handle(request, send, canSpend, lifetime);
   }
@@ -152,6 +163,16 @@ export class UsagePanel {
     const { requestId } = request;
     const { local } = this;
     const libraries = this.libraries();
+    const reportProgress =
+      (
+        target: FingerprintTarget,
+        signal: AbortSignal,
+        kind: "probe" | "sync",
+      ): FingerprintProgressListener =>
+      (progress) => {
+        if (!signal.aborted && progress.kind === kind)
+          send({ type: "fingerprint_progress", ...target, requestId, ...progress });
+      };
     switch (request.type) {
       case "usage_query": {
         const { scope } = request;
@@ -213,8 +234,8 @@ export class UsagePanel {
         const outcome = canSpend
           ? await runs.run(requestId, lifetime, (signal) =>
               libraries?.resource(request.workspaceId, false)
-                ? libraries.probe(selected, runId, signal)
-                : local.probe(selected, runId, signal),
+                ? libraries.probe(selected, runId, signal, reportProgress(target, signal, "probe"))
+                : local.probe(selected, runId, signal, reportProgress(target, signal, "probe")),
             )
           : { status: "forbidden" as const };
         send({ type: "fingerprint_report", requestId, ...target, outcome });
@@ -228,9 +249,21 @@ export class UsagePanel {
         const outcome = canSpend
           ? await runs.run(requestId, lifetime, (signal) =>
               libraries?.resource(request.workspaceId, false)
-                ? libraries.syncFingerprint(target, request.force, runId, signal)
+                ? libraries.syncFingerprint(
+                    target,
+                    request.force,
+                    runId,
+                    signal,
+                    reportProgress(target, signal, "sync"),
+                  )
                 : local.syncFingerprint
-                  ? local.syncFingerprint(target, request.force, runId, signal)
+                  ? local.syncFingerprint(
+                      target,
+                      request.force,
+                      runId,
+                      signal,
+                      reportProgress(target, signal, "sync"),
+                    )
                   : Promise.resolve<FingerprintSyncOutcome>({ status: "unsupported" }),
             )
           : { status: "forbidden" as const };
@@ -240,7 +273,7 @@ export class UsagePanel {
   }
 }
 
-export const PROBE_RPC_TIMEOUT_MS = 180_000;
+export const PROBE_RPC_TIMEOUT_MS = 200_000;
 export const SYNC_RPC_TIMEOUT_MS = 120_000;
 
 async function requestTyped<T>(
@@ -293,7 +326,7 @@ export function requestSync(
 
 type RemoteProbeExtra = Pick<
   Extract<ReturnType<typeof probeNodeRequest.parse>, { type: "fingerprint_run" }>,
-  "count" | "strict" | "backend" | "effort" | "fast"
+  "count" | "strict" | "backend" | "fast"
 >;
 
 export function probeRemoteSession(
@@ -303,26 +336,28 @@ export function probeRemoteSession(
   runId: string,
   signal: AbortSignal,
   extra?: RemoteProbeExtra,
+  onProgress?: FingerprintProgressListener,
 ) {
-  return requestProbe(
-    () =>
-      host.request(
-        "fingerprint_rpc",
-        {
-          type: "fingerprint_run",
-          id,
-          model,
-          runId,
-          ...(extra?.count !== undefined && { count: extra.count }),
-          ...(extra?.strict !== undefined && { strict: extra.strict }),
-          ...(extra?.backend !== undefined && { backend: extra.backend }),
-          ...(extra?.effort !== undefined && { effort: extra.effort }),
-          ...(extra?.fast !== undefined && { fast: extra.fast }),
-        },
-        PROBE_RPC_TIMEOUT_MS,
-      ),
-    () => host.channel.notify("fingerprint_rpc", { type: "fingerprint_cancel", runId }),
-    signal,
+  return followFingerprint(host, runId, signal, onProgress, () =>
+    requestProbe(
+      () =>
+        host.request(
+          "fingerprint_rpc",
+          {
+            type: "fingerprint_run",
+            id,
+            model,
+            runId,
+            ...(extra?.count !== undefined && { count: extra.count }),
+            ...(extra?.strict !== undefined && { strict: extra.strict }),
+            ...(extra?.backend !== undefined && { backend: extra.backend }),
+            ...(extra?.fast !== undefined && { fast: extra.fast }),
+          },
+          PROBE_RPC_TIMEOUT_MS,
+        ),
+      () => cancelRemoteFingerprint(host, runId),
+      signal,
+    ),
   );
 }
 
@@ -331,21 +366,56 @@ export function syncRemoteFingerprint(
   force: boolean | undefined,
   runId: string,
   signal: AbortSignal,
+  id?: string,
+  onProgress?: FingerprintProgressListener,
 ) {
-  return requestSync(
-    () =>
-      host.request(
-        "fingerprint_rpc",
-        {
-          type: "fingerprint_sync",
-          runId,
-          ...(force !== undefined && { force }),
-        },
-        SYNC_RPC_TIMEOUT_MS,
-      ),
-    () => host.channel.notify("fingerprint_rpc", { type: "fingerprint_cancel", runId }),
-    signal,
+  return followFingerprint(host, runId, signal, onProgress, () =>
+    requestSync(
+      () =>
+        host.request(
+          "fingerprint_rpc",
+          {
+            type: "fingerprint_sync",
+            runId,
+            ...(id !== undefined && { id }),
+            ...(force !== undefined && { force }),
+          },
+          SYNC_RPC_TIMEOUT_MS,
+        ),
+      () => cancelRemoteFingerprint(host, runId),
+      signal,
+    ),
   );
+}
+
+function cancelRemoteFingerprint(host: RemoteDevice, runId: string) {
+  const payload = { type: "fingerprint_cancel", runId };
+  if (host.notify) host.notify("fingerprint_rpc", payload);
+  else host.channel.notify("fingerprint_rpc", payload);
+}
+
+export async function followFingerprint<T>(
+  host: RemoteDevice,
+  runId: string,
+  signal: AbortSignal,
+  onProgress: FingerprintProgressListener | undefined,
+  task: () => Promise<T>,
+): Promise<T> {
+  const stop =
+    !signal.aborted && onProgress
+      ? host.watchFingerprint?.(runId, (progress) => {
+          if (!signal.aborted) onProgress(progress);
+        })
+      : undefined;
+  if (stop) signal.addEventListener("abort", stop, { once: true });
+  try {
+    return await task();
+  } finally {
+    if (stop) {
+      signal.removeEventListener("abort", stop);
+      stop();
+    }
+  }
 }
 
 export function parsePassive(value: unknown, target: FingerprintTarget): FingerprintUpdate | null {

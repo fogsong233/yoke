@@ -4,6 +4,7 @@ import {
   turnTelemetry,
   usageDeliveryReceipt,
   type TurnTelemetry,
+  type fingerprintRunProgress,
 } from "yoke-wire/protocol/usage";
 import { configurationFile } from "yoke-wire/runtime-storage";
 import { pluginNodeEnvelope, pluginScope } from "yoke-wire/protocol/plugin";
@@ -20,6 +21,7 @@ import { WebSocket } from "ws";
 import { z } from "zod";
 import { Channel } from "yoke-wire/protocol/channel";
 import type { DeviceSettings } from "yoke-wire/protocol/device";
+import { FingerprintExecution } from "./session/fingerprint";
 import { LocalHost } from "./session/host";
 import type { Host } from "yoke-wire/protocol/host";
 import { nodeProxy, type NodeConfig } from "yoke-wire/config";
@@ -56,8 +58,7 @@ function nodeAgent(node: NodeConfig) {
 }
 
 export class ExecutionNode {
-  private readonly probes = new Map<string, AbortController>();
-  private readonly fingerprintSyncs = new Map<string, AbortController>();
+  private readonly fingerprint: FingerprintExecution;
   private usageCenter = "";
   private usageReady = false;
   private usageFlight?: Channel;
@@ -143,6 +144,10 @@ export class ExecutionNode {
     this.account = services.loadDefaultAccount(base);
     this.channel = this.newChannel();
     const pluginProxy = () => this.config.harnessProxy?.proxy ?? this.config.node.proxy;
+    const bankProxy = () => {
+      const url = this.config.node.proxy;
+      return url ? { url } : undefined;
+    };
     const envAllowlist = () => this.config.node.plugin_env_allowlist;
     this.harnesses = new HarnessRuntime({
       config: () => this.config.harnesses,
@@ -175,6 +180,8 @@ export class ExecutionNode {
         pluginProxy,
         envAllowlist,
         this.harnesses,
+        undefined,
+        bankProxy,
       );
     this.sessions = new RemoteExecutionSessions(base, this.host, {
       environment: (config, account) =>
@@ -193,6 +200,18 @@ export class ExecutionNode {
       notify: (method, payload) => this.channel.notify(method, payload),
       call: (method, payload) => this.channel.call(method, payload),
     });
+    this.fingerprint = new FingerprintExecution(
+      this.host,
+      (id) => this.sessions.get(id)?.s.getState().config,
+      (model) =>
+        Object.hasOwn(this.config.modelProbes ?? {}, model)
+          ? this.config.modelProbes?.[model]
+          : undefined,
+      (model, backend) =>
+        backend
+          ? sessionEnvironment(this.config, this.account, model, undefined, backend)
+          : undefined,
+    );
     this.host.onPluginEvent = (scope, event) =>
       this.channel.call<boolean>("plugin_event", { scope, event }, 10_000);
     this.browser = new BrowserController(base, files, {
@@ -228,6 +247,8 @@ export class ExecutionNode {
               pluginProxy,
               envAllowlist,
               this.harnesses,
+              undefined,
+              bankProxy,
             )
           : this.host;
       this.source = openSource(
@@ -467,6 +488,18 @@ export class ExecutionNode {
     this.modelDiscovery.close();
     void this.harnesses.close();
   }
+  private publishFingerprintProgress(
+    signal: AbortSignal,
+    frame: ReturnType<typeof fingerprintRunProgress.parse>,
+  ) {
+    if (signal.aborted || !this.channel.connected) return;
+    try {
+      this.channel.notify("fingerprint_progress", frame);
+    } catch {
+      // Progress is ephemeral and must never interrupt the operation.
+    }
+  }
+
   private publishFrame(frame: Record<string, unknown>) {
     if (frame.type === "default_account") {
       this.account = this.services.loadDefaultAccount(this.base);
@@ -516,59 +549,19 @@ export class ExecutionNode {
     switch (method) {
       case "fingerprint_rpc": {
         const request = probeNodeRequest.parse(data);
-        if (request.type === "fingerprint_cancel") {
-          this.probes.get(request.runId)?.abort();
-          this.fingerprintSyncs.get(request.runId)?.abort();
-          return;
-        }
-        if (request.type === "fingerprint_sync") {
-          if (!this.host.syncFingerprintData) return { status: "unsupported" };
-          if (this.fingerprintSyncs.size) return { status: "busy" };
-          const controller = new AbortController();
-          this.fingerprintSyncs.set(request.runId, controller);
-          return this.host
-            .syncFingerprintData(
-              { force: request.force },
-              AbortSignal.any([controller.signal, this.transferScope.signal]),
-            )
-            .finally(() => this.fingerprintSyncs.delete(request.runId));
-        }
-        const config = this.sessions.get(request.id)?.s.getState().config;
-        const endpoint = Object.hasOwn(this.config.modelProbes ?? {}, request.model)
-          ? this.config.modelProbes?.[request.model]
-          : undefined;
-        if (config?.model && config.model !== request.model) return { status: "model-changed" };
-        const backend = config?.backend ?? request.backend;
-        if (!this.host.probeModel || (!endpoint && !backend)) return { status: "unsupported" };
-        if (this.probes.size) return { status: "busy" };
-        const controller = new AbortController();
-        this.probes.set(request.runId, controller);
-        const providerEnv =
-          config?.providerEnv ??
-          (backend
-            ? sessionEnvironment(this.config, this.account, request.model, undefined, backend)
-            : undefined);
-        return this.host
-          .probeModel(
-            {
-              agentId: request.id,
-              backend,
-              model: request.model,
-              effort: request.effort ?? config?.effort,
-              fast: request.fast ?? config?.fast,
-              providerEnv,
-              endpoint,
-              ...(request.count !== undefined && { count: request.count }),
-              ...(request.strict !== undefined && { strict: request.strict }),
-            },
-            AbortSignal.any([controller.signal, this.transferScope.signal]),
-          )
-          .finally(() => this.probes.delete(request.runId));
+        const signal = this.transferScope.signal;
+        return this.fingerprint.handle(request, signal, (progress) =>
+          this.publishFingerprintProgress(signal, { runId: request.runId, progress }),
+        );
       }
-      case "usage_library":
+      case "usage_library": {
         if (!this.subscribed || !this.source || this.source.id !== id)
           throw Error("Library unavailable");
-        return this.source.usage(data, this.transferScope.signal);
+        const signal = this.transferScope.signal;
+        return this.source.usage(data, signal, (frame) =>
+          this.publishFingerprintProgress(signal, frame),
+        );
+      }
       case "plugin_rpc": {
         const { scope, request } = pluginNodeEnvelope.parse(data);
         if (!this.host.pluginRequest) throw Error("Project plugins unavailable");
@@ -592,7 +585,9 @@ export class ExecutionNode {
       case "library_devices": {
         if (!this.subscribed || !this.source) throw Error("Library unavailable");
         const channel = this.channel;
-        return this.source.connectDevices(data, (method, payload) => channel.call(method, payload));
+        return this.source.connectDevices(data, (method, payload, timeoutMs) =>
+          channel.call(method, payload, timeoutMs),
+        );
       }
       case "library_session":
         if (!this.subscribed || !this.source) throw Error("Library unavailable");

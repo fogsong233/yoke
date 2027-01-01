@@ -1,3 +1,4 @@
+import type { FingerprintProgressListener } from "yoke-wire/protocol/usage";
 import { LibraryUsage } from "../../core/usage/panel";
 import type { usageLibraryRequest } from "yoke-wire/protocol/usage";
 import { bindSearch } from "../../core/search/delegate";
@@ -88,9 +89,13 @@ export class Library extends LocalWorkspaces {
     () => new Set(this.workspaces.keys()),
   );
 
-  readUsage(request: ReturnType<typeof usageLibraryRequest.parse>, signal: AbortSignal) {
+  readUsage(
+    request: ReturnType<typeof usageLibraryRequest.parse>,
+    signal: AbortSignal,
+    onProgress?: FingerprintProgressListener,
+  ) {
     if (this.closed) throw Error("Library closed");
-    return this.usage.request(request, signal);
+    return this.usage.request(request, signal, onProgress);
   }
   constructor(
     base: string,
@@ -158,7 +163,7 @@ export class Library extends LocalWorkspaces {
   }
   connectDevices(
     devices: LibraryDevice[],
-    call: (method: string, payload: unknown) => Promise<unknown>,
+    call: (method: string, payload: unknown, timeoutMs?: number) => Promise<unknown>,
   ) {
     this.devices.update(devices, call, this.uploadsDir, (host) => this.hostRegistry.register(host));
     for (const host of this.hostRegistry.getAll()) {

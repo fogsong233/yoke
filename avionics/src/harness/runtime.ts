@@ -1,3 +1,4 @@
+import { abortable } from "../lifetime";
 import { statSync } from "node:fs";
 import { resolve } from "node:path";
 import { createAcpDriver } from "../acp/driver";
@@ -308,13 +309,14 @@ export class HarnessRuntime {
 
   async launchForTurn(
     id: DriverId,
-    { injected = false }: { injected?: boolean } = {},
+    { injected = false, signal }: { injected?: boolean; signal?: AbortSignal } = {},
   ): Promise<DriverLaunchOptions> {
+    signal?.throwIfAborted();
     if (injected && this.config(id)?.enabled !== false) return this.configuredLaunch(id);
     const current = this.status(id);
     if (current.mode === "managed" && !current.available) this.install(id);
     const pending = this.installs.get(id);
-    if (pending && !current.available) await pending;
+    if (pending && !current.available) await (signal ? abortable(pending, signal) : pending);
     const launch = this.launch(id);
     if (!launch) throw new Error(`Harness ${id} unavailable (${this.status(id).code})`);
     return launch;

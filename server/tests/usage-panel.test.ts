@@ -27,7 +27,7 @@ function makeHost(
 }
 
 describe("probeRemoteSession, syncRemoteFingerprint and request helpers", () => {
-  it("passes PROBE_RPC_TIMEOUT_MS (180s) and count/strict to host.request", async () => {
+  it("passes PROBE_RPC_TIMEOUT_MS (200s) and count/strict to host.request", async () => {
     const request = vi.fn().mockResolvedValue({ status: "busy" });
     const notify = vi.fn<RemoteDevice["channel"]["notify"]>();
     const host = makeHost(request, notify);
@@ -37,10 +37,10 @@ describe("probeRemoteSession, syncRemoteFingerprint and request helpers", () => 
       "gpt-6.2-astra",
       "run-1",
       new AbortController().signal,
-      { count: 3, strict: true, backend: "codex", effort: "high", fast: false },
+      { count: 3, strict: true, backend: "codex", fast: false },
     );
     expect(outcome).toEqual({ status: "busy" });
-    expect(PROBE_RPC_TIMEOUT_MS).toBe(180_000);
+    expect(PROBE_RPC_TIMEOUT_MS).toBe(200_000);
     expect(request).toHaveBeenCalledWith(
       "fingerprint_rpc",
       {
@@ -51,7 +51,6 @@ describe("probeRemoteSession, syncRemoteFingerprint and request helpers", () => 
         count: 3,
         strict: true,
         backend: "codex",
-        effort: "high",
         fast: false,
       },
       PROBE_RPC_TIMEOUT_MS,

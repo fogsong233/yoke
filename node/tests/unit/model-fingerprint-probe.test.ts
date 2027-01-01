@@ -368,6 +368,8 @@ it("syncs Dubias cache under statePath, runs 3-session Dubias probes, scopes coo
         sources: [`http://127.0.0.1:${port}/data/`],
       });
 
+    const builtinRuntime = new HarnessRuntime({ config: () => ({}) });
+    const selectLaunch = vi.spyOn(builtinRuntime, "launchForTurn").mockResolvedValue({});
     const host = new LocalHost(
       () => {},
       "local",
@@ -375,10 +377,10 @@ it("syncs Dubias cache under statePath, runs 3-session Dubias probes, scopes coo
       undefined,
       base,
       undefined,
+      () => ({ proxy: { url: "http://127.0.0.1:7897" } }),
       undefined,
       undefined,
-      undefined,
-      undefined,
+      builtinRuntime,
       makeStore(),
     );
 
@@ -403,6 +405,10 @@ it("syncs Dubias cache under statePath, runs 3-session Dubias probes, scopes coo
     expect(matched.status).toBe("completed");
     if (matched.status !== "completed") throw new Error("expected completed report");
     expect(matched.report.mode).toBe("harness");
+    const selection = selectLaunch.mock.calls.find(([, options]) => options?.signal);
+    expect(selection?.[0]).toBe("codex");
+    expect(selection?.[1]?.signal).toBeInstanceOf(AbortSignal);
+    expect(matched.report.route?.kind).toBe("proxied");
     expect(matched.report.dubias?.claimVerdict).toBe("matched");
     expect(matched.report.dubias?.usedOutputs).toBe(3);
     expect(matched.report.confidence).toBe("high");
@@ -491,7 +497,7 @@ it("syncs Dubias cache under statePath, runs 3-session Dubias probes, scopes coo
       undefined,
       base,
       undefined,
-      undefined,
+      () => ({ proxy: { url: "http://127.0.0.1:7897" } }),
       undefined,
       undefined,
       harnesses,
@@ -504,6 +510,7 @@ it("syncs Dubias cache under statePath, runs 3-session Dubias probes, scopes coo
     expect(acpRes.status).toBe("completed");
     if (acpRes.status === "completed") {
       expect(acpRes.report.mode).toBe("harness");
+      expect(acpRes.report.route?.kind).toBe("proxied");
       expect(acpRes.report.dubias?.claimVerdict).toBe("unscorable");
     }
     const logged = readFileSync(fixtureLog, "utf8")

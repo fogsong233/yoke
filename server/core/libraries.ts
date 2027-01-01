@@ -1,3 +1,4 @@
+import type { FingerprintProgressListener } from "yoke-wire/protocol/usage";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { RemoteHost } from "./remote";
@@ -26,6 +27,7 @@ import {
   PROBE_RPC_TIMEOUT_MS,
   SYNC_RPC_TIMEOUT_MS,
   parsePassive,
+  followFingerprint,
   requestProbe,
   requestSync,
 } from "./usage/panel";
@@ -654,22 +656,29 @@ export class Libraries {
     );
   }
 
-  probe(target: ProbeTarget, runId: string, signal: AbortSignal): Promise<ProbeOutcome> {
+  probe(
+    target: ProbeTarget,
+    runId: string,
+    signal: AbortSignal,
+    onProgress?: FingerprintProgressListener,
+  ): Promise<ProbeOutcome> {
     const owner = this.owner(target.workspaceId);
     if (!owner || !this.online(owner)) return Promise.resolve({ status: "offline" });
-    return requestProbe(
-      () =>
-        this.usageRequest(
-          owner,
-          { type: "fingerprint_run", ...target, runId },
-          PROBE_RPC_TIMEOUT_MS,
-        ),
-      () =>
-        owner.host.channel.notify("usage_library", {
-          id: owner.library,
-          body: { type: "fingerprint_cancel", runId },
-        }),
-      signal,
+    return followFingerprint(owner.host, runId, signal, onProgress, () =>
+      requestProbe(
+        () =>
+          this.usageRequest(
+            owner,
+            { type: "fingerprint_run", ...target, runId },
+            PROBE_RPC_TIMEOUT_MS + 5_000,
+          ),
+        () =>
+          owner.host.channel.notify("usage_library", {
+            id: owner.library,
+            body: { type: "fingerprint_cancel", runId },
+          }),
+        signal,
+      ),
     );
   }
   syncFingerprint(
@@ -677,27 +686,30 @@ export class Libraries {
     force: boolean | undefined,
     runId: string,
     signal: AbortSignal,
+    onProgress?: FingerprintProgressListener,
   ): Promise<FingerprintSyncOutcome> {
     const owner = this.owner(target.workspaceId);
     if (!owner || !this.online(owner)) return Promise.resolve({ status: "offline" });
-    return requestSync(
-      () =>
-        this.usageRequest(
-          owner,
-          {
-            type: "fingerprint_sync",
-            ...target,
-            runId,
-            ...(force !== undefined && { force }),
-          },
-          SYNC_RPC_TIMEOUT_MS,
-        ),
-      () =>
-        owner.host.channel.notify("usage_library", {
-          id: owner.library,
-          body: { type: "fingerprint_cancel", runId },
-        }),
-      signal,
+    return followFingerprint(owner.host, runId, signal, onProgress, () =>
+      requestSync(
+        () =>
+          this.usageRequest(
+            owner,
+            {
+              type: "fingerprint_sync",
+              ...target,
+              runId,
+              ...(force !== undefined && { force }),
+            },
+            SYNC_RPC_TIMEOUT_MS + 5_000,
+          ),
+        () =>
+          owner.host.channel.notify("usage_library", {
+            id: owner.library,
+            body: { type: "fingerprint_cancel", runId },
+          }),
+        signal,
+      ),
     );
   }
   private async read(

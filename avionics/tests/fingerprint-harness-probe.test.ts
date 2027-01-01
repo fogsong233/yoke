@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import {
   BaseTurnHandle,
   DubiasDetectorStore,
@@ -34,7 +34,10 @@ function makeMockDriver(options: {
   reply: (callIndex: number, spec: SessionSpec) => string;
   observedModel?: string;
   expectedModel?: string | null;
-  hold?: boolean;
+  hold?: boolean | ((index: number) => boolean);
+  sendBarrier?: Promise<void>;
+  heldText?: string;
+  onSend?: (callIndex: number) => void;
   onOpen?: (spec: SessionSpec) => void;
 }): {
   driver: Driver;
@@ -73,12 +76,21 @@ function makeMockDriver(options: {
           turns++;
           sentPrompts.push(input.text);
           const handle = new BaseTurnHandle(`t-${callIndex}-${turns}`);
-          if (options.hold) {
+          options.onSend?.(callIndex);
+          if (typeof options.hold === "function" ? options.hold(callIndex) : options.hold) {
             abortTurn = () => handle.emit({ kind: "result", content: "", interrupted: true });
+            const content = options.heldText;
+            if (content)
+              queueMicrotask(() => {
+                for (const listener of listeners) {
+                  listener({ kind: "thinking_delta", content: "choosing numbers" });
+                  listener({ kind: "text_delta", content });
+                }
+              });
             return handle;
           }
           const text = options.reply(callIndex, spec);
-          queueMicrotask(() => {
+          const send = () => {
             const telemetry = turnTelemetry(
               "codex",
               "app-server",
@@ -99,9 +111,12 @@ function makeMockDriver(options: {
               "completed",
             );
             for (const listener of listeners) listener({ kind: "turn_telemetry", telemetry });
+            for (const listener of listeners) listener({ kind: "text_delta", content: text });
             handle.emit({ kind: "text_delta", content: text });
             handle.emit({ kind: "result", content: text });
-          });
+          };
+          if (options.sendBarrier) void options.sendBarrier.then(send);
+          else queueMicrotask(send);
           return handle;
         },
         steer: () => Promise.resolve(false),
@@ -515,7 +530,7 @@ it("flags replay responses, inline <think> markup, cancellation cleanup, timeout
         count: 1,
         signal: new AbortController().signal,
       }),
-    ).toEqual({ status: "timeout" });
+    ).toEqual({ status: "timeout", detail: "Harness turn idle timeout" });
 
     // 5. app.probeModel does not forward approve handler and dispose() aborts in-flight probes.
     let sawApprove: boolean | undefined;
@@ -547,6 +562,110 @@ it("flags replay responses, inline <think> markup, cancellation cleanup, timeout
     expect(await probePromise).toEqual({ status: "cancelled" });
     expect(sawApprove).toBe(false);
     expect(held.closedCount()).toBe(held.openCount());
+  } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+it("starts three isolated samples together, uses the lowest declared effort and scores completed work at the overall deadline", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "avionics-hprobe-deadline-"));
+  const dataDir = join(dir, "dubias-data");
+  writeDubiasFixtureDir(dataDir);
+  const store = new DubiasDetectorStore({ cachePath: join(dir, "unused.bin"), sources: dataDir });
+  const deadline = new AbortController();
+  const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
+  const timeout = vi
+    .spyOn(AbortSignal, "timeout")
+    .mockImplementation((ms) => (ms === 180_000 ? deadline.signal : originalTimeout(ms)));
+  let startAll!: () => void;
+  const allStarted = new Promise<void>((resolve) => {
+    startAll = resolve;
+  });
+  const sent = new Set<number>();
+  const specs: SessionSpec[] = [];
+  const { driver, closedCount, cwds } = makeMockDriver({
+    id: "codex",
+    reply: () => generateFixtureReply("gpt-6.2-astra", 34),
+    hold: (index) => index > 1,
+    onOpen: (spec) => specs.push(spec),
+    onSend: (index) => {
+      sent.add(index);
+      if (sent.size === 3) startAll();
+    },
+    sendBarrier: allStarted,
+  });
+  try {
+    const progress = vi.fn<NonNullable<Parameters<typeof probeHarnessModel>[0]["onProgress"]>>(
+      (frame) => {
+        if (frame.completed === 1) deadline.abort();
+      },
+    );
+    const result = await probeHarnessModel({
+      driver,
+      driverId: "codex",
+      model: "gpt-6.2-astra",
+      models: [
+        {
+          id: "gpt-6.2-astra",
+          label: "Astra",
+          backend: "codex",
+          effortLevels: ["minimal", "high"],
+        },
+      ],
+      store,
+      signal: new AbortController().signal,
+      onProgress: progress,
+    });
+    expect(sent.size).toBe(3);
+    expect(specs.map((spec) => spec.effort)).toEqual(["minimal", "minimal", "minimal"]);
+    expect(result).toMatchObject({
+      status: "completed",
+      report: { dubias: { decision: "partial", usedOutputs: 1, totalChallenges: 3 } },
+    });
+    expect(progress.mock.calls.flat().map(({ phase }) => phase)).toContain("analyzing");
+    expect(
+      progress.mock.calls
+        .at(-1)?.[0]
+        .samples.map(({ state }) => state)
+        .sort(),
+    ).toEqual(["completed", "timeout", "timeout"]);
+    expect(closedCount()).toBe(3);
+    expect(cwds.some(existsSync)).toBe(false);
+  } finally {
+    timeout.mockRestore();
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+it("reports parsed numbers from a short burst before the turn returns a result", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "avionics-hprobe-delta-"));
+  writeDubiasFixtureDir(dir);
+  const store = new DubiasDetectorStore({ cachePath: join(dir, "unused.bin"), sources: dir });
+  const controller = new AbortController();
+  const mock = makeMockDriver({
+    id: "codex",
+    hold: true,
+    reply: () => "",
+    heldText: "10, 20, 30, ",
+  });
+  const states: string[] = [];
+  try {
+    const result = await probeHarnessModel({
+      driver: mock.driver,
+      driverId: "codex",
+      model: "gpt-6.2-astra",
+      count: 1,
+      store,
+      signal: controller.signal,
+      onProgress: (progress) => {
+        const sample = progress.samples[0];
+        if (sample) states.push(sample.state);
+        if (sample?.state === "streaming" && sample.parsedNumbers === 3) controller.abort();
+      },
+    });
+    expect(result).toEqual({ status: "cancelled" });
+    expect(states).toEqual(["queued", "starting", "thinking", "streaming", "streaming"]);
+    expect(mock.closedCount()).toBe(1);
   } finally {
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }

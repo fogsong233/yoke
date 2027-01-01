@@ -122,6 +122,11 @@ export type DeviceSettings = {
 };
 
 export interface RemoteDevice {
+  watchFingerprint?(
+    runId: string,
+    onProgress: import("./usage").FingerprintProgressListener,
+  ): () => void;
+  notify?(method: string, payload: unknown): void;
   readonly connected: boolean;
   readonly settings: DeviceSettings;
   readonly channel: Pick<Channel, "notify">;

@@ -5,7 +5,7 @@ import { principalId } from "../transport/peer-owner";
 import { rtcCommand, transferRequest } from "./transfer";
 import { delegateSurface, surfaceOperation } from "./surface";
 import { permissionActions } from "./permissions";
-import { usageDelivery } from "./usage";
+import { fingerprintRunProgress, probeNodeRequest, usageDelivery } from "./usage";
 import { route } from "../transport/signal";
 
 export const libraryRecordId = z
@@ -57,10 +57,12 @@ const sessionActions = z.string().refine((action) => AGENT_ACTIONS.split("/").in
 export const libraryExecution = z.object({
   library,
   hostId: libraryDeviceId,
+  timeoutMs: z.int().positive().max(210_000).optional(),
   command: z.discriminatedUnion("method", [
     z.object({ method: z.literal("restore"), payload: restore }),
     z.object({ method: z.literal("restore_task"), payload: restore }),
     z.object({ method: z.literal("destroy"), payload: session }),
+    z.object({ method: z.literal("fingerprint_rpc"), payload: probeNodeRequest }),
     z.object({
       method: z.literal("action"),
       payload: session.extend({ action: sessionActions, args: z.array(z.unknown()) }),
@@ -86,6 +88,11 @@ export const libraryExecution = z.object({
 
 const relayed = { library, hostId: libraryDeviceId };
 export const librarySessionFrame = z.discriminatedUnion("method", [
+  z.object({
+    ...relayed,
+    method: z.literal("fingerprint_progress"),
+    payload: fingerprintRunProgress,
+  }),
   z.object({
     ...relayed,
     method: z.literal("event"),

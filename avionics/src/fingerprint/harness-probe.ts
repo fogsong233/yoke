@@ -1,7 +1,13 @@
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { agyModelId, codexModelId, cursorModel } from "../models";
+import {
+  agyModelId,
+  codexModelId,
+  cursorModel,
+  findModelOption,
+  type ModelOption,
+} from "../models";
 import type { ProxySetting } from "../proxy";
 import type { Driver, DriverLaunchOptions, Session } from "../session";
 import {
@@ -19,12 +25,21 @@ import {
   defaultDubiasCachePath,
   evaluateDubiasClaim,
   generateDubiasChallenges,
+  parseDubiasNumbers,
   prepareDubiasReply,
   type DubiasChallenge,
   type DubiasDetector,
   type DubiasOutput,
   type DubiasProbeSummary,
 } from "./dubias";
+import {
+  createProbeProgress,
+  PROBE_BUDGET_MS,
+  PROGRESS_INTERVAL_MS,
+  runProbeSamples,
+  type ProbeProgress,
+  type ProbeSampleState,
+} from "./progress";
 import { defaultBaseUrlVars, hasInlineThinkMarkup, inspectRoute } from "./route";
 
 export type ProbeDimension =
@@ -73,6 +88,7 @@ export type FingerprintProbeOutcome =
         | "failed"
         | "forbidden"
         | "model-changed";
+      readonly detail?: string;
     };
 
 export interface HarnessProbeOptions {
@@ -81,6 +97,8 @@ export interface HarnessProbeOptions {
   readonly model: string;
   readonly sessionModel?: string | null;
   readonly effort?: string;
+  readonly models?: readonly ModelOption[];
+  readonly onProgress?: (progress: ProbeProgress) => void;
   readonly fast?: boolean;
   readonly env?: Readonly<Record<string, string>>;
   readonly proxy?: ProxySetting;
@@ -189,19 +207,15 @@ function waitForTurn(
     }
     const handle = session.send({ text });
     const onAbort = () => {
+      signal.removeEventListener("abort", onAbort);
       void session.abort("user").catch(() => {});
+      reject(new Error("Probe aborted"));
     };
     signal.addEventListener("abort", onAbort, { once: true });
-    void handle.result.then(
-      (result) => {
-        signal.removeEventListener("abort", onAbort);
-        resolve(result);
-      },
-      (error: unknown) => {
-        signal.removeEventListener("abort", onAbort);
-        reject(error instanceof Error ? error : new Error(String(error)));
-      },
-    );
+    if (signal.aborted) onAbort();
+    void handle.result
+      .then(resolve, reject)
+      .finally(() => signal.removeEventListener("abort", onAbort));
   });
 }
 
@@ -215,31 +229,36 @@ interface ChallengeRunResult {
   readonly telemetry: readonly TurnTelemetry[];
   readonly errorCode?: TurnErrorCode;
   readonly interrupted: boolean;
+  readonly detail?: string;
 }
 
 async function runIsolatedChallenge(
   challenge: DubiasChallenge,
   options: HarnessProbeOptions,
-  timeoutMs: number,
   strict: boolean,
   scope: AbortSignal,
+  update: (state: ProbeSampleState, parsedNumbers?: number, detail?: string) => void,
 ): Promise<ChallengeRunResult> {
-  const { driver, driverId, model, effort, fast, env, proxy, launch } = options;
+  const { driver, driverId, model, fast, env, proxy, launch } = options;
   let cwd: string | undefined;
   let session: Session | undefined;
   const telemetry: TurnTelemetry[] = [];
   let sawNativeReasoning = false;
   try {
     scope.throwIfAborted();
+    update("starting");
     cwd = await mkdtemp(join(tmpdir(), "avionics-probe-"));
     scope.throwIfAborted();
     const openModel = options.sessionModel === null ? undefined : (options.sessionModel ?? model);
+    const levels =
+      findModelOption(model, options.models)?.effortLevels ?? driver.capabilities.effort;
+    const effort = options.effort ?? (openModel === undefined ? undefined : levels[0]);
     session = driver.open(
       {
         driver: driverId,
         cwd,
         ...(openModel !== undefined && { model: openModel }),
-        effort,
+        ...(effort !== undefined && { effort }),
         fast,
         env,
         mcpServers: {},
@@ -248,20 +267,61 @@ async function runIsolatedChallenge(
       {
         ...launch,
         proxy: proxy ?? launch?.proxy,
-        turnIdleTimeoutMs: Math.min(timeoutMs, 60_000),
+        turnIdleTimeoutMs: 90_000,
       },
     );
+    let streaming = false;
+    let output = "";
+    let lastParsedAt = -Infinity;
+    let listening = true;
+    let parseTimer: ReturnType<typeof setTimeout> | undefined;
     const unsubscribe = session.on((event: AvionicsEvent) => {
+      if (scope.aborted) return;
       if (event.kind === "turn_telemetry") {
         telemetry.push(event.telemetry);
         if (event.telemetry.fingerprint.reasoning !== null) sawNativeReasoning = true;
-      } else if (event.kind === "thinking" || event.kind === "thinking_delta") {
-        if (event.content) sawNativeReasoning = true;
+      } else if (
+        event.kind === "thinking" ||
+        event.kind === "thinking_delta" ||
+        event.kind === "thinking_tokens"
+      ) {
+        if (event.kind === "thinking_tokens" ? event.tokens > 0 : event.content)
+          sawNativeReasoning = true;
+        if (!streaming) update("thinking");
+      } else if (event.kind === "text_delta" || (event.kind === "text" && !event.streamed)) {
+        if (!streaming) {
+          streaming = true;
+          update("streaming");
+        }
+        if (!options.onProgress) return;
+        output += event.content.slice(0, Math.max(0, 65_536 - output.length));
+        const remaining = PROGRESS_INTERVAL_MS - (performance.now() - lastParsedAt);
+        parseTimer ??= setTimeout(
+          () => {
+            parseTimer = undefined;
+            lastParsedAt = performance.now();
+            void parseDubiasNumbers(output)
+              .then((numbers) => {
+                if (listening && !scope.aborted) update("streaming", numbers.length);
+              })
+              .catch(() => {});
+          },
+          Math.max(0, Math.ceil(remaining)),
+        );
       }
     });
     try {
       const result = await waitForTurn(session, challenge.prompt, scope);
-      if (result.interrupted) {
+      scope.throwIfAborted();
+      if (result.interrupted || result.error) {
+        const state =
+          result.errorCode === "timeout" ? "timeout" : result.interrupted ? "cancelled" : "failed";
+        const detail =
+          result.errorCode === "timeout"
+            ? "Harness turn idle timeout"
+            : "Harness turn ended before a reply";
+        listening = false;
+        update(state, undefined, detail);
         return {
           completed: false,
           rawText: "",
@@ -270,26 +330,19 @@ async function runIsolatedChallenge(
           sawNativeReasoning,
           sawText: false,
           telemetry,
-          interrupted: true,
-        };
-      }
-      if (result.error) {
-        return {
-          completed: false,
-          rawText: "",
-          preparedText: "",
-          sawInlineThink: false,
-          sawNativeReasoning,
-          sawText: false,
-          telemetry,
+          interrupted: result.interrupted,
           errorCode: result.errorCode,
-          interrupted: false,
+          detail,
         };
       }
       const rawText = result.content;
       const sawText = rawText.trim().length > 0;
       const sawInlineThink = !sawNativeReasoning && hasInlineThinkMarkup(rawText);
       const preparedText = await prepareDubiasReply(rawText, challenge.expected_count, strict);
+      const parsed = options.onProgress ? (await parseDubiasNumbers(rawText)).length : undefined;
+      scope.throwIfAborted();
+      listening = false;
+      update("completed", parsed);
       return {
         completed: true,
         rawText,
@@ -301,6 +354,8 @@ async function runIsolatedChallenge(
         interrupted: false,
       };
     } finally {
+      listening = false;
+      clearTimeout(parseTimer);
       unsubscribe();
     }
   } finally {
@@ -320,9 +375,7 @@ export async function probeHarnessModel(
   const rawCount = Number.isFinite(options.count) ? Math.trunc(options.count!) : 3;
   const count = Math.max(1, Math.min(3, rawCount));
   const strict = Boolean(options.strict);
-  const rawParallel = Number.isFinite(options.parallel) ? Math.trunc(options.parallel!) : 1;
-  const parallel = Math.max(1, Math.min(count, rawParallel));
-  const rawTimeout = Number.isFinite(options.timeoutMs) ? options.timeoutMs! : 165_000;
+  const rawTimeout = Number.isFinite(options.timeoutMs) ? options.timeoutMs! : PROBE_BUDGET_MS;
   const timeoutMs = Math.max(5_000, rawTimeout);
 
   if (signal.aborted) return { status: "cancelled" };
@@ -334,7 +387,10 @@ export async function probeHarnessModel(
     baseUrlVars: defaultBaseUrlVars(driverId),
   });
 
+  const progress = createProbeProgress(count, signal, options.onProgress);
+  let stage = "Loading fingerprint bank";
   try {
+    progress.emit("loading-bank");
     scope.throwIfAborted();
     let detector: DubiasDetector;
     let bankModelCount: number;
@@ -344,7 +400,7 @@ export async function probeHarnessModel(
     } else {
       const store =
         options.store ?? new DubiasDetectorStore({ cachePath: defaultDubiasCachePath() });
-      const loaded = await store.getDetector(scope);
+      const loaded = await store.getDetector(scope, proxy ?? launch?.proxy);
       detector = loaded.detector;
       bankModelCount = loaded.modelCount;
     }
@@ -352,29 +408,24 @@ export async function probeHarnessModel(
     const challenges = options.challenges
       ? options.challenges.slice(0, count)
       : await generateDubiasChallenges(count);
-    if (!challenges.length) return { status: "failed" };
-
-    const results: Array<ChallengeRunResult | undefined> = Array.from(
-      { length: challenges.length },
-      () => undefined,
-    );
-    let nextIndex = 0;
-    let transportFailure = false;
-
-    const worker = async () => {
-      while (!scope.aborted && nextIndex < challenges.length) {
-        const index = nextIndex++;
+    if (!challenges.length) return { status: "failed", detail: "No challenges available" };
+    stage = "Running harness challenges";
+    progress.queue(challenges);
+    const results = await runProbeSamples(
+      challenges.length,
+      options.parallel,
+      scope,
+      async (index, sample) => {
+        const update = progress.sample(index);
         try {
-          results[index] = await runIsolatedChallenge(
-            challenges[index],
-            options,
-            timeoutMs,
-            strict,
-            scope,
-          );
+          return await runIsolatedChallenge(challenges[index], options, strict, sample, update);
         } catch {
-          transportFailure = true;
-          results[index] = {
+          const state = signal.aborted ? "cancelled" : sample.aborted ? "timeout" : "failed";
+          const detail = sample.aborted
+            ? "Harness challenge deadline reached"
+            : "Harness startup or turn failed";
+          update(state, undefined, detail);
+          return {
             completed: false,
             rawText: "",
             preparedText: "",
@@ -382,33 +433,26 @@ export async function probeHarnessModel(
             sawNativeReasoning: false,
             sawText: false,
             telemetry: [],
-            interrupted: false,
-          };
+            interrupted: state === "cancelled",
+            errorCode: state === "timeout" ? "timeout" : undefined,
+            detail,
+          } satisfies ChallengeRunResult;
         }
-      }
-    };
+      },
+    );
 
-    await Promise.all(Array.from({ length: parallel }, worker));
-
-    if (scope.aborted) {
-      return { status: signal.aborted ? "cancelled" : "timeout" };
-    }
-
-    const settled = results.filter((item): item is ChallengeRunResult => item !== undefined);
-    const completed = settled.filter((item) => item.completed);
-    if (!completed.length) {
+    if (signal.aborted) return { status: "cancelled" };
+    const settled = results.filter((item) => item !== undefined);
+    if (!settled.some((item) => item.completed)) {
+      const timedOut = settled.find((item) => item.errorCode === "timeout");
+      if (timedOut || deadline.aborted)
+        return { status: "timeout", detail: timedOut?.detail ?? stage };
       if (settled.some((item) => item.interrupted)) return { status: "cancelled" };
-      let lastErrorCode: TurnErrorCode | undefined;
-      for (let i = settled.length - 1; i >= 0; i--) {
-        if (settled[i].errorCode !== undefined) {
-          lastErrorCode = settled[i].errorCode;
-          break;
-        }
-      }
-      if (lastErrorCode === "timeout") return { status: "timeout" };
-      if (transportFailure || settled.length > 0) return { status: "failed" };
-      return { status: "failed" };
+      return { status: "failed", detail: settled[0]?.detail ?? stage };
     }
+    if (deadline.aborted) progress.expireQueued();
+    stage = "Analyzing fingerprint samples";
+    progress.emit("analyzing");
 
     const telemetry = settled.flatMap((item) => item.telemetry);
     const sawInlineThink = settled.some((item) => item.sawInlineThink);
@@ -434,6 +478,7 @@ export async function probeHarnessModel(
       rawTexts,
     );
 
+    if (signal.aborted) return { status: "cancelled" };
     const extraAnomalies: FingerprintAnomaly[] = [];
     if (sawInlineThink && !sawNativeReasoning) extraAnomalies.push("inline-think-markup");
     const evidence = mergePassive(
@@ -532,6 +577,9 @@ export async function probeHarnessModel(
   } catch {
     return {
       status: signal.aborted ? "cancelled" : deadline.aborted ? "timeout" : "failed",
+      ...(!signal.aborted && { detail: stage }),
     };
+  } finally {
+    progress.dispose();
   }
 }

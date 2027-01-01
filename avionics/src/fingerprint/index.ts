@@ -33,6 +33,7 @@ export {
   type ProbeDimension,
   type ProbeDimensionResult,
 } from "./harness-probe";
+export type { ProbeProgress, SyncProgress } from "./progress";
 export {
   defaultBaseUrlVars,
   hasInlineThinkMarkup,

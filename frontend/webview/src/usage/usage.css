@@ -375,3 +375,24 @@
     transition: none;
   }
 }
+
+.fingerprint-progress,
+.fingerprint-detail {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.fingerprint-progress .usage-line {
+  flex-wrap: wrap;
+}
+
+.fingerprint-progress progress {
+  display: block;
+  width: 100%;
+  height: 0.5rem;
+  margin-block: 0.35rem;
+}
+
+.fingerprint-detail {
+  display: block;
+}

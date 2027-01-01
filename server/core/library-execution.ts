@@ -1,3 +1,4 @@
+import type { FingerprintProgressListener } from "yoke-wire/protocol/usage";
 import { createHash, randomUUID } from "node:crypto";
 import { DeviceUnavailable } from "yoke-wire/protocol/channel";
 import { libraryExecution, type LibraryDevice } from "yoke-wire/protocol/library";
@@ -14,7 +15,8 @@ export function libraryExecutionId(library: string, id: string) {
 export type LibraryTarget = {
   info(): LibraryDevice;
   online(): boolean;
-  request(method: Command["method"], payload: unknown): Promise<unknown>;
+  request(method: Command["method"], payload: unknown, timeoutMs?: number): Promise<unknown>;
+  watchFingerprint(runId: string, onProgress: FingerprintProgressListener): () => void;
   attach(id: string, receive: Receive): () => void;
 };
 
@@ -25,11 +27,12 @@ export function remoteLibraryTarget(host: RemoteHost): LibraryTarget {
   const target: LibraryTarget = {
     info: () => ({ id: host.id, label: host.label, ...host.settings }),
     online: () => host.connected,
-    request: (method, payload) => {
+    request: (method, payload, timeoutMs) => {
       if (method === "destroy") return Promise.resolve(host.channel.notify(method, payload));
       if (method === "action") return host.channel.call(method, payload);
-      return host.request(method, payload);
+      return host.request(method, payload, timeoutMs);
     },
+    watchFingerprint: (id, receive) => host.watchFingerprint(id, receive),
     attach: (id, receive) => host.attachRelay(id, receive),
   };
   targets.set(host, target);
@@ -64,6 +67,7 @@ type FileHandle = {
 // connection. The executor's agent ID belongs to a separate namespace.
 export class LibraryExecution {
   private readonly sessions = new Map<string, Session>();
+  private readonly probes = new Map<string, { hostId: string; live(): boolean; cancel(): void }>();
   private readonly files = new Map<string, FileHandle>();
   private readonly principal = randomUUID();
   private closed = false;
@@ -78,7 +82,7 @@ export class LibraryExecution {
   }
 
   async execute(input: unknown) {
-    const { library, hostId, command } = libraryExecution.parse(input);
+    const { library, hostId, command, timeoutMs } = libraryExecution.parse(input);
     if (
       this.closed ||
       library !== this.owner.library ||
@@ -158,6 +162,8 @@ export class LibraryExecution {
           throw Error("Session unavailable");
         return target.request(method, { ...payload, id: binding.id });
       }
+      case "fingerprint_rpc":
+        return this.fingerprint(target, command.payload, hostId, live, timeoutMs);
       case "transfer":
       case "rtc":
         return this.file(target, command, live);
@@ -167,6 +173,72 @@ export class LibraryExecution {
         const result = await target.request(method, payload);
         if (!live()) throw new DeviceUnavailable(503);
         return result;
+    }
+  }
+
+  private async fingerprint(
+    target: LibraryTarget,
+    request: Extract<Command, { method: "fingerprint_rpc" }>["payload"],
+    hostId: string,
+    live: () => boolean,
+    timeoutMs?: number,
+  ) {
+    const { runId } = request;
+    if (request.type === "fingerprint_cancel") {
+      const binding = this.probes.get(runId);
+      if (binding?.hostId === hostId) binding.cancel();
+      return;
+    }
+    const id = request.id;
+    const session = id && this.sessions.get(id);
+    if (!session || session.hostId !== hostId || !session.live()) throw new DeviceUnavailable(503);
+    if (this.probes.has(runId)) return { status: "busy" };
+
+    const executorRunId = randomUUID();
+    const active = () => live() && session.live() && this.probes.get(runId) === binding;
+    const finish = () => {
+      if (this.probes.get(runId) === binding) this.probes.delete(runId);
+      detach();
+    };
+    const binding = {
+      hostId,
+      live: active,
+      cancel: () => {
+        finish();
+        void target
+          .request("fingerprint_rpc", { type: "fingerprint_cancel", runId: executorRunId })
+          .catch(() => {});
+      },
+    };
+    const detach = target.watchFingerprint(executorRunId, (progress) => {
+      if (!active()) return;
+      try {
+        this.owner.host.channel.notify("library_session", {
+          library: this.owner.library,
+          hostId,
+          method: "fingerprint_progress",
+          payload: { runId, progress },
+        });
+      } catch {
+        // Progress is ephemeral and must never interrupt the operation.
+      }
+    });
+    this.probes.set(runId, binding);
+    try {
+      const result = await target.request(
+        "fingerprint_rpc",
+        { ...request, id: session.id, runId: executorRunId },
+        timeoutMs,
+      );
+      if (!live() || !session.live()) throw new DeviceUnavailable(503);
+      return result;
+    } catch (error) {
+      if (this.probes.get(runId) === binding) binding.cancel();
+      if (error instanceof DeviceUnavailable)
+        return { status: error.status === 504 ? "timeout" : "offline" };
+      throw error;
+    } finally {
+      finish();
     }
   }
 
@@ -242,11 +314,13 @@ export class LibraryExecution {
   revalidate() {
     for (const binding of this.sessions.values()) if (!binding.live()) binding.dispose();
     for (const handle of this.files.values()) if (!handle.target.online()) handle.release();
+    for (const probe of this.probes.values()) if (!probe.live()) probe.cancel();
   }
 
   close() {
     this.closed = true;
     for (const binding of this.sessions.values()) binding.dispose();
     for (const handle of this.files.values()) handle.release();
+    for (const probe of this.probes.values()) probe.cancel();
   }
 }

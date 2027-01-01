@@ -3,7 +3,10 @@ import { mkdir, open, readFile, rename, rm, stat, utimes, writeFile } from "node
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import { zstdDecompressSync } from "node:zlib";
+import { Agent, EnvHttpProxyAgent, fetch as proxyFetch, type Dispatcher } from "undici";
 import { z } from "zod";
+import { proxyEnv, type ProxySetting } from "../proxy";
+import { throttledProgress, type SyncProgress } from "./progress";
 import { findModelOption } from "../models";
 import { loadLmfpd, type LmfpdModule } from "./lmfpd-bridge.mjs";
 
@@ -183,6 +186,7 @@ export interface DubiasSyncResult {
 }
 
 export interface DubiasStoreOptions {
+  readonly proxy?: () => ProxySetting | undefined;
   readonly cachePath: string;
   readonly sources?: string | readonly string[];
   readonly ttlSeconds?: number;
@@ -240,7 +244,8 @@ interface LoadedEntry {
 interface InFlightSync {
   readonly controller: AbortController;
   readonly promise: Promise<DubiasSyncResult>;
-  readonly forced: boolean;
+  readonly listeners: Set<(progress: SyncProgress) => void>;
+  progress?: SyncProgress;
   waiters: number;
 }
 
@@ -316,7 +321,11 @@ function abortError(reason?: unknown): Error {
   return err;
 }
 
-async function readBoundedBytes(response: Response, limit: number): Promise<Uint8Array> {
+async function readBoundedBytes(
+  response: Pick<Response, "body"> | Awaited<ReturnType<typeof proxyFetch>>,
+  limit: number,
+  onBytes?: (bytes: number) => void,
+): Promise<Uint8Array> {
   if (!response.body) throw new Error("Missing response body");
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -330,6 +339,7 @@ async function readBoundedBytes(response: Response, limit: number): Promise<Uint
       total += chunk.byteLength;
       if (total > limit) throw new Error(`Response exceeds ${limit} bytes`);
       chunks.push(chunk);
+      onBytes?.(total);
     }
     return Buffer.concat(chunks, total);
   } finally {
@@ -370,6 +380,7 @@ export class DubiasDetectorStore {
   private readonly localDir?: string;
   private readonly ttlMs: number;
   private readonly fetcher: typeof fetch;
+  private readonly proxy?: () => ProxySetting | undefined;
   private loaded?: LoadedEntry;
   private syncInFlight?: InFlightSync;
   private lastRefreshFailedAt = 0;
@@ -387,6 +398,7 @@ export class DubiasDetectorStore {
     const ttl = options.ttlSeconds ?? 86_400;
     this.ttlMs = Math.max(0, Number.isFinite(ttl) ? ttl : 86_400) * 1000;
     this.fetcher = options.fetcher ?? fetch;
+    this.proxy = options.proxy;
   }
 
   async inspectCache(): Promise<CacheHeader | null> {
@@ -461,21 +473,60 @@ export class DubiasDetectorStore {
     return entry;
   }
 
-  private async fetchBytes(url: string, timeoutMs: number, limit: number, signal?: AbortSignal) {
-    const timeout = AbortSignal.timeout(timeoutMs);
-    const scope = signal ? AbortSignal.any([signal, timeout]) : timeout;
-    const response = await this.fetcher(url, { signal: scope });
+  private async fetchBytes(
+    url: string,
+    timeoutMs: number,
+    limit: number,
+    signal: AbortSignal,
+    dispatcher?: Dispatcher,
+    onBytes?: (bytes: number) => void,
+  ) {
+    const scope = AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]);
+    const response =
+      dispatcher && this.fetcher === fetch
+        ? await proxyFetch(url, { signal: scope, dispatcher })
+        : await this.fetcher(url, { signal: scope });
     if (!response.ok) {
       void response.body?.cancel().catch(() => {});
       throw new Error(`HTTP ${response.status}`);
     }
-    return readBoundedBytes(response, limit);
+    return readBoundedBytes(response, limit, onBytes);
   }
 
-  private async runSync(force: boolean, signal?: AbortSignal): Promise<DubiasSyncResult> {
+  private async runSync(
+    force: boolean,
+    signal: AbortSignal,
+    dispatcher: Dispatcher | undefined,
+    emit: (progress: SyncProgress, immediate: boolean) => void,
+  ): Promise<DubiasSyncResult> {
+    const started = performance.now();
+    const update = (
+      phase: SyncProgress["phase"],
+      source?: string,
+      completedParts = 0,
+      totalParts = 0,
+      downloadedBytes = 0,
+      immediate = true,
+    ) => {
+      const now = performance.now();
+      emit(
+        {
+          kind: "sync",
+          phase,
+          source,
+          completedParts,
+          totalParts,
+          downloadedBytes,
+          elapsedMs: Math.floor(now - started),
+        },
+        immediate,
+      );
+    };
+    update("checking");
     if (this.localDir) {
       if (signal?.aborted) throw abortError(signal.reason);
       const prevBuiltAt = this.loaded?.builtAt;
+      update("verifying");
       const entry = await this.loadFromLocalDir(this.localDir);
       return {
         builtAt: entry.builtAt,
@@ -492,11 +543,20 @@ export class DubiasDetectorStore {
     for (const source of this.sources) {
       if (signal?.aborted) throw abortError(signal.reason);
       try {
+        const sourceUrl = new URL(source);
+        sourceUrl.username = "";
+        sourceUrl.password = "";
+        sourceUrl.search = "";
+        sourceUrl.hash = "";
+        const origin = clampWireSource(sourceUrl.origin);
+        const safeSource = clampWireSource(sourceUrl.href);
+        update("checking", origin);
         const bundleBytes = await this.fetchBytes(
           `${source}bundle.json`,
           BUNDLE_TIMEOUT_MS,
           MAX_BUNDLE_BYTES,
           signal,
+          dispatcher,
         );
         const parsed = bundleSchema.safeParse(
           JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bundleBytes)),
@@ -509,6 +569,7 @@ export class DubiasDetectorStore {
         const expectedSha = fileInfo.sha256.toLowerCase();
 
         if (!force && cached && cached.sha256 === expectedSha) {
+          update("verifying", origin);
           try {
             const entry =
               this.loaded && this.loaded.sha256 === expectedSha
@@ -522,7 +583,7 @@ export class DubiasDetectorStore {
               builtAt: entry.builtAt,
               modelCount: entry.modelCount,
               updated: false,
-              source: clampWireSource(source),
+              source: safeSource,
             };
           } catch {
             // Corrupt cache body despite valid header: fall through and re-download the chunk.
@@ -531,6 +592,8 @@ export class DubiasDetectorStore {
 
         const parts: Uint8Array[] = [];
         let totalCompressed = 0;
+        const totalParts = fileInfo.parts.length;
+        update("downloading", origin, 0, totalParts);
         for (const part of fileInfo.parts) {
           if (signal?.aborted) throw abortError(signal.reason);
           const remaining = MAX_CHUNK_TOTAL_BYTES - totalCompressed;
@@ -540,13 +603,25 @@ export class DubiasDetectorStore {
             CHUNK_TIMEOUT_MS,
             remaining,
             signal,
+            dispatcher,
+            (bytes) =>
+              update(
+                "downloading",
+                origin,
+                parts.length,
+                totalParts,
+                totalCompressed + bytes,
+                false,
+              ),
           );
           if (bytes.byteLength === 0) throw new Error(`Empty detector chunk: ${part}`);
           totalCompressed += bytes.byteLength;
           parts.push(bytes);
+          update("downloading", origin, parts.length, totalParts, totalCompressed);
         }
 
         if (signal?.aborted) throw abortError(signal.reason);
+        update("verifying", origin, parts.length, totalParts, totalCompressed);
         const compressed = Buffer.concat(parts, totalCompressed);
         const detectorBytes = zstdDecompressSync(compressed, {
           maxOutputLength: MAX_CHUNK_TOTAL_BYTES,
@@ -581,7 +656,7 @@ export class DubiasDetectorStore {
             modelCount: bundle.models.length,
             sha256: expectedSha,
             checkedAt: Date.now(),
-            source: clampWireSource(source),
+            source: safeSource,
           };
           this.loaded = entry;
           this.lastRefreshFailedAt = 0;
@@ -589,7 +664,7 @@ export class DubiasDetectorStore {
             builtAt: entry.builtAt,
             modelCount: entry.modelCount,
             updated: true,
-            source: clampWireSource(source),
+            source: safeSource,
           };
         } catch (error) {
           await rm(stagingPath, { force: true }).catch(() => {});
@@ -606,45 +681,50 @@ export class DubiasDetectorStore {
     throw new Error(`Cannot download Dubias reference data from ${failures.join(", ")}`);
   }
 
-  private waitOnFlight(flight: InFlightSync, signal?: AbortSignal): Promise<DubiasSyncResult> {
-    flight.waiters += 1;
-    let released = false;
-    const release = (aborted: boolean, reason?: unknown) => {
-      if (released) return;
-      released = true;
-      flight.waiters = Math.max(0, flight.waiters - 1);
-      if (aborted && flight.waiters === 0) {
-        flight.controller.abort(reason);
+  private async waitOnFlight(
+    flight: InFlightSync,
+    signal?: AbortSignal,
+    onProgress?: (progress: SyncProgress) => void,
+  ): Promise<DubiasSyncResult> {
+    flight.waiters++;
+    let onAbort: (() => void) | undefined;
+    const listener =
+      onProgress &&
+      ((progress: SyncProgress) => {
+        if (signal?.aborted) return;
+        try {
+          onProgress(progress);
+        } catch {
+          // Each waiter observes the shared download independently.
+        }
+      });
+    try {
+      signal?.throwIfAborted();
+      if (listener) {
+        flight.listeners.add(listener);
+        if (flight.progress) listener(flight.progress);
       }
-    };
-
-    if (!signal) {
-      return flight.promise.finally(() => release(false));
+      if (!signal) return await flight.promise;
+      return await new Promise<DubiasSyncResult>((resolve, reject) => {
+        onAbort = () => reject(abortError(signal.reason));
+        signal.addEventListener("abort", onAbort, { once: true });
+        if (signal.aborted) onAbort();
+        void flight.promise.then(resolve, reject);
+      });
+    } finally {
+      if (onAbort) signal?.removeEventListener("abort", onAbort);
+      if (listener) flight.listeners.delete(listener);
+      if (--flight.waiters === 0 && signal?.aborted) flight.controller.abort(signal.reason);
     }
-
-    return new Promise<DubiasSyncResult>((resolve, reject) => {
-      const onAbort = () => {
-        release(true, signal.reason);
-        reject(abortError(signal.reason));
-      };
-      signal.addEventListener("abort", onAbort, { once: true });
-      void flight.promise.then(
-        (result) => {
-          signal.removeEventListener("abort", onAbort);
-          release(false);
-          resolve(result);
-        },
-        (error: unknown) => {
-          signal.removeEventListener("abort", onAbort);
-          release(false);
-          reject(error instanceof Error ? error : new Error(String(error)));
-        },
-      );
-    });
   }
 
   async sync(
-    options: { readonly force?: boolean; readonly signal?: AbortSignal } = {},
+    options: {
+      readonly force?: boolean;
+      readonly signal?: AbortSignal;
+      readonly proxy?: ProxySetting;
+      readonly onProgress?: (progress: SyncProgress) => void;
+    } = {},
   ): Promise<DubiasSyncResult> {
     const force = Boolean(options.force);
     const signal = options.signal;
@@ -678,8 +758,29 @@ export class DubiasDetectorStore {
     let flight = this.syncInFlight;
     if (!flight || flight.controller.signal.aborted || force) {
       const controller = new AbortController();
-      const promise = this.runSync(force, controller.signal);
-      const created: InFlightSync = { controller, promise, forced: force, waiters: 0 };
+      const proxy = options.proxy ?? this.proxy?.();
+      const env = proxy && proxyEnv(proxy);
+      const dispatcher = env
+        ? new EnvHttpProxyAgent({
+            httpProxy: env.http_proxy,
+            httpsProxy: env.https_proxy,
+            noProxy: env.no_proxy,
+          })
+        : proxy === false
+          ? new Agent()
+          : undefined;
+      const listeners = new Set<(progress: SyncProgress) => void>();
+      const sender = throttledProgress(controller.signal, (progress: SyncProgress) => {
+        created.progress = progress;
+        for (const listener of listeners) listener(progress);
+      });
+      const promise = Promise.resolve()
+        .then(() => this.runSync(force, controller.signal, dispatcher, sender.publish))
+        .finally(() => {
+          sender.dispose();
+          return dispatcher?.destroy();
+        });
+      const created: InFlightSync = { controller, promise, listeners, waiters: 0 };
       this.syncInFlight = created;
       void promise
         .finally(() => {
@@ -689,7 +790,7 @@ export class DubiasDetectorStore {
       flight = created;
     }
 
-    return this.waitOnFlight(flight, signal);
+    return this.waitOnFlight(flight, signal, options.onProgress);
   }
 
   private currentLoaded(): LoadedEntry | undefined {
@@ -705,6 +806,7 @@ export class DubiasDetectorStore {
 
   async getDetector(
     signal?: AbortSignal,
+    proxy?: ProxySetting,
   ): Promise<{ readonly detector: DubiasDetector; readonly modelCount: number }> {
     if (signal?.aborted) throw abortError(signal.reason);
 
@@ -715,7 +817,7 @@ export class DubiasDetectorStore {
 
     if (this.loaded) {
       if (this.shouldBackgroundRefresh(this.loaded.checkedAt)) {
-        void this.sync().catch(() => {});
+        void this.sync({ proxy }).catch(() => {});
       }
       return { detector: this.loaded.detector, modelCount: this.loaded.modelCount };
     }
@@ -725,7 +827,7 @@ export class DubiasDetectorStore {
       try {
         const entry = await this.loadFromCacheFile(header);
         if (this.shouldBackgroundRefresh(entry.checkedAt)) {
-          void this.sync().catch(() => {});
+          void this.sync({ proxy }).catch(() => {});
         }
         return { detector: entry.detector, modelCount: entry.modelCount };
       } catch {
@@ -733,7 +835,7 @@ export class DubiasDetectorStore {
       }
     }
 
-    await this.sync({ signal });
+    await this.sync({ signal, proxy });
     const loaded = this.currentLoaded();
     if (!loaded) {
       throw new Error("Dubias reference detector failed to load");

@@ -1,3 +1,4 @@
+import { fingerprintRunProgress, type FingerprintProgressListener } from "yoke-wire/protocol/usage";
 import type { LibraryDevice } from "yoke-wire/protocol/library";
 import { usageDelivery, type UsageDelivery } from "yoke-wire/protocol/usage";
 import {
@@ -185,6 +186,7 @@ export class RemoteHost implements Host, RemoteDevice {
           surface?.disconnect();
           for (const session of this.sessions.values()) session.emit("deviceOffline");
           this.sync?.disconnect();
+          this.fingerprintProgress.clear();
         }
         this.ready = false;
         // A replayed snapshot can precede this connection's settings and subscription.
@@ -195,7 +197,22 @@ export class RemoteHost implements Host, RemoteDevice {
       },
     );
   }
+  private readonly fingerprintProgress = new Map<string, FingerprintProgressListener>();
+
+  watchFingerprint(runId: string, onProgress: FingerprintProgressListener) {
+    this.fingerprintProgress.set(runId, onProgress);
+    return () => {
+      if (this.fingerprintProgress.get(runId) === onProgress)
+        this.fingerprintProgress.delete(runId);
+    };
+  }
+
   receiveSession(method: string, payload: unknown): unknown {
+    if (method === "fingerprint_progress") {
+      const { runId, progress } = fingerprintRunProgress.parse(payload);
+      this.fingerprintProgress.get(runId)?.(progress);
+      return;
+    }
     const relay = this.relays.get(
       (payload as { id?: string; agentId?: string })?.[
         method === "node_sync_usage" ? "agentId" : "id"
@@ -278,6 +295,7 @@ export class RemoteHost implements Host, RemoteDevice {
       this.settings = { ...settings, quota: [] };
       if (!wasOnline) for (const session of this.sessions.values()) session.restore();
     } else if (wasOnline) {
+      this.fingerprintProgress.clear();
       for (const session of this.sessions.values()) session.emit("deviceOffline");
     }
   }
@@ -324,6 +342,9 @@ export class RemoteHost implements Host, RemoteDevice {
       metrics: this.connected ? this.settings.metrics : undefined,
       commands: this.commands,
     };
+  }
+  notify(method: string, payload: unknown) {
+    this.sessionChannel.notify(method, payload);
   }
   request<T>(method: string, payload: unknown, timeoutMs = 15000): Promise<T> {
     if (!this.connected) return Promise.reject(new DeviceUnavailable(503));

@@ -7,7 +7,7 @@ import type { PrivateFiles } from "./platform/files";
 import type { DeviceRepository } from "./repo/device-file";
 import type { LocalEndpoint } from "./transfer/endpoint";
 import type { HarnessConfig, HarnessStatus } from "yoke-wire/protocol/harness";
-import type { UsageDelivery } from "yoke-wire/protocol/usage";
+import type { UsageDelivery, fingerprintRunProgress } from "yoke-wire/protocol/usage";
 
 export interface PortableSource {
   readonly id: string;
@@ -17,7 +17,7 @@ export interface PortableSource {
   setSubscribed(subscribed: boolean): void;
   connectDevices(
     input: unknown,
-    call: (method: string, payload: unknown) => Promise<unknown>,
+    call: (method: string, payload: unknown, timeoutMs?: number) => Promise<unknown>,
   ): void;
   session(input: unknown): unknown;
   permissionEnded(input: unknown): void;
@@ -25,7 +25,11 @@ export interface PortableSource {
     input: unknown,
     call: (method: string, payload: unknown) => Promise<unknown>,
   ): Promise<void>;
-  usage(message: unknown, signal: AbortSignal): Promise<unknown>;
+  usage(
+    message: unknown,
+    signal: AbortSignal,
+    sendProgress?: (frame: ReturnType<typeof fingerprintRunProgress.parse>) => void,
+  ): Promise<unknown>;
   snapshot(): {
     workspaces: ReadonlyArray<{
       id: string;

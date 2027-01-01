@@ -1,6 +1,7 @@
 import {
   usageClientReply,
   usageReplyTypes,
+  type FingerprintProgress,
   type FingerprintSyncOutcome,
   type FingerprintTarget,
   type FingerprintUpdate,
@@ -14,12 +15,15 @@ import {
 import { requestId } from "./request-id";
 
 export type UsageRequest = ReturnType<typeof usageClientRequest.parse>;
-type Correlated = Exclude<UsageClientReply, FingerprintUpdate>;
+type Correlated = Exclude<UsageClientReply, FingerprintUpdate | FingerprintProgress>;
 type RequestEnd = Correlated | "offline" | "timeout" | "cancelled";
 
 export class UsageClient {
   private send?: (request: UsageRequest) => void;
-  private readonly pending = new Map<string, (value: RequestEnd) => void>();
+  private readonly pending = new Map<
+    string,
+    { finish(value: RequestEnd): void; progress?(value: FingerprintProgress): void }
+  >();
   private readonly connectionListeners = new Set<() => void>();
   private readonly passiveListeners = new Set<(update: FingerprintUpdate) => void>();
   private readonly usageListeners = new Set<(update?: FingerprintUpdate) => void>();
@@ -62,7 +66,7 @@ export class UsageClient {
   disconnect() {
     if (!this.send) return;
     this.send = undefined;
-    for (const finish of this.pending.values()) finish("offline");
+    for (const pending of this.pending.values()) pending.finish("offline");
     for (const listener of this.connectionListeners) listener();
   }
 
@@ -80,13 +84,19 @@ export class UsageClient {
     if (message.type === "fingerprint_passive") {
       for (const listener of this.passiveListeners) listener(message);
       for (const listener of this.usageListeners) listener(message);
+    } else if (message.type === "fingerprint_progress") {
+      this.pending.get(message.requestId)?.progress?.(message);
     } else {
-      this.pending.get(message.requestId)?.(message);
+      this.pending.get(message.requestId)?.finish(message);
     }
     return true;
   }
 
-  private request(request: UsageRequest, signal: AbortSignal) {
+  private request(
+    request: UsageRequest,
+    signal: AbortSignal,
+    onProgress?: (value: FingerprintProgress) => void,
+  ) {
     const { requestId } = request;
     return new Promise<RequestEnd>((resolve) => {
       if (signal.aborted) return resolve("cancelled");
@@ -99,6 +109,7 @@ export class UsageClient {
         resolve(value);
       };
       const stop = (reason: "cancelled" | "timeout") => {
+        finish(reason);
         try {
           if (
             (request.type === "fingerprint_run" || request.type === "fingerprint_sync") &&
@@ -108,19 +119,30 @@ export class UsageClient {
           }
         } catch {
           // The server cancels an in-flight probe or sync when its socket closes.
-        } finally {
-          finish(reason);
         }
       };
       const cancel = () => stop("cancelled");
       const timeoutMs =
         request.type === "fingerprint_run"
-          ? 190_000
+          ? 210_000
           : request.type === "fingerprint_sync"
-            ? 130_000
+            ? 135_000
             : 20_000;
       const timer = setTimeout(() => stop("timeout"), timeoutMs);
-      this.pending.set(requestId, finish);
+      this.pending.set(requestId, {
+        finish,
+        progress:
+          onProgress &&
+          ((value) => {
+            if (
+              ((request.type === "fingerprint_run" && value.kind === "probe") ||
+                (request.type === "fingerprint_sync" && value.kind === "sync")) &&
+              request.workspaceId === value.workspaceId &&
+              request.agentId === value.agentId
+            )
+              onProgress(value);
+          }),
+      });
       signal.addEventListener("abort", cancel, { once: true });
       try {
         send(request);
@@ -150,10 +172,15 @@ export class UsageClient {
       ? reply.passive
       : null;
   }
-  async probe(target: ProbeTarget, signal: AbortSignal): Promise<ProbeOutcome> {
+  async probe(
+    target: ProbeTarget,
+    signal: AbortSignal,
+    onProgress?: (value: FingerprintProgress) => void,
+  ): Promise<ProbeOutcome> {
     const reply = await this.request(
       { type: "fingerprint_run", requestId: requestId(), ...target },
       signal,
+      onProgress,
     );
     if (typeof reply === "string") return { status: reply };
     return reply.type === "fingerprint_report" &&
@@ -166,6 +193,7 @@ export class UsageClient {
     target: FingerprintTarget,
     signal: AbortSignal,
     force?: boolean,
+    onProgress?: (value: FingerprintProgress) => void,
   ): Promise<FingerprintSyncOutcome> {
     const reply = await this.request(
       {
@@ -175,6 +203,7 @@ export class UsageClient {
         ...(force !== undefined && { force }),
       },
       signal,
+      onProgress,
     );
     if (typeof reply === "string") return { status: reply };
     return reply.type === "fingerprint_sync_result" &&

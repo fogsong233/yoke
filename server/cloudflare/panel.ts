@@ -135,7 +135,7 @@ export class Panel {
           ledger: () => store.usage(),
           workspace: (id) => this.workspaces.get(id),
           project: (id) => this.projects.get(id),
-          probe: (target, runId, signal) => {
+          probe: (target, runId, signal, onProgress) => {
             const w = this.workspaces.get(target.workspaceId);
             const entry = w?.agents.get(target.agentId);
             const model = entry?.info.model;
@@ -144,20 +144,27 @@ export class Panel {
               return Promise.resolve({ status: "unsupported" });
             if (model !== target.expectedModel) return Promise.resolve({ status: "model-changed" });
             const config = entry.session.getState().config;
-            return probeRemoteSession(host, target.agentId, model, runId, signal, {
-              ...(target.count !== undefined && { count: target.count }),
-              ...(target.strict !== undefined && { strict: target.strict }),
-              backend: config.backend ?? backendForModel(model, host.settings.models),
-              effort: config.effort,
-              fast: config.fast,
-            });
+            return probeRemoteSession(
+              host,
+              target.agentId,
+              model,
+              runId,
+              signal,
+              {
+                ...(target.count !== undefined && { count: target.count }),
+                ...(target.strict !== undefined && { strict: target.strict }),
+                backend: config.backend ?? backendForModel(model, host.settings.models),
+                fast: config.fast,
+              },
+              onProgress,
+            );
           },
-          syncFingerprint: (target, force, runId, signal) => {
+          syncFingerprint: (target, force, runId, signal, onProgress) => {
             const w = this.workspaces.get(target.workspaceId);
             const host = w && this.hosts.get(w.hostId);
-            if (!w || !host || w.isArchived)
+            if (!w || !host || w.isArchived || !w.agents.has(target.agentId))
               return Promise.resolve({ status: "unsupported" as const });
-            return syncRemoteFingerprint(host, force, runId, signal);
+            return syncRemoteFingerprint(host, force, runId, signal, target.agentId, onProgress);
           },
         },
         () => this.libraries,

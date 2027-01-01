@@ -1,3 +1,4 @@
+import type { FingerprintProgressListener, fingerprintRunProgress } from "yoke-wire/protocol/usage";
 import { storageLayout } from "../config/storage";
 import type { WorkspaceCallbacks } from "../../core/workspace/workspace";
 import { createHash, randomUUID } from "node:crypto";
@@ -176,10 +177,15 @@ export class Source {
     }
     this.library.setGitPolling(subscribed);
   }
-  connectDevices(input: unknown, call: (method: string, payload: unknown) => Promise<unknown>) {
+  connectDevices(
+    input: unknown,
+    call: (method: string, payload: unknown, timeoutMs?: number) => Promise<unknown>,
+  ) {
     const { library, devices } = libraryDevices.parse(input);
     if (this.closed || !this.subscribed || library !== this.id) throw Error("Library unavailable");
-    this.library.connectDevices(devices, (method, payload) => call(method, this.clean(payload)));
+    this.library.connectDevices(devices, (method, payload, timeoutMs) =>
+      call(method, this.clean(payload), timeoutMs),
+    );
   }
   async session(input: unknown) {
     const frame = librarySessionFrame.parse(input);
@@ -225,10 +231,21 @@ export class Source {
       throw error;
     }
   }
-  async usage(input: unknown, signal: AbortSignal) {
+  async usage(
+    input: unknown,
+    signal: AbortSignal,
+    sendProgress?: (frame: ReturnType<typeof fingerprintRunProgress.parse>) => void,
+  ) {
     if (this.closed || !this.subscribed) throw Error("Library unavailable");
     const { body } = z.object({ body: usageLibraryRequest }).parse(input);
-    return this.clean(await this.library.readUsage(body, signal));
+    const onProgress: FingerprintProgressListener | undefined =
+      sendProgress && (body.type === "fingerprint_run" || body.type === "fingerprint_sync")
+        ? (progress) => {
+            if (!signal.aborted && this.subscribed && !this.closed)
+              sendProgress(this.clean({ runId: body.runId, progress }));
+          }
+        : undefined;
+    return this.clean(await this.library.readUsage(body, signal, onProgress));
   }
   private rememberSecrets() {
     const cfg = loadConfig(this.base);

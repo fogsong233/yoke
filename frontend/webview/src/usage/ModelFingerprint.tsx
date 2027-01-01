@@ -12,6 +12,7 @@ import type {
 import type { UsageClient } from "../state/usage-client";
 import { t, useLocale, type MessageKey } from "../i18n";
 import { Icon } from "../ui/icons";
+import { FingerprintProgressView } from "./FingerprintProgress";
 import { useModelFingerprint } from "./useModelUsage";
 
 const states = {
@@ -32,13 +33,13 @@ const failures = {
   "model-changed": "fingerprintModelChanged",
 } satisfies Record<Exclude<ProbeOutcome["status"], "completed">, MessageKey>;
 const syncFailures = {
-  unsupported: "fingerprintUnsupported",
-  cancelled: "fingerprintCancelled",
-  timeout: "fingerprintTimeout",
-  busy: "fingerprintBusy",
+  unsupported: "fingerprintSyncUnsupported",
+  cancelled: "fingerprintSyncCancelled",
+  timeout: "fingerprintSyncTimeout",
+  busy: "fingerprintSyncBusy",
   offline: "fingerprintOffline",
   failed: "fingerprintSyncFailed",
-  forbidden: "fingerprintForbidden",
+  forbidden: "fingerprintSyncForbidden",
 } satisfies Record<Exclude<FingerprintSyncOutcome["status"], "synced">, MessageKey>;
 const dimensions = {
   "model-id": "fingerprintModelId",
@@ -132,8 +133,18 @@ export function ModelFingerprint({
   modelLabel?: string;
 }) {
   useLocale();
-  const { available, passive, probe, syncState, detect, syncBank, cancel, cancelSync } =
-    useModelFingerprint(client, target, model);
+  const {
+    available,
+    passive,
+    probe,
+    syncState,
+    probeProgress,
+    syncProgress,
+    detect,
+    syncBank,
+    cancel,
+    cancelSync,
+  } = useModelFingerprint(client, target, model);
   const report = typeof probe === "object" && probe.status === "completed" ? probe.report : null;
   const passiveState = states[passive?.evidence.status ?? "unchecked"];
   const passiveRoute = passive?.evidence.route;
@@ -180,16 +191,18 @@ export function ModelFingerprint({
           </>
         )}
       </div>
-      {syncState && (
+      {isSyncing && <FingerprintProgressView kind="sync" progress={syncProgress} />}
+      {syncState && syncState !== "syncing" && (
         <small className="usage-note" role="status">
-          {syncState === "syncing"
-            ? t("fingerprintSyncing")
-            : syncState.status === "synced"
-              ? t(syncState.updated ? "fingerprintSyncUpdated" : "fingerprintSyncUpToDate", {
-                  count: syncState.modelCount,
-                  builtAt: formatBuildDate(syncState.builtAt),
-                })
-              : t(syncFailures[syncState.status])}
+          {syncState.status === "synced"
+            ? t(syncState.updated ? "fingerprintSyncUpdated" : "fingerprintSyncUpToDate", {
+                count: syncState.modelCount,
+                builtAt: formatBuildDate(syncState.builtAt),
+              })
+            : t(syncFailures[syncState.status])}
+          {syncState.status !== "synced" && syncState.detail && (
+            <span className="fingerprint-detail">{syncState.detail}</span>
+          )}
         </small>
       )}
       {showPassiveRoute && (
@@ -208,20 +221,22 @@ export function ModelFingerprint({
       )}
       <small className="usage-note">{t("fingerprintProbeBudget")}</small>
       <div className="usage-fingerprint-status">
-        <p role="status">
-          {probe === "running" && t("fingerprintRunning")}
-          {probe &&
-            probe !== "running" &&
-            probe.status !== "completed" &&
-            t(failures[probe.status])}
-          {report && (
-            <>
-              {t(states[report.evidence.status])}
-              {" · "}
-              {t(confidences[report.confidence])}
-            </>
-          )}
-        </p>
+        {probe === "running" && <FingerprintProgressView kind="probe" progress={probeProgress} />}
+        {probe && probe !== "running" && (
+          <p role="status">
+            {probe.status !== "completed" && t(failures[probe.status])}
+            {report && (
+              <>
+                {t(states[report.evidence.status])}
+                {" · "}
+                {t(confidences[report.confidence])}
+              </>
+            )}
+          </p>
+        )}
+        {probe && probe !== "running" && probe.status !== "completed" && probe.detail && (
+          <small className="usage-note fingerprint-detail">{probe.detail}</small>
+        )}
         {report && (
           <>
             <p

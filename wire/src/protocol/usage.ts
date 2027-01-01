@@ -286,6 +286,60 @@ export const probeReport = z.object({
     .max(16),
 });
 export type ProbeReport = z.infer<typeof probeReport>;
+const fingerprintDetail = z.string().min(1).max(240);
+const progressFields = { elapsedMs: count };
+const probeProgress = z.object({
+  ...progressFields,
+  kind: z.literal("probe"),
+  phase: z.enum(["loading-bank", "running", "analyzing"]),
+  completed: z.int().min(0).max(3),
+  total: z.int().min(1).max(3),
+  samples: z
+    .array(
+      z.object({
+        index: z.int().min(1).max(3),
+        state: z.enum([
+          "queued",
+          "starting",
+          "thinking",
+          "streaming",
+          "completed",
+          "failed",
+          "timeout",
+          "cancelled",
+        ]),
+        parsedNumbers: count,
+        expectedCount: count,
+        ...progressFields,
+        detail: fingerprintDetail.optional(),
+      }),
+    )
+    .max(3),
+});
+const syncProgress = z.object({
+  ...progressFields,
+  kind: z.literal("sync"),
+  phase: z.enum(["checking", "downloading", "verifying"]),
+  source: z.string().min(1).max(512).optional(),
+  completedParts: count,
+  totalParts: count,
+  downloadedBytes: count,
+});
+export const fingerprintProgressUpdate = z.discriminatedUnion("kind", [
+  probeProgress,
+  syncProgress,
+]);
+export type FingerprintProgressUpdate = z.infer<typeof fingerprintProgressUpdate>;
+export type FingerprintProgressListener = (progress: FingerprintProgressUpdate) => void;
+export const fingerprintRunProgress = z.object({
+  runId: z.uuid(),
+  progress: fingerprintProgressUpdate,
+});
+export const fingerprintProgress = fingerprintProgressUpdate.and(
+  fingerprintTarget.extend({ type: z.literal("fingerprint_progress"), requestId: z.uuid() }),
+);
+export type FingerprintProgress = z.infer<typeof fingerprintProgress>;
+
 export const probeOutcome = z.discriminatedUnion("status", [
   z.object({ status: z.literal("completed"), report: probeReport }),
   z.object({
@@ -300,6 +354,7 @@ export const probeOutcome = z.discriminatedUnion("status", [
       "forbidden",
       "model-changed",
     ]),
+    detail: fingerprintDetail.optional(),
   }),
 ]);
 export type ProbeOutcome = z.infer<typeof probeOutcome>;
@@ -321,6 +376,7 @@ export const fingerprintSyncOutcome = z.discriminatedUnion("status", [
       "failed",
       "forbidden",
     ]),
+    detail: fingerprintDetail.optional(),
   }),
 ]);
 export type FingerprintSyncOutcome = z.infer<typeof fingerprintSyncOutcome>;
@@ -343,7 +399,7 @@ export const usageClientRequest = z.discriminatedUnion("type", [
 export const usageClientTypes = new Set<string>(
   usageClientRequest.options.map((s) => s.shape.type.value),
 );
-export const usageClientReply = z.discriminatedUnion("type", [
+const usageTerminalReply = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("usage_result"),
     requestId: z.uuid(),
@@ -366,9 +422,11 @@ export const usageClientReply = z.discriminatedUnion("type", [
     outcome: fingerprintSyncOutcome,
   }),
 ]);
-export const usageReplyTypes = new Set<string>(
-  usageClientReply.options.map((s) => s.shape.type.value),
-);
+export const usageClientReply = z.union([usageTerminalReply, fingerprintProgress]);
+export const usageReplyTypes = new Set<string>([
+  ...usageTerminalReply.options.map((s) => s.shape.type.value),
+  "fingerprint_progress",
+]);
 export type UsageClientReply = z.infer<typeof usageClientReply>;
 
 export const usageLibraryRequest = z.discriminatedUnion("type", [
@@ -392,12 +450,12 @@ export const probeNodeRequest = z.discriminatedUnion("type", [
     count: z.int().min(1).max(3).optional(),
     strict: z.boolean().optional(),
     backend: probeBackend.optional(),
-    effort: id.optional(),
     fast: z.boolean().optional(),
   }),
   z.object({
     type: z.literal("fingerprint_sync"),
     runId: z.uuid(),
+    id: id.optional(),
     force: z.boolean().optional(),
   }),
   z.object({ type: z.literal("fingerprint_cancel"), runId: z.uuid() }),

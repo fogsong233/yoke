@@ -1943,7 +1943,7 @@ export class ClaudeSession extends EventEmitter {
       // Fable 5 / Opus 4.7+ omit thinking text by default, so a long think
       // (minutes at high effort) looks like a hang. Request summarized
       // thinking so the UI can stream reasoning progress.
-      if (supportsAdaptiveThinking(this.config.model) && (!probe || this.config.effort)) {
+      if (!probe && supportsAdaptiveThinking(this.config.model)) {
         opts.thinking = { type: "adaptive", display: "summarized" };
       }
     }

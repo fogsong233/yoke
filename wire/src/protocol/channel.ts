@@ -49,6 +49,7 @@ function connectionScoped(method: string) {
     method === "library_permission_ended" ||
     method === "library_surface_bind" ||
     method === "library_surface_call" ||
+    method === "fingerprint_progress" ||
     method === "fingerprint_rpc"
   );
 }

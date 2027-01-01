@@ -1,5 +1,8 @@
 import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { once } from "node:events";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
 import { expect, it } from "vitest";
 import { reportedTokens, addTokens } from "../src/telemetry";
 import { qoderTelemetry } from "../src/drivers/qoder/telemetry";
@@ -333,7 +336,12 @@ it("isolates probeMode across Claude, Codex, Cursor, and agy and clears stale Co
     },
   };
   try {
-    const claude = new ClaudeSession({ cwd: __dirname, model: "claude-opus-5-5", probeMode: true });
+    const claude = new ClaudeSession({
+      cwd: __dirname,
+      model: "claude-opus-5-5",
+      probeMode: true,
+      effort: "low",
+    });
     claude.setPanelTools({
       instructions: "panel",
       tools: [
@@ -348,6 +356,8 @@ it("isolates probeMode across Claude, Codex, Cursor, and agy and clears stale Co
     });
     await claude.send("hi");
     expect(claudeOptions?.tools).toEqual([]);
+    expect(claudeOptions?.effort).toBe("low");
+    expect(claudeOptions?.thinking).toBeUndefined();
     expect(claudeOptions?.hooks).toBeUndefined();
     expect(claudeOptions?.mcpServers).toBeUndefined();
   } finally {
@@ -441,7 +451,6 @@ it("isolates probeMode across Claude, Codex, Cursor, and agy and clears stale Co
         return Promise.resolve({
           agentId: "c-1",
           send: () => {
-            runStarted();
             return Promise.resolve({
               cancel: () => {
                 releaseRun();
@@ -450,6 +459,7 @@ it("isolates probeMode across Claude, Codex, Cursor, and agy and clears stale Co
               wait: () =>
                 new Promise((resolveRun) => {
                   releaseRun = () => resolveRun({ status: "cancelled" });
+                  runStarted();
                 }),
             });
           },
@@ -479,7 +489,6 @@ it("isolates probeMode across Claude, Codex, Cursor, and agy and clears stale Co
     });
     const sendPromise = cursor.send("hi");
     await runStartedPromise;
-    await Promise.resolve();
     cursor.abort();
     const stopPromise = cursor.stopped();
     await disposeStartedPromise;
@@ -536,5 +545,46 @@ it("isolates probeMode across Claude, Codex, Cursor, and agy and clears stale Co
     expect(newParams?.mcpServers).toEqual([]);
   } finally {
     AgySession.hooks = null;
+  }
+});
+
+it("stops an isolated Cursor probe while the worker is waiting for the SDK send receipt", async () => {
+  const cwd = await mkdtemp(join(tmpdir(), "cursor-probe-send-"));
+  const entrypoint = join(cwd, "sdk.cjs");
+  const disposed = join(cwd, "disposed");
+  await writeFile(
+    entrypoint,
+    `
+    exports.Cursor = { configure() {} };
+    exports.Agent = { async create() {
+      return {
+        agentId: "cursor-probe",
+        send(_prompt, { onDelta }) {
+          onDelta({ update: { type: "text-delta", text: "Sending" } });
+          return new Promise(() => {});
+        },
+        async [Symbol.asyncDispose]() { require("node:fs").writeFileSync(${JSON.stringify(disposed)}, "closed"); },
+      };
+    } };
+  `,
+  );
+  const cursor = new CursorSession({
+    cwd,
+    model: "cursor/claude-4.5-sonnet",
+    probeMode: true,
+    providerEnv: { CURSOR_API_KEY: "fixture" },
+  });
+  cursor.setLaunch({ sdkEntrypoint: entrypoint });
+  try {
+    const text = once(cursor, "event");
+    const send = cursor.send("sample");
+    expect((await text)[0]).toMatchObject({ kind: "text_delta", content: "Sending" });
+    cursor.abort();
+    await Promise.all([send, cursor.stopped()]);
+    expect(readFileSync(disposed, "utf8")).toBe("closed");
+  } finally {
+    cursor.abort();
+    await cursor.stopped();
+    await rm(cwd, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });

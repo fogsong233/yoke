@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type {
+  FingerprintProgress,
   FingerprintSyncOutcome,
   FingerprintTarget,
   FingerprintUpdate,
@@ -65,6 +66,8 @@ export function useUsageLedger(
   return { available, result: value?.key === key ? value.result : undefined, refresh };
 }
 
+export type ReceivedFingerprintProgress = FingerprintProgress & { receivedAt: number };
+
 export function useModelFingerprint(
   client: UsageClient,
   target: FingerprintTarget | undefined,
@@ -75,10 +78,15 @@ export function useModelFingerprint(
   const agentId = target?.agentId;
   const key = JSON.stringify([workspaceId, agentId, model]);
   const [passive, setPassive] = useState<{ key: string; update: FingerprintUpdate }>();
-  const [probe, setProbe] = useState<{ key: string; outcome: ProbeOutcome | "running" }>();
+  const [probe, setProbe] = useState<{
+    key: string;
+    outcome: ProbeOutcome | "running";
+    progress?: ReceivedFingerprintProgress;
+  }>();
   const [syncState, setSyncState] = useState<{
     key: string;
     outcome: FingerprintSyncOutcome | "syncing";
+    progress?: ReceivedFingerprintProgress;
   }>();
   const active = useRef<AbortController | null>(null);
   const activeSync = useRef<AbortController | null>(null);
@@ -128,7 +136,14 @@ export function useModelFingerprint(
     active.current = controller;
     setProbe({ key, outcome: "running" });
     void client
-      .probe({ workspaceId, agentId, expectedModel: model }, controller.signal)
+      .probe({ workspaceId, agentId, expectedModel: model }, controller.signal, (progress) => {
+        if (active.current === controller)
+          setProbe({
+            key,
+            outcome: "running",
+            progress: { ...progress, receivedAt: performance.now() },
+          });
+      })
       .then((outcome) => {
         if (active.current !== controller) return;
         active.current = null;
@@ -140,17 +155,32 @@ export function useModelFingerprint(
     const controller = new AbortController();
     activeSync.current = controller;
     setSyncState({ key, outcome: "syncing" });
-    void client.syncFingerprint({ workspaceId, agentId }, controller.signal).then((outcome) => {
-      if (activeSync.current !== controller) return;
-      activeSync.current = null;
-      setSyncState({ key, outcome });
-    });
+    void client
+      .syncFingerprint({ workspaceId, agentId }, controller.signal, undefined, (progress) => {
+        if (activeSync.current === controller)
+          setSyncState({
+            key,
+            outcome: "syncing",
+            progress: { ...progress, receivedAt: performance.now() },
+          });
+      })
+      .then((outcome) => {
+        if (activeSync.current !== controller) return;
+        activeSync.current = null;
+        setSyncState({ key, outcome });
+      });
   }, [client, available, workspaceId, agentId, model, key]);
   return {
     available,
     passive: passive?.key === key ? passive.update : undefined,
     probe: probe?.key === key ? probe.outcome : undefined,
     syncState: syncState?.key === key ? syncState.outcome : undefined,
+    probeProgress:
+      probe?.key === key && probe.progress?.kind === "probe" ? probe.progress : undefined,
+    syncProgress:
+      syncState?.key === key && syncState.progress?.kind === "sync"
+        ? syncState.progress
+        : undefined,
     detect,
     syncBank,
     cancel,

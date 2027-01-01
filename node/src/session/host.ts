@@ -29,10 +29,12 @@ import {
   type HarnessRuntime,
   type HarnessLease,
   type ProxyOptions,
+  type ProxySetting,
 } from "avionics";
 import {
   fingerprintSyncOutcome,
   probeOutcome,
+  type FingerprintProgressListener,
   type FingerprintSyncOutcome,
   type ProbeOutcome,
 } from "yoke-wire/protocol/usage";
@@ -97,6 +99,7 @@ export class LocalHost implements Host {
     private readonly envAllowlist?: () => readonly string[] | undefined,
     private readonly harnesses?: HarnessRuntime,
     fingerprintStore?: DubiasDetectorStore,
+    bankProxy?: () => ProxySetting | undefined,
   ) {
     this.runtime = createNativeHost({
       models,
@@ -109,6 +112,7 @@ export class LocalHost implements Host {
       (base
         ? new DubiasDetectorStore({
             cachePath: statePath(base, "fingerprints", "lmfpd-data.bin"),
+            proxy: () => this.proxyOptions?.()?.proxy ?? bankProxy?.(),
           })
         : undefined);
     this.plugins = base
@@ -139,6 +143,7 @@ export class LocalHost implements Host {
   async syncFingerprintData(
     options: { force?: boolean },
     signal: AbortSignal,
+    onProgress?: FingerprintProgressListener,
   ): Promise<FingerprintSyncOutcome> {
     if (signal.aborted) return { status: "cancelled" };
     if (!this.dubiasStore) return { status: "unsupported" };
@@ -146,19 +151,36 @@ export class LocalHost implements Host {
     this.syncRunning = true;
     const deadline = AbortSignal.timeout(115_000);
     const scope = AbortSignal.any([signal, deadline]);
+    let detail = "Checking fingerprint bank";
     try {
-      const result = await this.dubiasStore.sync({ force: options.force, signal: scope });
+      const result = await this.dubiasStore.sync({
+        force: options.force,
+        signal: scope,
+        onProgress: (progress) => {
+          detail = {
+            checking: "Checking fingerprint bank",
+            downloading: "Downloading fingerprint bank",
+            verifying: "Verifying fingerprint bank",
+          }[progress.phase];
+          if (!scope.aborted) onProgress?.(progress);
+        },
+      });
       return fingerprintSyncOutcome.parse({ status: "synced", ...result });
     } catch {
       return {
         status: signal.aborted ? "cancelled" : deadline.aborted ? "timeout" : "failed",
+        ...(!signal.aborted && { detail }),
       };
     } finally {
       this.syncRunning = false;
     }
   }
 
-  async probeModel(request: HostProbeRequest, signal: AbortSignal): Promise<ProbeOutcome> {
+  async probeModel(
+    request: HostProbeRequest,
+    signal: AbortSignal,
+    onProgress?: FingerprintProgressListener,
+  ): Promise<ProbeOutcome> {
     if (signal.aborted) return { status: "cancelled" };
     if (this.probeRunning) return { status: "busy" };
     if (performance.now() < this.nextProbeAt) return { status: "rate-limited" };
@@ -170,7 +192,7 @@ export class LocalHost implements Host {
       this.probeRunning = true;
       this.nextProbeAt = performance.now() + 15_000;
       try {
-        const result = await probeModel(endpoint, targetModel, key, signal);
+        const result = await probeModel(endpoint, targetModel, key, signal, undefined, onProgress);
         return probeOutcome.parse(result);
       } catch {
         return { status: signal.aborted ? "cancelled" : "failed" };
@@ -209,18 +231,22 @@ export class LocalHost implements Host {
     try {
       let selected: DriverLaunchOptions | undefined;
       if (this.harnesses && backend !== "acp") {
+        const deadline = AbortSignal.timeout(15_000);
         try {
-          selected = await this.harnesses.launchForTurn(driverId);
+          selected = await this.harnesses.launchForTurn(driverId, {
+            signal: AbortSignal.any([signal, deadline]),
+          });
         } catch {
-          return { status: "unsupported" };
+          if (signal.aborted) return { status: "cancelled" };
+          return {
+            status: deadline.aborted ? "timeout" : "unsupported",
+            detail: "Preparing harness runtime",
+          };
         }
         lease = this.harnesses.retain(driverId, selected, () => false);
       }
-      const proxy = selected
-        ? selected.proxy
-        : !this.harnesses && options
-          ? selectProxy(options, driverId)
-          : undefined;
+      signal.throwIfAborted();
+      const proxy = selected?.proxy ?? (options && selectProxy(options, driverId));
       const mergedEnv =
         runtimeEnv || selected?.runtimeEnv ? { ...runtimeEnv, ...selected?.runtimeEnv } : undefined;
       const launch: DriverLaunchOptions | undefined =
@@ -231,7 +257,8 @@ export class LocalHost implements Host {
         driverId,
         model: request.model,
         ...(sessionModel !== undefined && { sessionModel }),
-        effort: request.effort ?? sessionConfig?.effort,
+        models: this.models?.(),
+        onProgress,
         fast: request.fast ?? sessionConfig?.fast,
         env: request.providerEnv ?? sessionConfig?.providerEnv,
         proxy,
@@ -243,7 +270,9 @@ export class LocalHost implements Host {
       });
       return probeOutcome.parse(result);
     } catch {
-      return { status: signal.aborted ? "cancelled" : "failed" };
+      return signal.aborted
+        ? { status: "cancelled" }
+        : { status: "failed", detail: "Preparing harness probe" };
     } finally {
       if (startedProbe) this.nextProbeAt = performance.now() + 15_000;
       await lease?.release().catch(() => {});

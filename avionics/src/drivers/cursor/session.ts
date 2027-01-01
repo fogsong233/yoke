@@ -241,12 +241,12 @@ export class CursorSession extends EventEmitter {
     this.turn = null;
     this.interruptRequested = false;
     this.openingWorker?.abort(new Error("Cursor startup was stopped"));
-    if (!this.busy) {
+    if (this.run) void this.run.cancel().catch(() => {});
+    if (!this.busy || this.config.probeMode) {
       this.closeAgent();
       return;
     }
     this.closePending = true;
-    if (this.run) void this.run.cancel().catch(() => {});
   }
 
   // Cancels the run; the agent and its conversation stay. Asked while the
@@ -325,14 +325,12 @@ export class CursorSession extends EventEmitter {
     const options = this.options();
     const override = (this.constructor as typeof CursorSession).sdk;
     const start = async (id?: string) => {
-      const env =
-        this.launch && proxyEnv(this.launch.proxy, { ...process.env, ...this.launch.runtimeEnv });
+      const env = proxyEnv(this.launch?.proxy, { ...process.env, ...this.launch?.runtimeEnv });
       if (
-        env &&
-        (this.launch?.runtimeEnv ||
+        (this.config.probeMode ||
+          this.launch?.runtimeEnv ||
           this.launch?.proxy !== undefined ||
-          env.https_proxy ||
-          env.HTTPS_PROXY) &&
+          (this.launch && (env.https_proxy || env.HTTPS_PROXY))) &&
         !override
       ) {
         const controller = new AbortController();

@@ -1,3 +1,4 @@
+import type { FingerprintProgressListener } from "yoke-wire/protocol/usage";
 import type {
   FingerprintSyncOutcome,
   FingerprintTarget,
@@ -1628,14 +1629,19 @@ export abstract class LocalWorkspaces {
         overrides: this.config.usagePricing,
         relayForModel: (model: string) => providerNameForModel(this.config.providers, model),
       }),
-      probe: (target: ProbeTarget, runId: string, signal: AbortSignal) =>
-        this.probeWorkspace(target, runId, signal),
+      probe: (
+        target: ProbeTarget,
+        runId: string,
+        signal: AbortSignal,
+        onProgress?: FingerprintProgressListener,
+      ) => this.probeWorkspace(target, runId, signal, onProgress),
       syncFingerprint: (
         target: FingerprintTarget,
         force: boolean | undefined,
         runId: string,
         signal: AbortSignal,
-      ) => this.syncWorkspaceFingerprint(target, force, runId, signal),
+        onProgress?: FingerprintProgressListener,
+      ) => this.syncWorkspaceFingerprint(target, force, runId, signal, onProgress),
     };
   }
 
@@ -1648,22 +1654,25 @@ export abstract class LocalWorkspaces {
     force: boolean | undefined,
     runId: string,
     signal: AbortSignal,
+    onProgress?: FingerprintProgressListener,
   ): Promise<FingerprintSyncOutcome> {
     const workspace = this.workspaces.get(target.workspaceId);
-    if (!workspace || workspace.isArchived) return { status: "unsupported" };
+    if (!workspace || workspace.isArchived || !workspace.agents.has(target.agentId))
+      return { status: "unsupported" };
     const remote = this.remote(workspace.hostId);
     if (remote) {
-      return syncRemoteFingerprint(remote, force, runId, signal);
+      return syncRemoteFingerprint(remote, force, runId, signal, target.agentId, onProgress);
     }
     const host = this.hostRegistry.get(workspace.hostId);
     if (!host?.syncFingerprintData) return { status: "unsupported" };
-    return host.syncFingerprintData({ force }, signal);
+    return host.syncFingerprintData({ force }, signal, onProgress);
   }
 
   private async probeWorkspace(
     target: ProbeTarget,
     runId: string,
     signal: AbortSignal,
+    onProgress?: FingerprintProgressListener,
   ): Promise<ProbeOutcome> {
     const workspace = this.workspaces.get(target.workspaceId);
     const entry = workspace?.agents.get(target.agentId);
@@ -1672,17 +1681,23 @@ export abstract class LocalWorkspaces {
     if (model !== target.expectedModel) return { status: "model-changed" };
     const config = entry.session.getState().config;
     const backend = config.backend ?? backendForModel(model, this.modelsForHost(workspace.hostId));
-    const effort = config.effort;
     const fast = config.fast;
     const remote = this.remote(workspace.hostId);
     if (remote) {
-      return probeRemoteSession(remote, target.agentId, model, runId, signal, {
-        ...(target.count !== undefined && { count: target.count }),
-        ...(target.strict !== undefined && { strict: target.strict }),
-        backend,
-        effort,
-        fast,
-      });
+      return probeRemoteSession(
+        remote,
+        target.agentId,
+        model,
+        runId,
+        signal,
+        {
+          ...(target.count !== undefined && { count: target.count }),
+          ...(target.strict !== undefined && { strict: target.strict }),
+          backend,
+          fast,
+        },
+        onProgress,
+      );
     }
     const host = this.hostRegistry.get(workspace.hostId);
     if (!host?.probeModel) return { status: "unsupported" };
@@ -1693,7 +1708,6 @@ export abstract class LocalWorkspaces {
         agentId: target.agentId,
         backend,
         model,
-        effort,
         fast,
         providerEnv: this.sessionEnv(model, entry.info.account, backend),
         endpoint,
@@ -1701,6 +1715,7 @@ export abstract class LocalWorkspaces {
         ...(target.strict !== undefined && { strict: target.strict }),
       },
       signal,
+      onProgress,
     );
   }
 

@@ -13,7 +13,7 @@ import { localUploads } from "../uploads";
 
 const binding = z.object({ id: z.string(), hostId: z.string(), center: z.string() });
 type Binding = z.infer<typeof binding>;
-type Call = (method: string, payload: unknown) => Promise<unknown>;
+type Call = (method: string, payload: unknown, timeoutMs?: number) => Promise<unknown>;
 
 export class LibraryDevices {
   private readonly bindings = new Map<string, Binding>();
@@ -83,17 +83,22 @@ export class LibraryDevices {
       get connected() {
         return connected();
       },
-      call: async <T>(method: string, payload: unknown) => {
+      call: async <T>(method: string, payload: unknown, timeoutMs?: number) => {
         // A workspace announces its persisted membership before the executor
         // sees its session registration, including an agent added mid-project.
         const call = this.call;
         await Promise.resolve();
         if (!call || call !== this.call || !host.connected) throw new DeviceUnavailable(503);
-        return (await call("library_execute", {
-          library: this.library,
-          hostId: item.hostId,
-          command: { method, payload },
-        })) as T;
+        return (await call(
+          "library_execute",
+          {
+            library: this.library,
+            hostId: item.hostId,
+            command: { method, payload },
+            ...(timeoutMs !== undefined && { timeoutMs }),
+          },
+          timeoutMs === undefined ? undefined : timeoutMs + 2_000,
+        )) as T;
       },
       notify(method, payload) {
         void transport.call(method, payload).catch(() => {});

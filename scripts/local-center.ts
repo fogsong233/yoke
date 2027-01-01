@@ -89,6 +89,11 @@ export class Server extends LocalCenter {
               pluginProxy,
               envAllowlist,
               harnesses,
+              undefined,
+              () => {
+                const url = config().node.proxy;
+                return url ? { url } : undefined;
+              },
             ),
           quota,
           browser: new BrowserController(baseDir, nativeFiles, {

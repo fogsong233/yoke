@@ -1,5 +1,5 @@
 import { act, fireEvent, render } from "@testing-library/react";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { setLanguage } from "../src/i18n";
 import { UsageClient, type UsageRequest } from "../src/state/usage-client";
 import { ModelFingerprint } from "../src/usage/ModelFingerprint";
@@ -251,7 +251,7 @@ it("renders replay/out-of-bank warnings, active route/anomalies, legacy mode inf
       type: "fingerprint_cancel",
       requestId: syncRun?.type === "fingerprint_sync" ? syncRun.requestId : "",
     });
-    expect(await view.findByText("Check cancelled.")).toBeTruthy();
+    expect(await view.findByText("Sync cancelled.")).toBeTruthy();
 
     fireEvent.click(view.getByRole("button", { name: "Sync reference bank" }));
     view.rerender(<ModelFingerprint client={client} target={target} model="m2" />);
@@ -266,5 +266,93 @@ it("renders replay/out-of-bank warnings, active route/anomalies, legacy mode inf
     view.unmount();
     client.disconnect();
     setLanguage("system");
+  }
+});
+
+it("renders live probe and sync progress while keeping requests pending, then drops late frames", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "performance"] });
+  setLanguage("en");
+  const client = new UsageClient();
+  const target = { workspaceId: "ws-progress", agentId: "agent-progress" };
+  const sent: UsageRequest[] = [];
+  client.connect((frame) => sent.push(frame));
+  const view = render(<ModelFingerprint client={client} target={target} model="gpt-6.2-astra" />);
+  try {
+    fireEvent.click(view.getByRole("button", { name: "Check model" }));
+    const run = sent.at(-1);
+    if (run?.type !== "fingerprint_run") throw Error("Expected probe request");
+    const frame = {
+      type: "fingerprint_progress",
+      ...target,
+      requestId: run.requestId,
+      kind: "probe",
+      phase: "running",
+      total: 3,
+      completed: 1,
+      elapsedMs: 11_400,
+      samples: [
+        { index: 1, state: "completed", expectedCount: 308, parsedNumbers: 308, elapsedMs: 11_400 },
+        { index: 2, state: "streaming", expectedCount: 312, parsedNumbers: 184, elapsedMs: 10_000 },
+        { index: 3, state: "starting", expectedCount: 302, parsedNumbers: 0, elapsedMs: 900 },
+      ],
+    };
+    act(() => {
+      client.receive({ ...frame, agentId: "other-agent" });
+      expect(view.queryByText(/#1 Completed/)).toBeNull();
+      client.receive(frame);
+    });
+    expect(view.getByText(/#1 Completed.*308\/308.*11\.4s/)).toBeTruthy();
+    expect(view.getByText(/#2 Generating.*184\/312/)).toBeTruthy();
+    expect(view.getByRole("progressbar").getAttribute("value")).not.toBeNull();
+    act(() => {
+      vi.advanceTimersByTime(1_000);
+    });
+    expect(view.getByText("12s")).toBeTruthy();
+
+    await act(() => {
+      fireEvent.click(view.getByRole("button", { name: "Cancel check" }));
+      return Promise.resolve();
+    });
+    expect(sent.at(-1)).toEqual({ type: "fingerprint_cancel", requestId: run.requestId });
+    act(() => {
+      client.receive(frame);
+    });
+    expect(view.queryByRole("progressbar")).toBeNull();
+
+    fireEvent.click(view.getByRole("button", { name: "Sync reference bank" }));
+    const sync = sent.at(-1);
+    if (sync?.type !== "fingerprint_sync") throw Error("Expected sync request");
+    act(() => {
+      client.receive({
+        type: "fingerprint_progress",
+        ...target,
+        requestId: sync.requestId,
+        kind: "sync",
+        phase: "downloading",
+        source: "https://fingerprints.example",
+        completedParts: 1,
+        totalParts: 2,
+        downloadedBytes: 2_500_000,
+        elapsedMs: 2_000,
+      });
+    });
+    expect(view.getByText(/1\/2 parts.*2\.5 MB/)).toBeTruthy();
+    expect(view.getByText(/Source https:\/\/fingerprints\.example/)).toBeTruthy();
+    await act(() => {
+      client.receive({
+        type: "fingerprint_sync_result",
+        ...target,
+        requestId: sync.requestId,
+        outcome: { status: "failed", detail: "Verifying fingerprint bank" },
+      });
+      return Promise.resolve();
+    });
+    expect(view.getByText("Verifying fingerprint bank")).toBeTruthy();
+    expect(view.queryByRole("progressbar")).toBeNull();
+  } finally {
+    view.unmount();
+    client.disconnect();
+    setLanguage("system");
+    vi.useRealTimers();
   }
 });

@@ -2,6 +2,7 @@ import type { Host } from "yoke-wire/protocol/host";
 import { ExecutionNode as Device } from "../node/src/execution";
 import type { ModelDiscoveryOptions } from "../node/src/models";
 import { createFileEndpoint } from "../node/src/transfer/endpoint";
+import { FingerprintExecution } from "../node/src/session/fingerprint";
 import { LocalHost } from "../node/src/session/host";
 import { RemoteExecutionSessions } from "../node/src/session/remote-execution";
 import { deviceFile } from "../node/src/repo/device-file";
@@ -22,7 +23,7 @@ import type { LibraryTarget } from "../server/core/library-execution";
 import type { AppConfig } from "../server/local/config/config";
 import { sessionEnvironment } from "yoke-wire/environment";
 import { libraryExecution } from "yoke-wire/protocol/library";
-import { turnTelemetry } from "yoke-wire/protocol/usage";
+import { turnTelemetry, type FingerprintProgressListener } from "yoke-wire/protocol/usage";
 import type { RateLimitSnapshot } from "yoke-wire/protocol/session";
 import type { TransferEndpoint } from "yoke-wire/protocol/transfer";
 import {
@@ -108,7 +109,30 @@ export function localLibraryTarget(
       return (await listener(method, payload)) as string;
     },
   });
+  const progress = new Map<string, FingerprintProgressListener>();
+  const fingerprint = new FingerprintExecution(
+    host,
+    (id) => sessions.get(id)?.s.getState().config,
+    (model) => {
+      const endpoints = config().modelProbes;
+      return endpoints && Object.hasOwn(endpoints, model) ? endpoints[model] : undefined;
+    },
+    (model, backend) =>
+      backend
+        ? sessionEnvironment(
+            config(),
+            loadSettings(base).defaultAccount ?? null,
+            model,
+            undefined,
+            backend,
+          )
+        : undefined,
+  );
   return {
+    watchFingerprint: (runId, listener) => {
+      progress.set(runId, listener);
+      return () => progress.delete(runId);
+    },
     info: () => {
       const info = host.getInfo();
       const settings = config();
@@ -128,7 +152,7 @@ export function localLibraryTarget(
       listeners.set(id, receive);
       return () => listeners.delete(id);
     },
-    request: async (method, input) => {
+    request: async (method, input, timeoutMs) => {
       switch (method) {
         case "restore":
         case "restore_task":
@@ -138,6 +162,12 @@ export function localLibraryTarget(
       }
       const command = libraryExecution.shape.command.parse({ method, payload: input });
       switch (command.method) {
+        case "fingerprint_rpc":
+          return fingerprint.handle(
+            command.payload,
+            timeoutMs === undefined ? new AbortController().signal : AbortSignal.timeout(timeoutMs),
+            (value) => progress.get(command.payload.runId)?.(value),
+          );
         case "resolve": {
           const cwd = resolveWorkspacePath(command.payload.cwd, { root: command.payload.root });
           if (!cwd) throw Error("Not a directory");
@@ -184,13 +214,20 @@ export function openSource(
     undefined,
     base,
     undefined,
-    undefined,
+    () => loadConfig(base).harnessProxy,
     () => {
       try {
         return loadConfig(base).node.proxy;
       } catch {
         return undefined;
       }
+    },
+    undefined,
+    undefined,
+    undefined,
+    () => {
+      const url = loadConfig(base).node.proxy;
+      return url ? { url } : undefined;
     },
   ),
   subscribed = true,

@@ -127,7 +127,10 @@ it("aborts a request when its probe deadline expires", async () => {
     expect(fetcher).toHaveBeenCalledTimes(1);
     expect(timeout).toHaveBeenCalledWith(10_000);
     deadline.abort();
-    await expect(pending).resolves.toEqual({ status: "timeout" });
+    await expect(pending).resolves.toEqual({
+      status: "timeout",
+      detail: "Endpoint structure check",
+    });
   } finally {
     timeout.mockRestore();
   }
@@ -326,6 +329,66 @@ it("handles signature-specific 400 rejection, unrelated 400 errors, HTTP 200 err
     );
     expect(limited).toEqual({ status: "rate-limited" });
   } finally {
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
+});
+
+it("scores a partial endpoint fingerprint when the deadline interrupts parallel requests", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "avionics-ep-deadline-"));
+  const dataDir = join(dir, "dubias-data");
+  writeDubiasFixtureDir(dataDir);
+  const store = new DubiasDetectorStore({ cachePath: join(dir, "unused.bin"), sources: dataDir });
+  const deadline = new AbortController();
+  const originalTimeout = AbortSignal.timeout.bind(AbortSignal);
+  const timeout = vi
+    .spyOn(AbortSignal, "timeout")
+    .mockImplementation((ms) => (ms === 180_000 ? deadline.signal : originalTimeout(ms)));
+  let startAll!: () => void;
+  const allStarted = new Promise<void>((resolve) => {
+    startAll = resolve;
+  });
+  let started = 0;
+  const fetcher: typeof fetch = async (_input, init) => {
+    const index = ++started;
+    if (index === 3) startAll();
+    if (index !== 1)
+      return new Promise((_resolve, reject) =>
+        init?.signal?.addEventListener(
+          "abort",
+          () => reject(new Error("Endpoint deadline reached")),
+          { once: true },
+        ),
+      );
+    await allStarted;
+    return Response.json({
+      type: "message",
+      model: "claude-opus-5-5",
+      stop_reason: "end_turn",
+      content: [{ type: "text", text: generateFixtureReply("claude-opus-5.5", 94) }],
+      usage: { input_tokens: 40, output_tokens: 310 },
+    });
+  };
+  try {
+    const result = await probeEndpointFingerprint(
+      { url: "https://relay.example/v1/messages", protocol: "messages" },
+      "claude-opus-5-5",
+      undefined,
+      {
+        store,
+        onProgress: (frame) => {
+          if (frame.completed === 1) deadline.abort();
+        },
+      },
+      new AbortController().signal,
+      fetcher,
+    );
+    expect(started).toBe(3);
+    expect(result).toMatchObject({
+      status: "completed",
+      report: { dubias: { decision: "partial", usedOutputs: 1, totalChallenges: 3 } },
+    });
+  } finally {
+    timeout.mockRestore();
     await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
   }
 });

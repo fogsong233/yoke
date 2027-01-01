@@ -14,6 +14,7 @@ import type { PanelToolset } from "./panel-tools";
 import type { ModelOption } from "../presets";
 import type {
   DeviceUsagePricing,
+  FingerprintProgressListener,
   FingerprintSyncOutcome,
   ProbeEndpoint,
   ProbeOutcome,
@@ -104,7 +105,6 @@ export interface HostProbeRequest {
   agentId?: string;
   backend?: SessionConfig["backend"];
   model: string;
-  effort?: string;
   fast?: boolean;
   providerEnv?: Record<string, string>;
   endpoint?: ProbeEndpoint;
@@ -118,10 +118,15 @@ export interface Host {
   readonly type: "local" | "remote";
   readonly connected: boolean;
   getInfo(): HostInfo;
-  probeModel?(request: HostProbeRequest, signal: AbortSignal): Promise<ProbeOutcome>;
+  probeModel?(
+    request: HostProbeRequest,
+    signal: AbortSignal,
+    onProgress?: FingerprintProgressListener,
+  ): Promise<ProbeOutcome>;
   syncFingerprintData?(
     options: { force?: boolean },
     signal: AbortSignal,
+    onProgress?: FingerprintProgressListener,
   ): Promise<FingerprintSyncOutcome>;
   pluginRequest?(scope: PluginScope, request: PluginNodeRequest): Promise<unknown>;
   onPluginEvent?: (scope: PluginScope, event: PluginEvent) => Promise<boolean>;

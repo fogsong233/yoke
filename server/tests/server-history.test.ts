@@ -276,7 +276,12 @@ describe("a real server saving histories", () => {
         outcome: { status: "model-changed" },
       });
       expect(requests).toBe(0);
-      const result = nextFrame((frame) => frame.requestId === requestId);
+      const result = nextFrame(
+        (frame) => frame.type === "fingerprint_report" && frame.requestId === requestId,
+      );
+      const progress = nextFrame(
+        (frame) => frame.type === "fingerprint_progress" && frame.requestId === requestId,
+      );
       send({ type: "fingerprint_run", requestId, ...target, expectedModel: "claude-opus-5-5[1m]" });
       const payload = await Promise.race([
         requestBody,
@@ -284,6 +289,10 @@ describe("a real server saving histories", () => {
           throw Error("Probe ended early: " + JSON.stringify(frame));
         }),
       ]);
+      expect(usageClientReply.parse(await progress)).toMatchObject({
+        kind: "probe",
+        phase: "running",
+      });
       expect(JSON.parse(payload)).toMatchObject({
         model: "claude-opus-5-5",
         max_tokens: 64,

@@ -12,6 +12,7 @@ import {
   defaultDubiasCachePath,
   evaluateDubiasClaim,
   generateDubiasChallenges,
+  parseDubiasNumbers,
   prepareDubiasReply,
   type DubiasChallenge,
   type DubiasDetector,
@@ -24,6 +25,12 @@ import type {
   ProbeDimension,
   ProbeDimensionResult,
 } from "./fingerprint/harness-probe";
+import {
+  createProbeProgress,
+  PROBE_BUDGET_MS,
+  runProbeSamples,
+  type ProbeProgress,
+} from "./fingerprint/progress";
 import { hasInlineThinkMarkup, inspectRoute } from "./fingerprint/route";
 
 export interface ModelProbeEndpoint {
@@ -274,14 +281,19 @@ export async function probeModel(
   key: string | undefined,
   signal: AbortSignal,
   fetcher: typeof fetch = fetch,
+  onProgress?: (progress: ProbeProgress) => void,
 ): Promise<FingerprintProbeOutcome> {
   const deadline = AbortSignal.timeout(10_000);
   const scope = AbortSignal.any([signal, deadline]);
+  const progress = createProbeProgress(1, signal, onProgress);
   try {
     scope.throwIfAborted();
     const url = validateEndpointUrl(endpoint.url);
     if (!url) return { status: "unsupported" } as const;
     const adapter = adapters[endpoint.protocol];
+    progress.queue([{ expected_count: 0 }]);
+    const update = progress.sample(0);
+    update("starting");
     const response = await fetcher(url, {
       method: "POST",
       body: JSON.stringify({ model, ...adapter.body }),
@@ -291,7 +303,9 @@ export async function probeModel(
     });
     if (!response.ok) {
       void response.body?.cancel().catch(() => {});
-      return { status: response.status === 429 ? "rate-limited" : "failed" } as const;
+      const detail = `Endpoint returned HTTP ${response.status}`;
+      update("failed", undefined, detail);
+      return { status: response.status === 429 ? "rate-limited" : "failed", detail } as const;
     }
     const value = adapter.read(await readBounded(response));
     scope.throwIfAborted();
@@ -354,6 +368,8 @@ export async function probeModel(
           check.dimension === "reasoning"),
     );
     if (contradicted) evidence.status = "mismatch";
+    update("completed");
+    progress.emit("analyzing");
     return {
       status: "completed",
       report: {
@@ -374,7 +390,10 @@ export async function probeModel(
   } catch {
     return {
       status: signal.aborted ? "cancelled" : deadline.aborted ? "timeout" : "failed",
+      ...(!signal.aborted && { detail: "Endpoint structure check" }),
     } as const;
+  } finally {
+    progress.dispose();
   }
 }
 
@@ -384,6 +403,8 @@ export interface EndpointFingerprintOptions {
   readonly count?: number;
   readonly strict?: boolean;
   readonly timeoutMs?: number;
+  readonly parallel?: number;
+  readonly onProgress?: (progress: ProbeProgress) => void;
   readonly checkSignatureTamper?: boolean;
   readonly challenges?: readonly DubiasChallenge[];
 }
@@ -402,15 +423,18 @@ export async function probeEndpointFingerprint(
   signal: AbortSignal,
   fetcher: typeof fetch = fetch,
 ): Promise<FingerprintProbeOutcome> {
-  const rawTimeout = Number.isFinite(options.timeoutMs) ? options.timeoutMs! : 120_000;
+  const rawTimeout = Number.isFinite(options.timeoutMs) ? options.timeoutMs! : PROBE_BUDGET_MS;
   const timeoutMs = Math.max(5_000, rawTimeout);
   const deadline = AbortSignal.timeout(timeoutMs);
   const scope = AbortSignal.any([signal, deadline]);
   const rawCount = Number.isFinite(options.count) ? Math.trunc(options.count!) : 3;
   const count = Math.max(1, Math.min(3, rawCount));
   const strict = Boolean(options.strict);
+  const progress = createProbeProgress(count, signal, options.onProgress);
+  let stage = "Loading fingerprint bank";
 
   try {
+    progress.emit("loading-bank");
     scope.throwIfAborted();
     const url = validateEndpointUrl(endpoint.url);
     if (!url) return { status: "unsupported" };
@@ -432,7 +456,7 @@ export async function probeEndpointFingerprint(
     const challenges = options.challenges
       ? options.challenges.slice(0, count)
       : await generateDubiasChallenges(count);
-    if (!challenges.length) return { status: "failed" };
+    if (!challenges.length) return { status: "failed", detail: "No challenges available" };
 
     const route = inspectRoute({
       env: { PROBE_BASE_URL: endpoint.url },
@@ -456,23 +480,75 @@ export async function probeEndpointFingerprint(
     let signedThinking: Array<{ type: string; thinking?: string; signature?: string }> | null =
       null;
 
-    for (const challenge of challenges) {
-      scope.throwIfAborted();
-      const body = requestBodyFor(endpoint.protocol, model, challenge.prompt, dubiasOutputLimit);
-      const response = await fetcher(url, {
-        method: "POST",
-        body: JSON.stringify(body),
-        headers: { "content-type": "application/json", ...adapter.headers(key) },
-        redirect: "error",
-        signal: scope,
-      });
-      if (!response.ok) {
-        void response.body?.cancel().catch(() => {});
-        return { status: response.status === 429 ? "rate-limited" : "failed" };
+    stage = "Running endpoint challenges";
+    progress.queue(challenges);
+    const rounds = await runProbeSamples(
+      challenges.length,
+      options.parallel,
+      scope,
+      async (index, sample) => {
+        const challenge = challenges[index];
+        const update = progress.sample(index);
+        update("starting");
+        try {
+          const body = requestBodyFor(
+            endpoint.protocol,
+            model,
+            challenge.prompt,
+            dubiasOutputLimit,
+          );
+          const response = await fetcher(url, {
+            method: "POST",
+            body: JSON.stringify(body),
+            headers: { "content-type": "application/json", ...adapter.headers(key) },
+            redirect: "error",
+            signal: sample,
+          });
+          if (!response.ok) {
+            void response.body?.cancel().catch(() => {});
+            const detail = `Endpoint returned HTTP ${response.status}`;
+            update("failed", undefined, detail);
+            return { status: response.status === 429 ? "rate-limited" : "failed", detail } as const;
+          }
+          const raw = await readBounded(response, 256 * 1024);
+          const value = adapter.read(raw);
+          const reply = value.text ?? "";
+          const prepared = await prepareDubiasReply(reply, challenge.expected_count, strict);
+          const parsed = options.onProgress ? (await parseDubiasNumbers(reply)).length : undefined;
+          sample.throwIfAborted();
+          update("completed", parsed);
+          return { status: "completed", raw, value, reply, prepared } as const;
+        } catch {
+          const status = signal.aborted ? "cancelled" : sample.aborted ? "timeout" : "failed";
+          const detail = sample.aborted
+            ? "Endpoint challenge deadline reached"
+            : "Endpoint request or response failed";
+          update(status, undefined, detail);
+          return { status, detail } as const;
+        }
+      },
+    );
+
+    if (signal.aborted) return { status: "cancelled" };
+    if (!rounds.some((round) => round?.status === "completed")) {
+      const failure =
+        rounds.find((round) => round?.status === "timeout") ??
+        rounds.find((round) => round !== undefined);
+      return failure && failure.status !== "completed"
+        ? { status: failure.status, detail: failure.detail }
+        : { status: deadline.aborted ? "timeout" : "failed", detail: stage };
+    }
+    if (deadline.aborted) progress.expireQueued();
+    stage = "Analyzing fingerprint samples";
+    progress.emit("analyzing");
+    for (const [index, challenge] of challenges.entries()) {
+      const round = rounds[index];
+      if (!round || round.status !== "completed") {
+        rawTexts.push("");
+        outputs.push({ text: "", expected_count: challenge.expected_count });
+        continue;
       }
-      const raw = await readBounded(response, 256 * 1024);
-      scope.throwIfAborted();
-      const value = adapter.read(raw);
+      const { raw, value, reply, prepared } = round;
       if (endpoint.protocol === "messages" && !signedThinking) {
         const blocks = extractThinkingBlocks(raw);
         if (blocks.length) signedThinking = blocks;
@@ -497,12 +573,11 @@ export async function probeEndpointFingerprint(
           cacheCreationTokens: value.cacheWrite,
         }),
       );
-      const reply = value.text ?? "";
       if (reply.trim()) sawText = true;
       if (!value.reasoning && hasInlineThinkMarkup(reply)) sawInlineThink = true;
       rawTexts.push(reply);
       outputs.push({
-        text: await prepareDubiasReply(reply, challenge.expected_count, strict),
+        text: prepared,
         expected_count: challenge.expected_count,
       });
     }
@@ -510,6 +585,8 @@ export async function probeEndpointFingerprint(
     // Optional thinking-signature tamper test for Anthropic Messages endpoints.
     let signatureValidated: boolean | null = null;
     if (
+      !scope.aborted &&
+      rounds.every((round) => round?.status === "completed") &&
       options.checkSignatureTamper !== false &&
       endpoint.protocol === "messages" &&
       signedThinking?.length
@@ -539,22 +616,22 @@ export async function probeEndpointFingerprint(
         headers: { "content-type": "application/json", ...adapter.headers(key) },
         redirect: "error",
         signal: scope,
-      });
-      if (tamperResp.status === 429) {
-        void tamperResp.body?.cancel().catch(() => {});
+      }).catch(() => null);
+      if (tamperResp?.status === 429) {
+        void tamperResp?.body?.cancel().catch(() => {});
         return { status: "rate-limited" };
       }
-      if (tamperResp.status === 400 || tamperResp.status === 422) {
+      if (tamperResp?.status === 400 || tamperResp?.status === 422) {
         const body = await readBounded(tamperResp, 16 * 1024).catch(() => null);
         const errorText = JSON.stringify(body ?? "");
         // Only treat 400/422 as validated when the server reports a signature/thinking rejection.
         signatureValidated = /signature/i.test(errorText) ? true : null;
-      } else if (tamperResp.status >= 200 && tamperResp.status < 300) {
+      } else if (tamperResp && tamperResp.status >= 200 && tamperResp.status < 300) {
         const body = await readBounded(tamperResp, 16 * 1024).catch(() => null);
         // Ignore HTTP 200 error wrappers that did not produce a valid Anthropic message frame.
         signatureValidated = messagesFrame.safeParse(body).success ? false : null;
       } else {
-        void tamperResp.body?.cancel().catch(() => {});
+        void tamperResp?.body?.cancel().catch(() => {});
       }
     }
 
@@ -569,6 +646,7 @@ export async function probeEndpointFingerprint(
       rawTexts,
     );
 
+    if (signal.aborted) return { status: "cancelled" };
     const anomalies: FingerprintAnomaly[] = [];
     if (sawInlineThink) anomalies.push("inline-think-markup");
     if (sawUnsignedThinking && endpoint.protocol === "messages") {
@@ -673,6 +751,9 @@ export async function probeEndpointFingerprint(
   } catch {
     return {
       status: signal.aborted ? "cancelled" : deadline.aborted ? "timeout" : "failed",
+      ...(!signal.aborted && { detail: stage }),
     };
+  } finally {
+    progress.dispose();
   }
 }

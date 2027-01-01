@@ -1,6 +1,6 @@
 import { mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
+import { connect, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
@@ -436,4 +436,62 @@ it("matches Yoke model IDs to Dubias bank entries structurally without version o
   expect(
     (await check("qwen-3-2048", [{ id: "qwen-3-4096", prob: 0.95, score: 2 }])).claimVerdict,
   ).toBe("out-of-bank");
+});
+
+it("loads the bank through an HTTP proxy and reports bytes and completed parts", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "avionics-dubias-proxy-"));
+  const fixture = createDubiasFixtureBundle();
+  const destinations: string[] = [];
+  const origin = createServer((req, res) => {
+    if (req.url === "/data/bundle.json") res.end(fixture.bundleBytes);
+    else if (req.url === `/data/chunks/${fixture.chunkName}`) res.end(fixture.chunkBytes);
+    else res.writeHead(404).end();
+  });
+  const proxy = createServer();
+  await new Promise<void>((ready) => origin.listen(0, "127.0.0.1", ready));
+  const originPort = (origin.address() as AddressInfo).port;
+  proxy.on("connect", (req, socket, head) => {
+    destinations.push(req.url ?? "");
+    const tunnel = connect(originPort, "127.0.0.1", () => {
+      socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+      tunnel.write(head);
+      tunnel.pipe(socket).pipe(tunnel);
+    });
+    tunnel.on("error", () => socket.destroy());
+    socket.on("error", () => tunnel.destroy());
+    socket.on("close", () => tunnel.destroy());
+  });
+  try {
+    await new Promise<void>((ready) => proxy.listen(0, "127.0.0.1", ready));
+    const { port } = proxy.address() as AddressInfo;
+    const store = new DubiasDetectorStore({
+      cachePath: join(dir, "lmfpd-data.bin"),
+      sources: "http://fingerprint-bank.invalid/data/",
+      proxy: () => ({ url: `http://127.0.0.1:${port}` }),
+    });
+    const frames: import("../src").SyncProgress[] = [];
+    expect(await store.sync({ onProgress: (frame) => frames.push(frame) })).toMatchObject({
+      source: "http://fingerprint-bank.invalid/data/",
+      updated: true,
+    });
+    expect(destinations).toContain("fingerprint-bank.invalid:80");
+    expect(frames).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ phase: "checking", source: "http://fingerprint-bank.invalid" }),
+        expect.objectContaining({
+          phase: "downloading",
+          completedParts: 1,
+          totalParts: 1,
+          downloadedBytes: fixture.chunkBytes.length,
+        }),
+        expect.objectContaining({ phase: "verifying" }),
+      ]),
+    );
+  } finally {
+    proxy.closeAllConnections();
+    await new Promise<void>((done) => proxy.close(() => done()));
+    origin.closeAllConnections();
+    await new Promise<void>((done) => origin.close(() => done()));
+    await rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
+  }
 });
