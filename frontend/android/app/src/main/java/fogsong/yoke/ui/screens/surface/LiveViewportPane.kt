@@ -292,11 +292,13 @@ private fun LiveCanvas(
         }
     }
 
-    // Auto-takeover when idle (no agent controlling) if enabled in Settings and visible!
+    // Auto-takeover immediately upon entry when idle (no waiting for slow first frame!)
+    // if enabled in Settings and visible. Retries once if the initial grant raced with watch startup.
+    val canRequestAutoTakeover = surface.available && state.connected && projectionReady
     LaunchedEffect(
         autoTakeover,
         visible,
-        ready,
+        canRequestAutoTakeover,
         surface.controlMode,
         surface.leaseHolder,
         waitingForControl,
@@ -305,7 +307,7 @@ private fun LiveCanvas(
     ) {
         if (RemoteAutoTakeoverPolicy.shouldAutoTakeover(
                 enabled = autoTakeover,
-                ready = ready,
+                ready = canRequestAutoTakeover,
                 controlMode = surface.controlMode,
                 leaseHolder = surface.leaseHolder,
                 waitingForApproval = waitingForControl,
@@ -314,8 +316,31 @@ private fun LiveCanvas(
                 visible = visible,
             )
         ) {
-            onAutoTakeoverAttempted()
-            client.grantSurfaceLease(surface.hostId, surface.id, "human")
+            val sent = client.grantSurfaceLease(surface.hostId, surface.id, "human")
+            if (sent) {
+                onAutoTakeoverAttempted()
+                delay(1500)
+                val latest = client.state.value.surfaces.firstOrNull {
+                    it.hostId == surface.hostId && it.id == surface.id
+                }
+                if (latest != null && latest.available && latest.controlMode == "idle" &&
+                    latest.leaseHolder == null && !manuallyReleased && visible && autoTakeover
+                ) {
+                    client.grantSurfaceLease(surface.hostId, surface.id, "human")
+                }
+            }
+        }
+    }
+
+    // Keep an active human lease renewed while the user is actively viewing/controlling so the 120s
+    // lease TTL never silently drops control mid-session.
+    LaunchedEffect(visible, input != null, manuallyReleased, surface.hostId, surface.id) {
+        if (!visible || input == null || manuallyReleased) return@LaunchedEffect
+        while (true) {
+            delay(60_000)
+            if (client.state.value.connected && !manuallyReleased) {
+                client.grantSurfaceLease(surface.hostId, surface.id, "human")
+            }
         }
     }
 

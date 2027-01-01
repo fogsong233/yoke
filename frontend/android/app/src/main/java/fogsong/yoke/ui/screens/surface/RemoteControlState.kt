@@ -36,9 +36,12 @@ internal object RemoteAutoTakeoverPolicy {
 internal enum class TwoFingerGestureKind { UNDECIDED, PINCH_ZOOM, TWO_FINGER_SCROLL }
 
 /**
- * Disambiguates parallel two-finger scrolling (up/down/left/right) from pinch-to-zoom.
- * Parallel movement with stable finger separation locks to [TwoFingerGestureKind.TWO_FINGER_SCROLL];
- * spreading or pinching locks to [TwoFingerGestureKind.PINCH_ZOOM].
+ * Disambiguates same-direction two-finger mouse scrolling (up/down/left/right) from
+ * opposing-direction pinch-to-zoom using per-finger displacement vectors:
+ * - Both fingers moving in the same direction (positive dot product / parallel vectors) ->
+ *   strictly [TwoFingerGestureKind.TWO_FINGER_SCROLL], never viewport pan or accidental zoom.
+ * - Fingers moving in opposing/diverging/converging directions -> strictly
+ *   [TwoFingerGestureKind.PINCH_ZOOM] (pure focal zoom without dragging the screen).
  */
 internal fun classifyTwoFingerGesture(
     initialSpan: Float,
@@ -46,6 +49,8 @@ internal fun classifyTwoFingerGesture(
     centroidTravel: Float,
     touchSlop: Float,
     canScroll: Boolean,
+    finger1Travel: Offset = Offset.Zero,
+    finger2Travel: Offset = Offset.Zero,
 ): TwoFingerGestureKind {
     val spanDelta = abs(currentSpan - initialSpan)
     val safeInitialSpan = initialSpan.coerceAtLeast(1f)
@@ -55,14 +60,30 @@ internal fun classifyTwoFingerGesture(
     if (spanDelta < threshold && centroidTravel < threshold) {
         return TwoFingerGestureKind.UNDECIDED
     }
-    if (!canScroll) {
-        return TwoFingerGestureKind.PINCH_ZOOM
+
+    val d1 = finger1Travel.getDistance()
+    val d2 = finger2Travel.getDistance()
+    if (d1 >= threshold * 0.45f && d2 >= threshold * 0.45f) {
+        val dot = finger1Travel.x * finger2Travel.x + finger1Travel.y * finger2Travel.y
+        val cosAngle = dot / (d1 * d2)
+        // Both fingers travelling in the same direction -> always mouse scroll (never pan/zoom).
+        if (cosAngle >= 0.30f && centroidTravel >= threshold) {
+            return TwoFingerGestureKind.TWO_FINGER_SCROLL
+        }
+        // Fingers moving in opposite / diverging / converging directions -> always pinch zoom.
+        if (cosAngle <= -0.15f && (spanDelta >= threshold * 0.75f || zoomChange >= 0.08f)) {
+            return TwoFingerGestureKind.PINCH_ZOOM
+        }
     }
-    // Two fingers moving together in parallel with minimal spread/pinch -> remote scroll.
-    if (centroidTravel >= threshold && spanDelta < centroidTravel * 0.42f && zoomChange < 0.14f) {
+
+    // Fallback when one finger stays anchored while the other spreads/pinches, or when vectors are omitted.
+    if (centroidTravel >= threshold && spanDelta < centroidTravel * 0.55f && zoomChange < 0.20f) {
         return TwoFingerGestureKind.TWO_FINGER_SCROLL
     }
-    if (zoomChange >= 0.08f || spanDelta >= threshold) {
+    if (spanDelta >= threshold && (zoomChange >= 0.12f || spanDelta >= centroidTravel * 0.75f)) {
+        return TwoFingerGestureKind.PINCH_ZOOM
+    }
+    if (!canScroll && spanDelta >= threshold) {
         return TwoFingerGestureKind.PINCH_ZOOM
     }
     return TwoFingerGestureKind.UNDECIDED

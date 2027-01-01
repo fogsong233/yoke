@@ -1,6 +1,7 @@
 package fogsong.yoke.ui.components
 
 import android.graphics.Rect as AndroidRect
+import android.graphics.drawable.ColorDrawable
 import android.os.Build
 import android.view.View
 import android.view.ViewGroup
@@ -46,7 +47,19 @@ internal fun FullscreenCanvas(
         DisposableEffect(view, adjustNothingForIme, excludeEdgeGestures) {
             val window = (view.parent as? DialogWindowProvider)?.window
             window?.let {
+                it.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                it.setDimAmount(0f)
+                it.setBackgroundDrawable(ColorDrawable(android.graphics.Color.BLACK))
                 it.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                    it.attributes = it.attributes.apply {
+                        layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                    }
+                } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                    it.attributes = it.attributes.apply {
+                        layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+                    }
+                }
                 WindowCompat.setDecorFitsSystemWindows(it, false)
                 if (adjustNothingForIme) {
                     @Suppress("DEPRECATION")

@@ -89,7 +89,8 @@ internal fun Modifier.remoteSurfaceGestures(
 
         var multiTouch = false
         var twoFingerKind = TwoFingerGestureKind.UNDECIDED
-        var activePairIds: Set<PointerId> = emptySet()
+        var activePairIds: List<PointerId> = emptyList()
+        var pairStartPositions: Map<PointerId, Offset> = emptyMap()
         var initialSpan = 0f
         var initialCentroid = Offset.Zero
         var twoFingerAnchorRemote: Offset? = null
@@ -212,11 +213,13 @@ internal fun Modifier.remoteSurfaceGestures(
                     cancelLongPress()
                     val centroid = event.calculateCentroid(useCurrent = true)
                     val span = event.calculateCentroidSize(useCurrent = true)
-                    val currentIds = pressedChanges.mapTo(HashSet()) { it.id }
+                    val currentPair = pressedChanges.take(2)
+                    val currentIds = currentPair.map { it.id }
                     if (!multiTouch || (twoFingerKind == TwoFingerGestureKind.UNDECIDED && currentIds != activePairIds)) {
                         multiTouch = true
                         twoFingerKind = TwoFingerGestureKind.UNDECIDED
                         activePairIds = currentIds
+                        pairStartPositions = currentPair.associate { it.id to it.position }
                         initialSpan = span.coerceAtLeast(1f)
                         initialCentroid = centroid
                         val curBounds = viewportState.bounds(
@@ -231,23 +234,31 @@ internal fun Modifier.remoteSurfaceGestures(
                         val centroidDelta = event.calculatePan()
                         val zoomDelta = event.calculateZoom()
                         if (twoFingerKind == TwoFingerGestureKind.UNDECIDED) {
+                            val liveInput = inputProvider()
+                            val p0 = currentPair.getOrNull(0)
+                            val p1 = currentPair.getOrNull(1)
+                            val f1Travel = if (p0 != null) p0.position - (pairStartPositions[p0.id] ?: p0.position) else Offset.Zero
+                            val f2Travel = if (p1 != null) p1.position - (pairStartPositions[p1.id] ?: p1.position) else Offset.Zero
                             twoFingerKind = classifyTwoFingerGesture(
                                 initialSpan = initialSpan,
                                 currentSpan = span,
                                 centroidTravel = (centroid - initialCentroid).getDistance(),
                                 touchSlop = viewConfiguration.touchSlop,
-                                canScroll = input != null && twoFingerAnchorRemote != null,
+                                canScroll = liveInput != null && twoFingerAnchorRemote != null,
+                                finger1Travel = f1Travel,
+                                finger2Travel = f2Travel,
                             )
                         }
                         when (twoFingerKind) {
                             TwoFingerGestureKind.TWO_FINGER_SCROLL -> {
                                 event.changes.forEach { it.consume() }
+                                val liveInput = inputProvider()
                                 pendingScroll += centroidDelta
                                 if (now - lastScrollSentMs >= SCROLL_SEND_INTERVAL_MS &&
-                                    pendingScroll != Offset.Zero && input != null && twoFingerAnchorRemote != null
+                                    pendingScroll != Offset.Zero && liveInput != null && twoFingerAnchorRemote != null
                                 ) {
                                     modifiers.markCtrlUsed()
-                                    input.scroll(
+                                    liveInput.scroll(
                                         twoFingerAnchorRemote!!,
                                         -pendingScroll * SCROLL_GAIN,
                                         modifiers.activeModifiers,
@@ -258,15 +269,17 @@ internal fun Modifier.remoteSurfaceGestures(
                             }
                             TwoFingerGestureKind.PINCH_ZOOM -> {
                                 event.changes.forEach { it.consume() }
+                                // Opposing-direction two-finger gesture performs pure focal zoom;
+                                // single-finger drag owns screen panning so two fingers never drag the viewport.
                                 viewportState.applyTransform(
                                     viewport = viewportProvider(),
                                     remote = remoteProvider(),
                                     baseInsets = baseInsetsProvider(),
                                     imeInsetPx = imeInsetProvider(),
                                     rightRailPxWhenZoomed = rightRailZoomProvider(),
-                                    centroid = centroid,
+                                    centroid = initialCentroid,
                                     zoomFactor = zoomDelta,
-                                    panDelta = centroidDelta,
+                                    panDelta = Offset.Zero,
                                 )
                             }
                             TwoFingerGestureKind.UNDECIDED -> {

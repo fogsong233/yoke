@@ -219,28 +219,48 @@ class SurfaceControlTest {
     }
 
     @Test fun twoFingerGestureDisambiguatesParallelScrollFromPinchZoom() {
-        // Parallel two-finger drag (up/down/left/right) locks to remote scroll.
+        // Same-direction two-finger drag (even with realistic 12% finger-spacing wobble) locks to mouse scroll.
         assertEquals(
             TwoFingerGestureKind.TWO_FINGER_SCROLL,
             classifyTwoFingerGesture(
-                initialSpan = 200f, currentSpan = 205f, centroidTravel = 48f,
+                initialSpan = 100f, currentSpan = 112f, centroidTravel = 44f,
                 touchSlop = 16f, canScroll = true,
+                finger1Travel = Offset(2f, 46f), finger2Travel = Offset(10f, 42f),
             ),
         )
-        // Pinch / spread locks to smooth zoom.
+        // Same-direction horizontal two-finger drag also locks to scroll, never pan.
+        assertEquals(
+            TwoFingerGestureKind.TWO_FINGER_SCROLL,
+            classifyTwoFingerGesture(
+                initialSpan = 160f, currentSpan = 165f, centroidTravel = 48f,
+                touchSlop = 16f, canScroll = true,
+                finger1Travel = Offset(-46f, 2f), finger2Travel = Offset(-50f, -1f),
+            ),
+        )
+        // Opposite-direction spread / pinch locks to pure focal zoom.
         assertEquals(
             TwoFingerGestureKind.PINCH_ZOOM,
             classifyTwoFingerGesture(
-                initialSpan = 200f, currentSpan = 258f, centroidTravel = 14f,
+                initialSpan = 200f, currentSpan = 258f, centroidTravel = 8f,
                 touchSlop = 16f, canScroll = true,
+                finger1Travel = Offset(-28f, -4f), finger2Travel = Offset(30f, 4f),
             ),
         )
-        // View-only mode always routes two-finger gestures to zoom/pan.
+        // View-only mode: opposing spread still zooms, while same-direction two-finger never pans/zooms.
         assertEquals(
             TwoFingerGestureKind.PINCH_ZOOM,
+            classifyTwoFingerGesture(
+                initialSpan = 200f, currentSpan = 260f, centroidTravel = 6f,
+                touchSlop = 16f, canScroll = false,
+                finger1Travel = Offset(-30f, 0f), finger2Travel = Offset(30f, 0f),
+            ),
+        )
+        assertEquals(
+            TwoFingerGestureKind.TWO_FINGER_SCROLL,
             classifyTwoFingerGesture(
                 initialSpan = 200f, currentSpan = 204f, centroidTravel = 48f,
                 touchSlop = 16f, canScroll = false,
+                finger1Travel = Offset(0f, 48f), finger2Travel = Offset(0f, 46f),
             ),
         )
         // Micro jitter below slop stays undecided.
@@ -249,6 +269,7 @@ class SurfaceControlTest {
             classifyTwoFingerGesture(
                 initialSpan = 200f, currentSpan = 202f, centroidTravel = 6f,
                 touchSlop = 16f, canScroll = true,
+                finger1Travel = Offset(0f, 6f), finger2Travel = Offset(0f, 5f),
             ),
         )
     }
