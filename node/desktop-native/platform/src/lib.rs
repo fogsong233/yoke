@@ -232,20 +232,21 @@ impl<I: Input> Controller<I> {
             _ => return Err("Invalid desktop input".into()),
         }
         match request {
-            Down { modifiers, .. } | Click { modifiers, .. } => {
+            Down { modifiers, .. } => {
                 self.release()?;
-                let button = if let Click { button, .. } = request {
-                    button
-                } else {
-                    Button::Left
-                };
+                self.press_modifiers(&modifiers)?;
+                self.input.button(Button::Left, true)?;
+                self.pressed = Some(Button::Left);
+                Ok(())
+            }
+            Click {
+                button, modifiers, ..
+            } => {
+                self.release()?;
                 self.press_modifiers(&modifiers)?;
                 self.input.button(button, true)?;
                 self.pressed = Some(button);
-                if matches!(request, Click { .. }) {
-                    self.release()?;
-                }
-                Ok(())
+                self.release()
             }
             Scroll {
                 dx, dy, modifiers, ..
