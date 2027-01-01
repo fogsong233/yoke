@@ -58,6 +58,45 @@ private val MouseWidth = 92.dp
 private val MouseHeight = 132.dp
 private val CrossTrackSize = 136.dp
 
+internal data class VirtualMouseLayout(
+    val cursorView: Offset,
+    val bodyTopLeft: Offset,
+)
+
+/**
+ * Pure layout solver where the arrow cursor is the primary target able to reach every pixel of
+ * [visibleContentBounds] (including the bottom taskbar and far right edge), while the frosted
+ * mouse body trails at `-cursorOffsetFromBody` and clamps smoothly at the viewport edges so
+ * continuing to drag past the bottom/right edge extends the pointer cleanly below/past the body.
+ */
+internal fun computeVirtualMouseLayout(
+    rawCursor: Offset,
+    cursorOffsetFromBody: Offset,
+    visibleContentBounds: Rect,
+    viewport: IntSize,
+    rightMarginPx: Float,
+    imeInsetPx: Float,
+    bodyW: Float,
+    bodyH: Float,
+): VirtualMouseLayout {
+    val clampedCursor = if (visibleContentBounds.isEmpty) {
+        rawCursor
+    } else {
+        Offset(
+            rawCursor.x.coerceIn(visibleContentBounds.left, visibleContentBounds.right),
+            rawCursor.y.coerceIn(visibleContentBounds.top, visibleContentBounds.bottom),
+        )
+    }
+    val desiredBody = clampedCursor - cursorOffsetFromBody
+    val maxBodyX = (viewport.width - rightMarginPx - bodyW - 8f).coerceAtLeast(8f)
+    val maxBodyY = (viewport.height - imeInsetPx - bodyH - 8f).coerceAtLeast(8f)
+    val clampedBody = Offset(
+        desiredBody.x.coerceIn(8f, maxBodyX),
+        desiredBody.y.coerceIn(8f, maxBodyY),
+    )
+    return VirtualMouseLayout(cursorView = clampedCursor, bodyTopLeft = clampedBody)
+}
+
 /**
  * Pure helper computing the cursor tip position (in view pixels) anchored above-left of the
  * virtual mouse body so the user's thumb never occludes the target pixel.
@@ -178,34 +217,46 @@ internal fun BoxScope.RemoteVirtualMouse(
         return
     }
 
-    // Expanded virtual mouse top-left in viewport px (single stable MutableState across resizes).
-    var bodyPos by remember { mutableStateOf<Offset?>(null) }
-    LaunchedEffect(viewport.width > 0, viewport.height > 0) {
-        if (bodyPos == null && viewport.width > 0 && viewport.height > 0) {
-            val initX = (viewport.width - rightMarginPx - bodyW - 28f).coerceAtLeast(36f)
-            val initY = ((viewport.height - imeInsetPx - bodyH) * 0.52f).coerceAtLeast(48f)
-            bodyPos = Offset(initX, initY)
-        }
-    }
-
-    // Clamp bodyPos cleanly on viewport/IME resize; always dispatch from the exact rendered cursor.
+    // Clamp cursor across the entire visible remote content so dragging past the bottom/right edge
+    // keeps the mouse body pinned at the edge while the arrow pointer extends smoothly to reach the taskbar/edge.
     val visibleRect = remember(viewport, contentBounds, imeInsetPx) {
         if (contentBounds.isEmpty || viewport.width <= 0 || viewport.height <= 0) Rect.Zero
         else contentBounds.intersect(
             Rect(0f, 0f, viewport.width.toFloat(), (viewport.height - imeInsetPx).coerceAtLeast(1f)),
         )
     }
-    val rawPos = bodyPos ?: Offset(
-        (viewport.width - rightMarginPx - bodyW - 28f).coerceAtLeast(36f),
-        ((viewport.height - imeInsetPx - bodyH) * 0.52f).coerceAtLeast(48f),
-    )
-    val clampedBody = remember(rawPos, viewport, rightMarginPx, imeInsetPx, bodyW, bodyH) {
-        val maxX = (viewport.width - rightMarginPx - bodyW - 8f).coerceAtLeast(8f)
-        val maxY = (viewport.height - imeInsetPx - bodyH - 8f).coerceAtLeast(8f)
-        Offset(rawPos.x.coerceIn(8f, maxX), rawPos.y.coerceIn(8f, maxY))
+
+    // Expanded virtual mouse cursor position in viewport px (single stable MutableState across resizes).
+    var cursorPos by remember { mutableStateOf<Offset?>(null) }
+    LaunchedEffect(viewport.width > 0, viewport.height > 0) {
+        if (cursorPos == null && viewport.width > 0 && viewport.height > 0) {
+            val initBodyX = (viewport.width - rightMarginPx - bodyW - 28f).coerceAtLeast(36f)
+            val initBodyY = ((viewport.height - imeInsetPx - bodyH) * 0.52f).coerceAtLeast(48f)
+            cursorPos = Offset(initBodyX, initBodyY) + cursorOffset
+        }
     }
-    val cursorView = virtualMouseCursorViewPos(clampedBody, cursorOffset, visibleRect)
-    val latestClampedBody by rememberUpdatedState(clampedBody)
+
+    val rawCursor = cursorPos ?: (
+        Offset(
+            (viewport.width - rightMarginPx - bodyW - 28f).coerceAtLeast(36f),
+            ((viewport.height - imeInsetPx - bodyH) * 0.52f).coerceAtLeast(48f),
+        ) + cursorOffset
+        )
+    val mouseLayout = remember(rawCursor, visibleRect, viewport, rightMarginPx, imeInsetPx, bodyW, bodyH, cursorOffset) {
+        computeVirtualMouseLayout(
+            rawCursor = rawCursor,
+            cursorOffsetFromBody = cursorOffset,
+            visibleContentBounds = visibleRect,
+            viewport = viewport,
+            rightMarginPx = rightMarginPx,
+            imeInsetPx = imeInsetPx,
+            bodyW = bodyW,
+            bodyH = bodyH,
+        )
+    }
+    val clampedBody = mouseLayout.bodyTopLeft
+    val cursorView = mouseLayout.cursorView
+    val latestCursorView by rememberUpdatedState(cursorView)
     val latestVisibleRect by rememberUpdatedState(visibleRect)
 
     var activePart by remember { mutableStateOf(VirtualMousePart.NONE) }
@@ -219,7 +270,7 @@ internal fun BoxScope.RemoteVirtualMouse(
             val stick = scrollStick
             if (stick.getDistance() > 4f) {
                 val bounds = latestBounds
-                val targetView = virtualMouseCursorViewPos(latestClampedBody, cursorOffset, latestVisibleRect)
+                val targetView = latestCursorView
                 val remotePt = SurfaceMapping(bounds, latestRemote).toRemote(targetView, clamp = true)
                 if (remotePt != null) {
                     val dx = if (abs(stick.x) > 8f) stick.x * 2.2f else 0f
@@ -233,9 +284,6 @@ internal fun BoxScope.RemoteVirtualMouse(
             delay(45)
         }
     }
-
-    // Draw remote arrow cursor above-left of the virtual mouse body!
-    RemoteCursor(cursorView)
 
     val crossMode = activePart == VirtualMousePart.SCROLL_WHEEL
     val badgePad = 10.dp
@@ -271,10 +319,10 @@ internal fun BoxScope.RemoteVirtualMouse(
                         scrollStick = Offset.Zero
                         draggingLeft = false
 
-                        // Sync raw bodyPos to clampedBody on drag start so rotation never causes a jump.
-                        bodyPos = latestClampedBody
+                        // Sync raw cursorPos to clamped cursorView on drag start so rotation never causes a jump.
+                        cursorPos = latestCursorView
                         val startBounds = latestBounds
-                        val startView = virtualMouseCursorViewPos(latestClampedBody, cursorOffset, latestVisibleRect)
+                        val startView = latestCursorView
                         val startRemote = SurfaceMapping(startBounds, latestRemote).toRemote(startView, clamp = true)
                         var moved = false
                         var travel = Offset.Zero
@@ -289,7 +337,7 @@ internal fun BoxScope.RemoteVirtualMouse(
                                     if (!change.changedToUp()) break
                                     change.consume()
                                     val endBounds = latestBounds
-                                    val endView = virtualMouseCursorViewPos(latestClampedBody, cursorOffset, latestVisibleRect)
+                                    val endView = latestCursorView
                                     val endRemote = SurfaceMapping(endBounds, latestRemote).toRemote(endView, clamp = true)
                                     when (part) {
                                         VirtualMousePart.LEFT_BUTTON -> {
@@ -346,18 +394,20 @@ internal fun BoxScope.RemoteVirtualMouse(
                                     when (part) {
                                         VirtualMousePart.PALM, VirtualMousePart.LEFT_BUTTON -> {
                                             if (part == VirtualMousePart.PALM || draggingLeft) {
-                                                val maxX = (latestViewport.width - latestRightMargin - bodyW - 8f).coerceAtLeast(8f)
-                                                val maxY = (latestViewport.height - latestImeInset - bodyH - 8f).coerceAtLeast(8f)
-                                                val base = bodyPos ?: latestClampedBody
-                                                val nextBody = Offset(
-                                                    (base.x + delta.x).coerceIn(8f, maxX),
-                                                    (base.y + delta.y).coerceIn(8f, maxY),
-                                                )
-                                                bodyPos = nextBody
+                                                val rect = latestVisibleRect
+                                                val base = cursorPos ?: latestCursorView
+                                                val nextCursor = if (rect.isEmpty) {
+                                                    base + delta
+                                                } else {
+                                                    Offset(
+                                                        (base.x + delta.x).coerceIn(rect.left, rect.right),
+                                                        (base.y + delta.y).coerceIn(rect.top, rect.bottom),
+                                                    )
+                                                }
+                                                cursorPos = nextCursor
                                                 if (part == VirtualMousePart.PALM && change.uptimeMillis - lastMoveSent >= 45L) {
                                                     val curBounds = latestBounds
-                                                    val curView = virtualMouseCursorViewPos(nextBody, cursorOffset, latestVisibleRect)
-                                                    SurfaceMapping(curBounds, latestRemote).toRemote(curView, clamp = true)?.let {
+                                                    SurfaceMapping(curBounds, latestRemote).toRemote(nextCursor, clamp = true)?.let {
                                                         latestInput.move(it)
                                                     }
                                                     lastMoveSent = change.uptimeMillis
@@ -409,6 +459,10 @@ internal fun BoxScope.RemoteVirtualMouse(
             }
         }
     }
+
+    // Draw remote arrow cursor ABOVE the mouse body so when the body stops at the bottom/right
+    // edge, the arrow pointer stays crisp and visible as it glides down to the taskbar or corner.
+    RemoteCursor(cursorView)
 }
 
 @Composable

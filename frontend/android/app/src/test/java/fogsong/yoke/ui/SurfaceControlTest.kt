@@ -26,6 +26,7 @@ import fogsong.yoke.ui.screens.surface.ViewportInsets
 import fogsong.yoke.ui.screens.surface.VirtualMousePart
 import fogsong.yoke.ui.screens.surface.classifyTwoFingerGesture
 import fogsong.yoke.ui.screens.surface.clampCrossScrollStick
+import fogsong.yoke.ui.screens.surface.computeVirtualMouseLayout
 import fogsong.yoke.ui.screens.surface.computeSurfaceLayerTransform
 import fogsong.yoke.ui.screens.surface.fitContentRect
 import fogsong.yoke.ui.screens.surface.hitTestVirtualMouse
@@ -393,6 +394,35 @@ class SurfaceControlTest {
             Offset(100f, 0f),
             virtualMouseCursorViewPos(Offset(110f, 10f), Offset(-22f, -24f), visible),
         )
+        // Dragging down past the bottom edge pins the frosted mouse body at the bottom while
+        // the pointer smoothly extends below the body to reach the very bottom taskbar (y = 1080).
+        val viewport = IntSize(2000, 1080)
+        val mid = computeVirtualMouseLayout(
+            rawCursor = Offset(600f, 400f),
+            cursorOffsetFromBody = Offset(-22f, -24f),
+            visibleContentBounds = visible,
+            viewport = viewport,
+            rightMarginPx = 112f,
+            imeInsetPx = 0f,
+            bodyW = 92f,
+            bodyH = 132f,
+        )
+        assertEquals(Offset(600f, 400f), mid.cursorView)
+        assertEquals(Offset(622f, 424f), mid.bodyTopLeft)
+        val bottomEdge = computeVirtualMouseLayout(
+            rawCursor = Offset(1795f, 1078f),
+            cursorOffsetFromBody = Offset(-22f, -24f),
+            visibleContentBounds = visible,
+            viewport = viewport,
+            rightMarginPx = 112f,
+            imeInsetPx = 0f,
+            bodyW = 92f,
+            bodyH = 132f,
+        )
+        assertEquals(Offset(1795f, 1078f), bottomEdge.cursorView)
+        assertEquals(1080f - 132f - 8f, bottomEdge.bodyTopLeft.y, 0.5f)
+        assertEquals(2000f - 112f - 92f - 8f, bottomEdge.bodyTopLeft.x, 0.5f)
+        assertTrue(bottomEdge.cursorView.y > bottomEdge.bodyTopLeft.y + 132f)
         // 4-way `+` scroll track locks puck strictly onto vertical or horizontal arm.
         assertEquals(Offset(0f, -30f), clampCrossScrollStick(Offset(8f, -30f), 42f))
         assertEquals(Offset(42f, 0f), clampCrossScrollStick(Offset(60f, 12f), 42f))
