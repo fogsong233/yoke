@@ -100,6 +100,13 @@ const checks = [
   npmCheck("build", ["build"]),
   npmCheck("build-node", ["build:node"]),
   npmCheck("build-server", ["build:server"]),
+  {
+    id: "desktop-media-package",
+    layer: "L2",
+    engine: "npm",
+    args: ["build:desktop-native", "--", "--dev"],
+    platforms: desktopPlatforms,
+  },
   npmCheck("stage-desktop", ["build:desktop", "--", "--stage"], ["build-node", "build-server"]),
   cargoTests("tauri", "L1", "frontend/desktop/src-tauri/Cargo.toml", {
     platforms: desktopPlatforms,
@@ -109,6 +116,15 @@ const checks = [
     flags: ["--workspace"],
     platforms: desktopPlatforms,
   }),
+  {
+    id: "desktop-browser-media",
+    layer: "L2",
+    engine: "node",
+    args: nodeTests("scripts/desktop/stream.test.mjs"),
+    count: "tap",
+    requires: ["desktop-native"],
+    platforms: desktopPlatforms,
+  },
   {
     id: "installer",
     layer: "L2",
@@ -187,13 +203,20 @@ const testScopes = [
       "cloudflare",
     ],
   ],
-  [/^node\/desktop-native\//, ["desktop-native"]],
+  [
+    /^node\/(desktop-native\/|src\/desktop\/)/,
+    ["desktop-native", "desktop-browser-media", "desktop-media-package"],
+  ],
   [
     /^server\//,
     ["server", "node", "webview", "desktop", "smoke-builds", "studio", "cloudflare", "installer"],
   ],
   [/^frontend\/webview\//, ["webview", "studio", "smoke-builds", "cloudflare"]],
   [/^(frontend\/desktop\/|scripts\/desktop\/)/, ["desktop", "tauri", "installer"]],
+  [
+    /^scripts\/(?:desktop\/(?:stream\.test|gstreamer|native|install-gstreamer|pe-imports)\.mjs|desktop\/install-gstreamer-linux\.sh|build-desktop-native\.mjs)$/,
+    ["desktop-browser-media", "desktop-media-package"],
+  ],
   [/^scripts\/installer\//, ["installer"]],
   [/^scripts\/gate(?:\.test)?\.mjs$/, ["gate-tests", "smoke-builds", "studio"]],
 ];

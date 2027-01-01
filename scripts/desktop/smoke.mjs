@@ -17,7 +17,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { createInterface } from "node:readline";
 import { WebSocket } from "ws";
 import TOML from "@iarna/toml";
-import { verifyNative } from "./native.mjs";
+import { probeNative, verifyNative } from "./native.mjs";
 import { verifyStudioStyles } from "../verify-webview.mjs";
 
 const checkout = resolve(import.meta.dirname, "../..");
@@ -191,8 +191,10 @@ async function verify() {
   mkdirSync(env.LOCALAPPDATA, { recursive: true });
   mkdirSync(env.APPDATA, { recursive: true });
   const shellTest = Boolean(process.env.YOKE_TEST_SHELL);
-  if (shellTest || existsSync(join(runtime, "bin")))
+  if (shellTest || existsSync(join(runtime, "bin"))) {
     verifyNative(join(runtime, "bin"), { development: !shellTest });
+    probeNative(join(runtime, "bin"));
+  }
   const windows = process.platform === "win32";
   const platform = windows ? "win32-x64" : "linux-x64";
   for (const path of [

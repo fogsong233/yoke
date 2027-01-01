@@ -33,13 +33,16 @@ test("selects checks by path and runs their build prerequisites first", () => {
       "build",
       "build-node",
       "build-server",
+      "desktop-media-package",
       "stage-desktop",
       "desktop-native",
+      "desktop-browser-media",
       "installer",
       "smoke-builds",
       "windows-node-manager",
     ],
   );
+  assert.ok(ids(["scripts/desktop/install-gstreamer-linux.sh"]).includes("desktop-media-package"));
 });
 
 test("limits test layers, preserves Tauri staging and uses the full host gate for unknown paths", () => {

@@ -35,6 +35,8 @@ Windows 和 Linux 桌面可在状态页启用登录自启。Windows 使用当前
 
 在目标操作系统上准备 Node.js 26、npm、Rust 1.97 或更新版本和原生桌面辅助程序的构建工具。Windows 使用 MSVC、Windows SDK 和 WebView2。Linux 需要 WebKitGTK 4.1、GTK 3、Ayatana AppIndicator、librsvg 的开发包，以及应用打包工具。构建前确认可访问 npm、crates.io 和各签名工具或 SDK 的官方下载地址。
 
+Windows 运行 `node scripts/desktop/install-gstreamer.mjs` 下载并校验项目固定的 GStreamer MSVC x64 SDK。将脚本输出的路径设为 `YOKE_GSTREAMER_ROOT`。Debian 或 Ubuntu 使用发行版提供的 GStreamer 1.24 以上版本。更新 APT 索引后运行 `bash scripts/desktop/install-gstreamer-linux.sh development`，测试机使用 `test` 安装 coturn 和 X11 测试依赖。
+
 在仓库根目录依次执行以下命令。桌面端有独立 npm 锁文件，根目录的 `package.json` 保持 CommonJS。
 
 ```sh
@@ -48,13 +50,22 @@ npm run test:desktop
 npm run smoke:desktop
 ```
 
-`scripts/desktop/build.mjs` 根据节点锁文件装配核心依赖、WebRTC 原生包和 Claude、Qoder 的 JavaScript 适配依赖。Agent CLI 和 Cursor SDK 按节点配置接入。正式打包前需在 `dist/node/bin` 中提供 `yoke-desktop-native` 和同级的 `ffmpeg`，Windows 文件名带 `.exe`。前端静态资源取自 `dist/server/webview`，桌面引导页负责本机设置。Tauri 管理子进程和窗口，设备身份、重连、传输和 Agent 回合由节点及 `wire/rust` 的 Wasm 驱动。登录、授权和审计由中心负责。[Harness 配置](harnesses.md)
+`scripts/desktop/build.mjs` 根据节点锁文件装配核心依赖、WebRTC 原生包和 Claude、Qoder 的 JavaScript 适配依赖。Agent CLI 和 Cursor SDK 按节点配置接入。`npm run build:desktop-native` 生成 `dist/node/bin`，包含辅助程序、媒体运行时来源和完整性清单。前端静态资源取自 `dist/server/webview`，桌面引导页负责本机设置。Tauri 管理子进程和窗口，设备身份、重连、传输和 Agent 回合由节点及 `wire/rust` 的 Wasm 驱动。登录、授权和审计由中心负责。[Harness 配置](harnesses.md)
 
 Windows 安装器默认位于 `frontend/desktop/src-tauri/target/release/bundle/nsis` 和 `bundle/msi`，Linux 位于 `bundle/appimage` 和 `bundle/deb`。如设置 `CARGO_TARGET_DIR`，以上路径从该目录的 `release` 起算。安装和卸载验收应使用独立测试账号，确认系统应用列表、托盘启动、关闭与重开、退出后进程回收，以及配置目录在升级后仍可读取。
 
-正式构建会校验 `native-manifest.json` 中的平台、版本、发布模式以及两个文件的 SHA-256，完成后在 `bundle/SHA256SUMS` 写入安装包摘要。在 `bundle` 下运行 `sha256sum -c SHA256SUMS`，或用 PowerShell 的 `Get-FileHash` 逐个核对。摘要用于检查文件完整性，发布更新还需要独立的签名。
+正式构建会校验 `native-manifest.json` 中的平台、版本、发布模式和随包文件的 SHA-256，完成后在 `bundle/SHA256SUMS` 写入安装包摘要。在 `bundle` 下运行 `sha256sum -c SHA256SUMS`，或用 PowerShell 的 `Get-FileHash` 逐个核对。摘要用于检查文件完整性，发布更新还需要独立的签名。
 
-GitHub Releases 采用不含空格的平台安装包名，并按发布文件名生成对应的摘要清单。正式桌面包在 `runtime/bin/` 中附带 FFmpeg 的上游许可、说明、构建选项和具体发行来源。[FFmpeg 上游构建与来源](https://github.com/eugeneware/ffmpeg-static/releases/tag/b6.1.1)。
+GitHub Releases 采用不含空格的平台安装包名。Windows 的媒体文件位于 `runtime/bin/gstreamer`，包含核心库、插件扫描器、D3D11/D3D12、硬编码、H.264 解析和 RTP/WebRTC/ICE/DTLS/SRTP 插件及其依赖。Windows 软件编码使用系统 Media Foundation。自行安装 x264 插件后，可通过 `GST_PLUGIN_PATH_1_0` 指向插件目录。Windows 发布构建从 Visual Studio 取用应用本地 VC++ CRT，独立 SDK 环境可通过 `YOKE_VC_REDIST` 指定官方 CRT 文件目录。[GStreamer 下载与构建](https://gstreamer.freedesktop.org/download/) [Microsoft VC++ 文件分发](https://learn.microsoft.com/en-us/cpp/windows/redistributing-visual-cpp-files)
+
+Linux 媒体辅助程序使用 GStreamer 1.24 以上版本，发布构建基于 Ubuntu 24.04。`.deb` 通过发行版安装媒体依赖。AppImage 与便携节点使用以下命令准备媒体插件。
+
+```sh
+sudo apt-get update
+sudo apt-get install gstreamer1.0-plugins-base gstreamer1.0-plugins-good gstreamer1.0-plugins-bad gstreamer1.0-plugins-ugly gstreamer1.0-nice gstreamer1.0-x gstreamer1.0-pipewire
+```
+
+许可证和精确来源保存在 `runtime/bin/licenses` 与 Windows 的 `runtime/bin/gstreamer/licenses`，包括上游 SDK、Cerbero 构建配方以及随辅助程序链接的 Rust 依赖。Linux 运行库依发行版的更新和许可资料分发。
 
 仅验证 Node.js 运行包时，执行 `npm run build:desktop -- --stage`，随后运行 `npm run smoke:desktop`。此模式不需要原生辅助程序、Rust 编译器或 GUI。运行 `node --test scripts/desktop/preview.mjs` 可用隔离的无头 Edge 验证打包后的设置页，模拟数据截图写到 `.yoke/desktop/screenshots`。
 
