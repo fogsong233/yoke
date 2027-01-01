@@ -31,7 +31,7 @@ Linux 和 Windows 作业上传门禁 JSON。Android 作业上传 Gradle 的 JUni
 
 ## 本地运行
 
-使用 Node.js 26+，在当前 checkout 安装根依赖 `npm ci`，桌面端另运行 `npm ci --prefix frontend/desktop`。准备 Rust 与 `wasm32-unknown-unknown` 目标。全量桌面检查还需要[原生开发依赖](desktop.md#构建与校验)和支持 libx264 的 FFmpeg。Windows 的进程组测试需要 PATH 中有 MSYS2 工具。浏览器可执行文件可通过 `YOKE_EDGE` 和 `YOKE_FIREFOX` 指定。Android 的本地设置见 [Android 测试说明](../frontend/android/README.md#命令行构建)。
+使用 Node.js 26+，在当前 checkout 安装根依赖 `npm ci`，桌面端另运行 `npm ci --prefix frontend/desktop`。准备 Rust 与 `wasm32-unknown-unknown` 目标。全量桌面检查需要 [GStreamer SDK 和平台开发依赖](desktop.md#构建与校验)。Linux 的媒体环回还使用 coturn。Windows 的进程组测试需要 PATH 中有 MSYS2 工具。浏览器可执行文件可通过 `YOKE_EDGE` 和 `YOKE_FIREFOX` 指定。Android 的本地设置见 [Android 测试说明](../frontend/android/README.md#命令行构建)。
 
 ```sh
 npm run gate

@@ -13,18 +13,6 @@ thread_local! {
 const INVALID: &str = "Invalid desktop image";
 const MAX_JPEG: usize = 254 * 1024;
 
-pub(super) fn video_size(w: u32, h: u32) -> Result<()> {
-    if w.min(h) >= 2
-        && w.max(h) <= 16384
-        && u64::from(w) * u64::from(h) <= 139_264 * 256
-        && (w | h) & 1 == 0
-    {
-        Ok(())
-    } else {
-        Err("Invalid desktop video dimensions".into())
-    }
-}
-
 fn scale(pixels: &[u8], (w, h): Size, (width, height): Size) -> Result<Vec<u8>> {
     let source = ImageRef::new(w, h, pixels, PixelType::U8x4).map_err(|_| INVALID)?;
     let mut dest = Image::new(width, height, PixelType::U8x4);
@@ -36,15 +24,6 @@ fn scale(pixels: &[u8], (w, h): Size, (width, height): Size) -> Result<Vec<u8>> 
         .with(|resizer| resizer.borrow_mut().resize(&source, &mut dest, &options))
         .map_err(|_| INVALID)?;
     Ok(dest.into_vec())
-}
-
-pub(super) fn rgba(pixels: &[u8], source: Size, size: Size) -> Result<Vec<u8>> {
-    let mut output = scale(pixels, source, size)?;
-    for pixel in output.chunks_exact_mut(4) {
-        pixel.swap(0, 2);
-        pixel[3] = 255;
-    }
-    Ok(output)
 }
 
 pub(super) fn crop(pixels: &[u8], (w, h): Size, region: Region) -> Result<(Size, Vec<u8>)> {

@@ -6,9 +6,19 @@ rust-version = "1.95"
 publish = false
 
 [dependencies]
+futures-util = "0.3"
+gst = { package = "gstreamer", version = "0.25", features = ["v1_24"] }
+gst-rtp = { package = "gstreamer-rtp", version = "0.25" }
+gst-sdp = { package = "gstreamer-sdp", version = "0.25" }
+gst-webrtc = { package = "gstreamer-webrtc", version = "0.25", features = ["v1_24"] }
+gst-plugin-rtp = { version = "0.15", features = ["static"] }
+percent-encoding = "2"
 serde = { version = "1", features = ["derive"] }
-tokio = { version = "1", features = ["io-util", "macros", "process", "rt-multi-thread", "sync", "time"] }
-webrtc = "0.17.5"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }
+url = "2"
+yoke-platform = { path = "../platform" }
 
 [dev-dependencies]
-serde_json = "1"
+gst-app = { package = "gstreamer-app", version = "0.25" }
+gst-video = { package = "gstreamer-video", version = "0.25" }
+tokio = { version = "1", features = ["net"] }

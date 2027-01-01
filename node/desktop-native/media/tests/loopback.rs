@@ -1,336 +1,456 @@
-use std::env;
-use std::process::Stdio;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
-use std::time::Duration;
-use tokio::io::AsyncWriteExt;
-use tokio::process::Command;
-use tokio::sync::mpsc;
-use tokio::time::{sleep, timeout};
-use webrtc::api::media_engine::MediaEngine;
-use webrtc::api::APIBuilder;
-use webrtc::peer_connection::sdp::session_description::RTCSessionDescription;
-use webrtc::peer_connection::RTCPeerConnection;
-use webrtc::rtcp::payload_feedbacks::picture_loss_indication::PictureLossIndication;
-use webrtc::rtcp::payload_feedbacks::receiver_estimated_maximum_bitrate::ReceiverEstimatedMaximumBitrate;
-use webrtc::rtp::codecs::h264::H264Packet;
-use webrtc::rtp::packetizer::Depacketizer;
-use webrtc::rtp_transceiver::rtp_codec::RTPCodecType;
-use webrtc::rtp_transceiver::rtp_transceiver_direction::RTCRtpTransceiverDirection;
-use webrtc::rtp_transceiver::RTCRtpTransceiverInit;
-use webrtc::track::track_remote::TrackRemote;
-use yoke_media::{answer, Cancellation, Capture, Offer, Stream};
+use gst::{glib, prelude::*};
+use gst_sdp::SDPMessage;
+use gst_webrtc::{
+    WebRTCBundlePolicy, WebRTCICEGatheringState, WebRTCICETransportPolicy, WebRTCRTPTransceiver,
+    WebRTCRTPTransceiverDirection, WebRTCSDPType, WebRTCSessionDescription,
+};
+use std::net::{IpAddr, SocketAddr, UdpSocket};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
+use std::time::{Duration, Instant};
+use tokio::sync::{mpsc, watch};
+use tokio::time::timeout;
+use yoke_media::{answer, Cancellation, IceServer, Offer, Route, Source, Stream};
+
+const DEADLINE: Duration = Duration::from_secs(15);
+const TWCC: &str = "http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01";
 
 struct Viewer {
-    peer: RTCPeerConnection,
-    stream: Stream,
-    stop: Arc<Cancellation>,
-    video: Arc<TrackRemote>,
+    pipeline: gst::Pipeline,
+    receiver: gst::Element,
+    depay: gst::Element,
+    frames: mpsc::Receiver<gst::Sample>,
+    encoded: mpsc::Receiver<bool>,
+    payload: i32,
 }
 
-async fn viewer(
-    source: Capture,
-    emergency: Arc<AtomicBool>,
-    (width, height, fps): (u32, u32, u32),
-) -> Viewer {
-    let mut engine = MediaEngine::default();
-    engine.register_default_codecs().unwrap();
-    let peer = APIBuilder::new()
-        .with_media_engine(engine)
-        .build()
-        .new_peer_connection(Default::default())
-        .await
-        .unwrap();
-    let (tx, mut rx) = mpsc::channel(1);
-    peer.on_track(Box::new(move |track, _, _| {
-        let tx = tx.clone();
-        Box::pin(async move {
-            let _ = tx.send(track).await;
-        })
-    }));
-    peer.add_transceiver_from_kind(
-        RTPCodecType::Video,
-        Some(RTCRtpTransceiverInit {
-            direction: RTCRtpTransceiverDirection::Recvonly,
-            send_encodings: Vec::new(),
-        }),
-    )
-    .await
-    .unwrap();
-    let desc = peer.create_offer(None).await.unwrap();
-    let mut complete = peer.gathering_complete_promise().await;
-    peer.set_local_description(desc).await.unwrap();
-    complete.recv().await;
-    let offer: Offer = serde_json::from_value(serde_json::json!({
-        "sdp":peer.local_description().await.unwrap().sdp,
-        "route":"direct","servers":[],"width":width,"height":height,"fps":fps
-    }))
-    .unwrap();
-
-    let stop = Cancellation::new(emergency);
-    let authorized = Arc::new(AtomicBool::new(false));
-    let ready = authorized.clone();
-    let capture = Arc::new(move |w, h| {
-        assert!(ready.load(Ordering::Acquire), "captured before SDP answer");
-        source(w, h)
-    });
-    let (stream, sdp) = answer(offer, capture, stop.clone()).await.unwrap();
-    let answer = RTCSessionDescription::answer(sdp).unwrap();
-    let parsed = answer.unmarshal().unwrap();
-    assert_eq!(parsed.media_descriptions.len(), 1);
-    let video = &parsed.media_descriptions[0];
-    assert!(video.has_attribute("sendonly"));
-    assert!(video.has_attribute("candidate"));
-    assert!(video.has_attribute("end-of-candidates"));
-    authorized.store(true, Ordering::Release);
-    peer.set_remote_description(answer).await.unwrap();
-    let video = timeout(Duration::from_secs(18), rx.recv())
-        .await
-        .unwrap_or_else(|_| {
-            panic!(
-                "no track, state={:?}, ice={:?}, stopped={}",
-                peer.connection_state(),
-                peer.ice_connection_state(),
-                stop.stopped()
-            )
-        })
-        .unwrap();
-    Viewer {
-        peer,
-        stream,
-        stop,
-        video,
+impl Drop for Viewer {
+    fn drop(&mut self) {
+        self.pipeline.set_state(gst::State::Null).unwrap();
     }
 }
 
-async fn access_unit(track: &TrackRemote, depacketizer: &mut H264Packet) -> Vec<u8> {
-    let mut avc = Vec::new();
-    loop {
-        let (packet, _) = timeout(Duration::from_secs(5), track.read_rtp())
-            .await
-            .expect("no RTP")
+fn element(factory: &str) -> gst::Element {
+    gst::ElementFactory::make(factory).build().unwrap()
+}
+
+async fn action(
+    peer: &gst::Element,
+    signal: &str,
+    args: &[&dyn glib::value::ToValue],
+) -> Option<gst::promise::PromiseReply> {
+    let (promise, waiter) = gst::Promise::new_future();
+    let mut parameters = args.to_vec();
+    parameters.push(&promise);
+    peer.emit_by_name::<()>(signal, &parameters);
+    let result = timeout(DEADLINE, waiter).await.expect(signal).unwrap();
+    if let Some(error) = result
+        .as_ref()
+        .and_then(|s| s.get::<glib::Error>("error").ok())
+    {
+        panic!("{signal}: {error}");
+    }
+    result
+}
+
+impl Viewer {
+    fn new(turn: Option<(&str, IpAddr)>) -> Self {
+        Self::with_payload(turn, 102)
+    }
+
+    fn with_payload(turn: Option<(&str, IpAddr)>, payload: i32) -> Self {
+        yoke_media::init().unwrap();
+        let receiver = gst::ElementFactory::make("webrtcbin")
+            .property("bundle-policy", WebRTCBundlePolicy::MaxBundle)
+            .property("latency", 0u32)
+            .build()
             .unwrap();
-        avc.extend_from_slice(&depacketizer.depacketize(&packet.payload).unwrap());
-        if packet.header.marker {
-            return avc;
+        if let Some((turn, ip)) = turn {
+            receiver.set_property("ice-transport-policy", WebRTCICETransportPolicy::Relay);
+            assert!(receiver.emit_by_name::<bool>("add-turn-server", &[&turn]));
+            let ice = receiver.property::<gst_webrtc::WebRTCICE>("ice-agent");
+            assert!(ice.emit_by_name::<bool>("add-local-ip-address", &[&ip.to_string()]));
         }
-    }
-}
-
-async fn decode(track: &TrackRemote) {
-    let avc = access_unit(track, &mut H264Packet::default()).await;
-    let mut cmd = Command::new(env::var_os("YOKE_FFMPEG").unwrap_or_else(|| "ffmpeg".into()));
-    #[cfg(windows)]
-    cmd.creation_flags(0x08000000);
-    let mut child = cmd
-        .kill_on_drop(true)
-        .args([
-            "-loglevel",
-            "error",
-            "-f",
-            "h264",
-            "-i",
-            "pipe:0",
-            "-frames:v",
-            "1",
-            "-pix_fmt",
-            "rgba",
-            "-f",
-            "rawvideo",
-            "pipe:1",
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    child.stdin.take().unwrap().write_all(&avc).await.unwrap();
-    let output = timeout(Duration::from_secs(5), child.wait_with_output())
-        .await
-        .expect("decoder stuck")
-        .unwrap();
-    assert!(output.status.success());
-    assert_eq!(output.stdout.len(), 320 * 180 * 4);
-    let pixel = &output.stdout[..4];
-    assert!(
-        pixel[0] > 240 && pixel[1] < 10 && pixel[2] < 10,
-        "{pixel:?}"
-    );
-}
-
-#[derive(Default)]
-struct Source {
-    paused: Mutex<bool>,
-    ready: Condvar,
-    active: AtomicUsize,
-    reads: AtomicUsize,
-}
-
-impl Source {
-    fn read(&self, w: u32, h: u32) -> Result<Vec<u8>, String> {
-        self.reads.fetch_add(1, Ordering::SeqCst);
-        let lock = self.paused.lock().unwrap();
-        if *lock {
-            self.active.fetch_add(1, Ordering::SeqCst);
-            let (_guard, result) = self
-                .ready
-                .wait_timeout_while(lock, Duration::from_secs(3), |paused| *paused)
-                .unwrap();
-            self.active.fetch_sub(1, Ordering::SeqCst);
-            assert!(!result.timed_out(), "test did not resume capture");
-        }
-        Ok([255u8, 0, 0, 255].repeat((w * h) as usize))
-    }
-
-    async fn pause(&self, viewers: usize) {
-        *self.paused.lock().unwrap() = true;
-        wait_for(&self.active, viewers).await;
-        // Let packets already in flight drain while every capture is held.
-        sleep(Duration::from_millis(55)).await;
-    }
-
-    fn resume(&self) {
-        *self.paused.lock().unwrap() = false;
-        self.ready.notify_all();
-    }
-}
-
-fn received(track: Arc<TrackRemote>) -> Arc<AtomicUsize> {
-    let count = Arc::new(AtomicUsize::new(0));
-    let frames = count.clone();
-    tokio::spawn(async move {
-        while let Ok((packet, _)) = track.read_rtp().await {
-            if packet.header.marker {
-                frames.fetch_add(1, Ordering::SeqCst);
-            }
-        }
-    });
-    count
-}
-
-async fn wait_for(counter: &AtomicUsize, minimum: usize) {
-    timeout(Duration::from_secs(2), async {
-        while counter.load(Ordering::SeqCst) < minimum {
-            sleep(Duration::from_millis(4)).await;
-        }
-    })
-    .await
-    .unwrap();
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn two_local_viewers_decode_one_source_and_stop_independently() {
-    timeout(Duration::from_secs(40), async {
-        let source = Arc::new(Source::default());
-        let shared = source.clone();
-        let capture: Capture = Arc::new(move |w,h| shared.read(w,h));
-        let emergency = Arc::new(AtomicBool::new(false));
-        let (left, right) = tokio::join!(
-            viewer(capture.clone(), emergency.clone(), (320, 180, 15)),
-            viewer(capture, emergency.clone(), (320, 180, 15)),
+        let caps = gst::Caps::builder("application/x-rtp")
+            .field("media", "video")
+            .field("encoding-name", "H264")
+            .field("clock-rate", 90_000i32)
+            .field("payload", payload)
+            .field("packetization-mode", "1")
+            .field("profile-level-id", "42e01f")
+            .field("level-asymmetry-allowed", "1")
+            .field("rtcp-fb-nack", true)
+            .field("rtcp-fb-nack-pli", true)
+            .field("rtcp-fb-transport-cc", true)
+            .field("extmap-3", TWCC)
+            .build();
+        let transceiver = receiver.emit_by_name::<WebRTCRTPTransceiver>(
+            "add-transceiver",
+            &[&WebRTCRTPTransceiverDirection::Recvonly, &caps],
         );
-        tokio::join!(decode(&left.video), decode(&right.video));
-        let first = received(left.video);
-        let second = received(right.video);
-        tokio::join!(wait_for(&first,3),wait_for(&second,3));
-        source.pause(2).await;
-        let stopped = first.load(Ordering::SeqCst);
-        let live = second.load(Ordering::SeqCst);
-        left.stop.revoke();
-        source.resume();
-        wait_for(&second, live + 5).await;
-        assert_eq!(first.load(Ordering::SeqCst), stopped);
-        assert!(!right.stop.stopped());
-        source.pause(1).await;
-        let last = second.load(Ordering::SeqCst);
-        let reads = source.reads.load(Ordering::SeqCst);
-        emergency.store(true, Ordering::Release);
-        source.resume();
-        sleep(Duration::from_millis(400)).await;
-        assert_eq!(first.load(Ordering::SeqCst), stopped);
-        assert_eq!(second.load(Ordering::SeqCst), last);
-        assert_eq!(source.reads.load(Ordering::SeqCst), reads);
-        assert!(right.stop.stopped());
-        println!("RTP frames before unwatch [{stopped},{live}], before emergency [{stopped},{last}], after [{},{}]", first.load(Ordering::SeqCst), second.load(Ordering::SeqCst));
-        drop((left.stream, right.stream));
-        left.peer.close().await.unwrap();
-        right.peer.close().await.unwrap();
-    })
-    .await
-    .unwrap();
-}
+        transceiver.set_property("do-nack", true);
+        let pipeline = gst::Pipeline::new();
+        let depay = element("rtph264depay");
+        let parser = element("h264parse");
+        let decoder = element("openh264dec");
+        let sink = gst_app::AppSink::builder().sync(false).build();
+        pipeline
+            .add_many([&receiver, &depay, &parser, &decoder, sink.upcast_ref()])
+            .unwrap();
+        gst::Element::link_many([&depay, &parser, &decoder, sink.upcast_ref()]).unwrap();
+        let depay_sink = depay.static_pad("sink").unwrap();
+        receiver.connect_pad_added(move |_, pad| {
+            pad.link(&depay_sink).unwrap();
+        });
+        let (encoded_tx, encoded) = mpsc::channel(120);
+        parser
+            .static_pad("src")
+            .unwrap()
+            .add_probe(gst::PadProbeType::BUFFER, move |_, info| {
+                if let Some(buffer) = info.buffer() {
+                    let _ =
+                        encoded_tx.try_send(!buffer.flags().contains(gst::BufferFlags::DELTA_UNIT));
+                }
+                gst::PadProbeReturn::Ok
+            });
+        let (frames_tx, frames) = mpsc::channel(120);
+        sink.set_callbacks(
+            gst_app::AppSinkCallbacks::builder()
+                .new_sample(move |sink| {
+                    let sample = sink.pull_sample().map_err(|_| gst::FlowError::Eos)?;
+                    let _ = frames_tx.try_send(sample);
+                    Ok(gst::FlowSuccess::Ok)
+                })
+                .build(),
+        );
+        Self {
+            pipeline,
+            receiver,
+            depay,
+            frames,
+            encoded,
+            payload,
+        }
+    }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn only_decoder_loss_restarts_the_gop_when_the_link_is_constrained() {
-    let make_picture = |seed: u32| {
-        let mut pixel = seed;
-        (0..1280 * 720)
-            .flat_map(|_| {
-                pixel = pixel.wrapping_mul(1664525).wrapping_add(1013904223);
-                (pixel | 0xff000000).to_le_bytes()
-            })
-            .collect::<Vec<_>>()
-    };
-    let pictures = [make_picture(113), make_picture(503), make_picture(3831)];
-    let sequence = AtomicUsize::new(0);
-    let source: Capture = Arc::new(move |width, height| {
-        assert_eq!((width, height), (1280, 720));
-        Ok(pictures[sequence.fetch_add(1, Ordering::Relaxed) % pictures.len()].clone())
-    });
-    let viewer = viewer(source, Arc::new(AtomicBool::new(false)), (1280, 720, 30)).await;
-    let mut depacketizer = H264Packet::default();
-    let keyframe = |unit: &[u8]| {
-        unit.windows(4)
-            .any(|nal| nal[..3] == [0, 0, 1] && nal[3] & 0x1f == 5)
-    };
-    let first = timeout(
-        Duration::from_secs(4),
-        access_unit(&viewer.video, &mut depacketizer),
-    )
-    .await
-    .unwrap();
-    assert!(keyframe(&first));
-    let ssrc = viewer.video.ssrc();
-    viewer
-        .peer
-        .write_rtcp(&[Box::new(ReceiverEstimatedMaximumBitrate {
-            sender_ssrc: 1,
-            bitrate: 160_000.,
-            ssrcs: vec![ssrc],
-        })])
-        .await
-        .unwrap();
-    for _ in 0..3 {
-        let unit = timeout(
-            Duration::from_secs(2),
-            access_unit(&viewer.video, &mut depacketizer),
+    async fn offer(&self) -> String {
+        let (changed, mut state) = watch::channel(WebRTCICEGatheringState::New);
+        self.receiver
+            .connect_notify(Some("ice-gathering-state"), move |peer, _| {
+                changed.send_replace(peer.property("ice-gathering-state"));
+            });
+        self.pipeline.set_state(gst::State::Playing).unwrap();
+        let reply = action(&self.receiver, "create-offer", &[&None::<gst::Structure>])
+            .await
+            .unwrap();
+        let offer = reply.get::<WebRTCSessionDescription>("offer").unwrap();
+        action(&self.receiver, "set-local-description", &[&offer]).await;
+        timeout(
+            DEADLINE,
+            state.wait_for(|state| *state == WebRTCICEGatheringState::Complete),
         )
         .await
+        .unwrap()
         .unwrap();
-        assert!(
-            !keyframe(&unit),
-            "Changing the rate must preserve the encoder's current GOP"
-        );
+        self.receiver
+            .property::<WebRTCSessionDescription>("local-description")
+            .sdp()
+            .as_text()
+            .unwrap()
     }
-    viewer
-        .peer
-        .write_rtcp(&[Box::new(PictureLossIndication {
-            sender_ssrc: 1,
-            media_ssrc: ssrc,
-        })])
-        .await
-        .unwrap();
-    let recovered = timeout(Duration::from_millis(6500), async {
-        loop {
-            if keyframe(&access_unit(&viewer.video, &mut depacketizer).await) {
+
+    async fn accept(&self, answer: &str) {
+        let answer = WebRTCSessionDescription::new(
+            WebRTCSDPType::Answer,
+            SDPMessage::parse_buffer(answer.as_bytes()).unwrap(),
+        );
+        action(&self.receiver, "set-remote-description", &[&answer]).await;
+    }
+
+    async fn frame(&mut self) {
+        let frame = timeout(DEADLINE, self.frames.recv())
+            .await
+            .expect("decoded H.264 frame")
+            .unwrap();
+        let caps = frame.caps().unwrap().structure(0).unwrap();
+        assert_eq!(caps.get::<i32>("width").unwrap(), 640);
+        assert_eq!(caps.get::<i32>("height").unwrap(), 360);
+        assert!(frame.buffer().unwrap().size() >= 640 * 360);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn direct_gathering_uses_a_working_stun_after_an_unanswered_server() {
+    let first = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let second = tokio::net::UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    let servers = vec![IceServer {
+        urls: [first.local_addr().unwrap(), second.local_addr().unwrap()]
+            .map(|address| format!("stun:{address}"))
+            .to_vec(),
+        username: String::new(),
+        credential: String::new(),
+    }];
+    let viewer = Viewer::new(None);
+    let offer = Offer {
+        sdp: viewer.offer().await,
+        route: Route::Direct,
+        servers,
+        width: 640,
+        height: 360,
+        fps: Some(30),
+    };
+    let stop = Cancellation::new(Arc::new(AtomicBool::new(false)));
+    let reply = async {
+        let mut request = [0; 512];
+        let (len, _) = first.recv_from(&mut request).await.unwrap();
+        assert!(len >= 20);
+        let (len, address) = second.recv_from(&mut request).await.unwrap();
+        assert!(len >= 20);
+        assert_eq!(&request[..2], &[0, 1]);
+        // RFC 8489 Binding Success with a fixture XOR-MAPPED-ADDRESS.
+        let mut response = [0; 32];
+        response[..4].copy_from_slice(&[1, 1, 0, 12]);
+        response[4..20].copy_from_slice(&request[4..20]);
+        response[20..26].copy_from_slice(&[0, 0x20, 0, 8, 0, 1]);
+        response[26..28].copy_from_slice(&(54002u16 ^ 0x2112).to_be_bytes());
+        response[28..32].copy_from_slice(&(0xc0000209u32 ^ 0x2112a442).to_be_bytes());
+        second.send_to(&response, address).await.unwrap();
+    };
+    let (answer, ()) = timeout(DEADLINE, async {
+        tokio::join!(
+            answer(
+                offer,
+                Source::TestPatternOn(IpAddr::V4(std::net::Ipv4Addr::LOCALHOST)),
+                stop
+            ),
+            reply
+        )
+    })
+    .await
+    .unwrap();
+    let (stream, sdp) = answer.unwrap();
+    assert!(
+        sdp.lines()
+            .any(|line| line.starts_with("a=candidate:")
+                && line.contains("192.0.2.9 54002 typ srflx"))
+    );
+    stream.close().await;
+}
+
+async fn connect(
+    viewer: &Viewer,
+    stop: Arc<Cancellation>,
+    route: Route,
+    servers: Vec<IceServer>,
+    source: Source,
+) -> (Stream, String) {
+    let offer = Offer {
+        sdp: viewer.offer().await,
+        route,
+        servers,
+        width: 640,
+        height: 360,
+        fps: Some(30),
+    };
+    let (stream, sdp) = answer(offer, source, stop).await.unwrap();
+    assert!(sdp.contains("a=sendonly"));
+    assert!(sdp.contains(&format!("a=rtcp-fb:{} nack pli", viewer.payload)));
+    assert!(sdp.contains(&format!("a=rtcp-fb:{} transport-cc", viewer.payload)));
+    assert!(sdp.contains(TWCC));
+    viewer.accept(&sdp).await;
+    (stream, sdp)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn h264_decodes_with_a_low_dynamic_payload_type() {
+    let mut viewer = Viewer::with_payload(None, 51);
+    let stop = Cancellation::new(Arc::new(AtomicBool::new(false)));
+    let (stream, _) = connect(&viewer, stop, Route::Direct, vec![], Source::TestPattern).await;
+    viewer.frame().await;
+    stream.close().await;
+}
+
+fn udp_ports(sdp: &str) -> Vec<SocketAddr> {
+    let sdp = SDPMessage::parse_buffer(sdp.as_bytes()).unwrap();
+    sdp.media(0)
+        .unwrap()
+        .attributes()
+        .filter(|a| a.key() == "candidate")
+        .filter_map(|a| {
+            let fields: Vec<_> = a.value()?.split_ascii_whitespace().collect();
+            if !fields.get(2)?.eq_ignore_ascii_case("udp") {
+                return None;
+            }
+            let ip: IpAddr = fields.get(4)?.parse().ok()?;
+            ip.is_ipv4()
+                .then(|| SocketAddr::new(ip, fields[5].parse().unwrap()))
+        })
+        .collect()
+}
+
+fn ports_released(sdp: &str) {
+    let ports = udp_ports(sdp);
+    assert!(!ports.is_empty());
+    for port in ports {
+        UdpSocket::bind(port).unwrap_or_else(|e| panic!("ICE port {port} still in use: {e}"));
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn two_viewers_decode_and_release_independently_then_emergency_closes_the_other() {
+    let global = Arc::new(AtomicBool::new(false));
+    let stop_a = Cancellation::new(global.clone());
+    let stop_b = Cancellation::new(global.clone());
+    let mut a = Viewer::new(None);
+    let mut b = Viewer::new(None);
+    let (first, sdp_a) = connect(
+        &a,
+        stop_a.clone(),
+        Route::Direct,
+        vec![],
+        Source::TestPattern,
+    )
+    .await;
+    let (second, sdp_b) = connect(
+        &b,
+        stop_b.clone(),
+        Route::Direct,
+        vec![],
+        Source::TestPattern,
+    )
+    .await;
+    a.frame().await;
+    b.frame().await;
+    first.close().await;
+    ports_released(&sdp_a);
+    assert!(stop_a.stopped());
+    assert!(!stop_b.stopped());
+    while b.frames.try_recv().is_ok() {}
+    b.frame().await;
+    global.store(true, Ordering::Release);
+    timeout(DEADLINE, stop_b.revoked()).await.unwrap();
+    second.close().await;
+    ports_released(&sdp_b);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn pli_requests_a_new_idr_before_the_periodic_keyframe() {
+    let mut viewer = Viewer::new(None);
+    let stop = Cancellation::new(Arc::new(AtomicBool::new(false)));
+    let (stream, _) = connect(&viewer, stop, Route::Direct, vec![], Source::TestPattern).await;
+    viewer.frame().await;
+    timeout(DEADLINE, async {
+        while viewer.encoded.recv().await == Some(true) {}
+    })
+    .await
+    .unwrap();
+
+    let requested = Instant::now();
+    let event = gst_video::UpstreamForceKeyUnitEvent::builder()
+        .all_headers(true)
+        .build();
+    assert!(viewer.depay.static_pad("sink").unwrap().push_event(event));
+    let mut pictures = 0;
+    timeout(DEADLINE, async {
+        while let Some(keyframe) = viewer.encoded.recv().await {
+            if keyframe {
                 break;
             }
+            pictures += 1;
         }
     })
-    .await;
-    viewer.stop.revoke();
-    viewer.peer.close().await.unwrap();
+    .await
+    .unwrap();
     assert!(
-        recovered.is_ok(),
-        "The decoder must receive a recovery keyframe before the stall deadline"
+        pictures < 20,
+        "{pictures} predicted frames after PLI in {:?}",
+        requested.elapsed()
     );
+    stream.close().await;
+}
+
+#[cfg(target_os = "linux")]
+struct Turn(std::process::Child);
+
+#[cfg(target_os = "linux")]
+impl Drop for Turn {
+    fn drop(&mut self) {
+        if self.0.try_wait().unwrap().is_none() {
+            self.0.kill().unwrap();
+        }
+        self.0.wait().unwrap();
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn relay_gathers_only_turn_candidates_and_decodes_through_coturn() {
+    use std::process::{Command, Stdio};
+    let ip = IpAddr::V4(std::net::Ipv4Addr::LOCALHOST);
+    let socket = UdpSocket::bind(SocketAddr::new(ip, 0)).unwrap();
+    let port = socket.local_addr().unwrap().port();
+    drop(socket);
+    let _turn = Turn(
+        Command::new("turnserver")
+            .args([
+                "-n",
+                &format!("--listening-ip={ip}"),
+                &format!("--relay-ip={ip}"),
+                "--no-multicast-peers",
+                "--allow-loopback-peers",
+                "--no-cli",
+                "--no-tls",
+                "--no-dtls",
+                "--lt-cred-mech",
+                "--realm=yoke.test",
+                "--user=viewer:fixture-password",
+                "--relay-threads=1",
+                "--log-file=stdout",
+                "--pidfile=/dev/null",
+                "--userdb=:memory:",
+                &format!("--listening-port={port}"),
+            ])
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit())
+            .spawn()
+            .unwrap(),
+    );
+    let uri = format!("turn://viewer:fixture-password@{ip}:{port}?transport=udp");
+    let servers = vec![IceServer {
+        urls: vec![format!("turn:{ip}:{port}?transport=udp")],
+        username: "viewer".into(),
+        credential: "fixture-password".into(),
+    }];
+    let mut viewer = Viewer::new(Some((&uri, ip)));
+    let stop = Cancellation::new(Arc::new(AtomicBool::new(false)));
+    let (stream, sdp) = connect(
+        &viewer,
+        stop,
+        Route::Relay,
+        servers,
+        Source::TestPatternOn(ip),
+    )
+    .await;
+    assert!(sdp
+        .lines()
+        .filter(|line| line.starts_with("a=candidate:"))
+        .all(|line| line.contains(" typ relay")));
+    viewer.frame().await;
+    stream.close().await;
+    // Coturn disposes the relay socket on its allocation timer after the
+    // sender acknowledges Refresh(lifetime=0). Rebind each advertised port.
+    let ports = udp_ports(&sdp);
+    assert!(!ports.is_empty());
+    timeout(Duration::from_secs(4), async {
+        loop {
+            if ports.iter().all(|port| UdpSocket::bind(port).is_ok()) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("TURN allocations retired");
 }

@@ -44,7 +44,8 @@ jobs:
       - name: Install Linux desktop test dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends ffmpeg libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libx11-dev libxtst-dev libxcb1-dev
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libx11-dev libxtst-dev libxcb1-dev
+          bash scripts/desktop/install-gstreamer-linux.sh test
       - name: Allow headless Edge user namespaces on Ubuntu 24.04
         run: |
           if sysctl -n kernel.apparmor_restrict_unprivileged_userns >/dev/null 2>&1; then
@@ -93,11 +94,9 @@ jobs:
             ~/.cargo/git/db
           key: cargo-ci-${{ runner.os }}-${{ hashFiles('wire/rust/Cargo.lock', 'node/desktop-native/Cargo.lock', 'frontend/desktop/src-tauri/Cargo.lock') }}
           restore-keys: cargo-ci-${{ runner.os }}-
-      - name: Install the FFmpeg test build
+      - name: Prepare the GStreamer SDK
         shell: bash
-        run: |
-          npm install --prefix "$RUNNER_TEMP/yoke-ffmpeg" --no-save --no-audit --no-fund ffmpeg-static@5.3.0
-          node --input-type=commonjs -e 'const path = require("node:path"); const fs = require("node:fs"); const executable = require(path.join(process.env.RUNNER_TEMP, "yoke-ffmpeg/node_modules/ffmpeg-static")); fs.appendFileSync(process.env.GITHUB_ENV, "YOKE_FFMPEG=" + executable + "\n");'
+        run: node scripts/desktop/install-gstreamer.mjs "$RUNNER_TEMP/yoke-gstreamer"
       - name: Make MSYS2 process tools available
         run: |
           $msysTools = 'C:\msys64\usr\bin'

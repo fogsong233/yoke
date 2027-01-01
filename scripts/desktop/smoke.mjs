@@ -12,17 +12,21 @@ import {
   writeFileSync,
 } from "node:fs";
 import { rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { createInterface } from "node:readline";
 import { WebSocket } from "ws";
 import TOML from "@iarna/toml";
-import { verifyNative } from "./native.mjs";
+import { probeNative, verifyNative } from "./native.mjs";
 import { verifyStudioStyles } from "../verify-webview.mjs";
 
 const checkout = resolve(import.meta.dirname, "../..");
 mkdirSync(join(checkout, ".yoke"), { recursive: true });
 const root = mkdtempSync(join(checkout, ".yoke/desktop-smoke-"));
+// Linux IPC needs a socket-capable filesystem even when the checkout is on DrvFS.
+const processTemp =
+  process.platform === "linux" ? mkdtempSync(join(tmpdir(), "yoke-desktop-ipc-")) : root;
 const runtime = resolve(
   process.env.YOKE_TEST_RUNTIME ?? join(checkout, "frontend/desktop/dist/runtime"),
 );
@@ -44,9 +48,9 @@ const env = {
   USERPROFILE: root,
   LOCALAPPDATA: join(root, "AppData/Local"),
   APPDATA: join(root, "AppData/Roaming"),
-  TMPDIR: root,
-  TEMP: root,
-  TMP: root,
+  TMPDIR: processTemp,
+  TEMP: processTemp,
+  TMP: processTemp,
   CODEX_HOME: join(root, "codex"),
   XDG_CONFIG_HOME: join(root, "config"),
   XDG_DATA_HOME: join(root, "share"),
@@ -191,8 +195,10 @@ async function verify() {
   mkdirSync(env.LOCALAPPDATA, { recursive: true });
   mkdirSync(env.APPDATA, { recursive: true });
   const shellTest = Boolean(process.env.YOKE_TEST_SHELL);
-  if (shellTest || existsSync(join(runtime, "bin")))
+  if (shellTest || existsSync(join(runtime, "bin"))) {
     verifyNative(join(runtime, "bin"), { development: !shellTest });
+    probeNative(join(runtime, "bin"));
+  }
   const windows = process.platform === "win32";
   const platform = windows ? "win32-x64" : "linux-x64";
   for (const path of [
@@ -527,9 +533,13 @@ try {
     clearTimeout(force);
   }
   // WebView2 can release profile handles after the tray process has exited.
-  await rm(root, {
-    recursive: true,
-    force: true,
-    maxRetries: process.platform === "win32" ? 20 : 4,
-  });
+  await Promise.all(
+    [...new Set([root, processTemp])].map((directory) =>
+      rm(directory, {
+        recursive: true,
+        force: true,
+        maxRetries: process.platform === "win32" ? 20 : 4,
+      }),
+    ),
+  );
 }

@@ -297,10 +297,27 @@ type Command = (Request, SyncSender<Result<()>>);
 pub struct Desktop {
     stop: Arc<AtomicBool>,
     size: Size,
+    video_source: VideoSource,
     capture: Mutex<platform::Capture>,
     tx: Option<SyncSender<Command>>,
     worker: Option<JoinHandle<()>>,
 }
+
+#[derive(Clone)]
+pub enum VideoSource {
+    #[cfg(windows)]
+    PrimaryMonitor { hdr: bool },
+    #[cfg(target_os = "linux")]
+    X11,
+    #[cfg(target_os = "linux")]
+    PipeWire(PipeWireRemote),
+}
+
+#[cfg(target_os = "linux")]
+pub use platform::PipeWireRemote;
+
+#[cfg(windows)]
+pub use platform::video_source as primary_video_source;
 
 pub fn open(stop: Arc<AtomicBool>) -> Result<Desktop> {
     if stop.load(Ordering::Acquire) {
@@ -330,9 +347,14 @@ pub fn open(stop: Arc<AtomicBool>) -> Result<Desktop> {
         })
         .map_err(|_| UNAVAILABLE)?;
     let (size, capture) = wait.recv().map_err(|_| UNAVAILABLE)??;
+    #[cfg(windows)]
+    let video_source = platform::video_source();
+    #[cfg(target_os = "linux")]
+    let video_source = capture.video_source();
     Ok(Desktop {
         stop,
         size,
+        video_source,
         capture: Mutex::new(capture),
         tx: Some(tx),
         worker: Some(worker),
@@ -379,9 +401,8 @@ impl Desktop {
         Ok(result)
     }
 
-    pub fn frame(&self, width: u32, height: u32) -> Result<Vec<u8>> {
-        image::video_size(width, height)?;
-        self.read(|pixels| image::rgba(pixels, self.size, (width, height)))
+    pub fn video_source(&self) -> VideoSource {
+        self.video_source.clone()
     }
 
     pub fn request(&self, request: Request) -> Result<(Value, Vec<u8>)> {

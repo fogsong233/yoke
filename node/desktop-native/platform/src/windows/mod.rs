@@ -2,6 +2,7 @@ mod capture;
 mod input;
 mod uia;
 
+pub use capture::video_source;
 pub(crate) use capture::Capture;
 
 use crate::{check_size, Result, Size, HOTKEY, UNAVAILABLE};

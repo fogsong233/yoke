@@ -41,6 +41,18 @@
       "nsis": { "installMode": "currentUser", "compression": "zlib" },
       "webviewInstallMode": { "type": "embedBootstrapper" }
     },
-    "linux": { "deb": { "depends": ["libwebkit2gtk-4.1-0", "libayatana-appindicator3-1"] } }
+    "linux": {
+      "deb": {
+        "depends": [
+          "libwebkit2gtk-4.1-0",
+          "libayatana-appindicator3-1",
+          "gstreamer1.0-plugins-base (>= 1.24)",
+          "gstreamer1.0-plugins-good (>= 1.24)",
+          "gstreamer1.0-plugins-bad (>= 1.24)",
+          "gstreamer1.0-nice"
+        ],
+        "recommends": ["gstreamer1.0-pipewire", "gstreamer1.0-plugins-ugly", "gstreamer1.0-x"]
+      }
+    }
   }
 }

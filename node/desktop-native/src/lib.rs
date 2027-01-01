@@ -12,20 +12,20 @@ use std::{
 };
 use yoke_platform::Request;
 
-pub trait Capture: Send + Sync + 'static {
+pub trait Desktop: Send + Sync + 'static {
     fn request(&self, request: Request) -> Result<(Value, Vec<u8>), String>;
-    fn frame(&self, width: u32, height: u32) -> Result<Vec<u8>, String>;
+    fn video_source(&self) -> Source;
 }
 
-impl Capture for yoke_platform::Desktop {
+impl Desktop for yoke_platform::Desktop {
     fn request(&self, request: Request) -> Result<(Value, Vec<u8>), String> {
         self.request(request)
     }
-    fn frame(&self, width: u32, height: u32) -> Result<Vec<u8>, String> {
-        self.frame(width, height)
+    fn video_source(&self) -> Source {
+        Source::Desktop(self.video_source())
     }
 }
-use yoke_media::{Cancellation, Offer, Stream};
+use yoke_media::{Cancellation, Offer, Source};
 
 #[derive(Deserialize)]
 struct Command {
@@ -70,49 +70,54 @@ fn send(id: u32, result: Reply) {
 
 struct Watch {
     stop: Arc<Cancellation>,
-    task: tokio::task::JoinHandle<Option<Stream>>,
+    task: Option<tokio::task::JoinHandle<()>>,
+}
+impl Watch {
+    async fn close(mut self) {
+        self.stop.revoke();
+        if let Some(task) = self.task.take() {
+            let _ = task.await;
+        }
+    }
 }
 impl Drop for Watch {
     fn drop(&mut self) {
         self.stop.revoke();
-        self.task.abort();
     }
 }
 
-fn answer(
-    id: u32,
-    offer: Offer,
-    desktop: Arc<dyn Capture>,
-    stop: Arc<AtomicBool>,
-    reply: Output,
-) -> Watch {
+fn answer(id: u32, offer: Offer, source: Source, stop: Arc<AtomicBool>, reply: Output) -> Watch {
     let stop = Cancellation::new(stop);
     let cancel = stop.clone();
     let task = tokio::spawn(async move {
-        let capture = Arc::new(move |width, height| desktop.frame(width, height));
-        match yoke_media::answer(offer, capture, cancel).await {
+        match yoke_media::answer(offer, source, cancel.clone()).await {
             Ok((stream, sdp)) => {
-                reply(id, Ok((json!({"sdp":sdp}), Vec::new())));
-                Some(stream)
+                if !cancel.stopped() {
+                    reply(id, Ok((json!({"sdp":sdp}), Vec::new())));
+                    cancel.revoked().await;
+                }
+                stream.close().await;
             }
-            Err(error) => {
-                reply(id, Err(error));
-                None
-            }
+            Err(error) => reply(id, Err(error)),
         }
     });
-    Watch { task, stop }
+    Watch {
+        task: Some(task),
+        stop,
+    }
 }
 
 fn read_commands(
     mut input: impl BufRead,
-    desktop: Arc<dyn Capture>,
+    source: Source,
     stop: &Arc<AtomicBool>,
     output: &Output,
     requests: mpsc::SyncSender<(u32, Request)>,
 ) -> io::Result<()> {
-    let mut viewers = HashMap::new();
-    loop {
+    let mut viewers: HashMap<_, Watch> = HashMap::new();
+    let mut retiring = HashMap::<u32, tokio::sync::watch::Receiver<bool>>::new();
+    let mut replies = Vec::<tokio::task::JoinHandle<()>>::new();
+    let result = (|| loop {
         let mut bytes = Vec::new();
         if input
             .by_ref()
@@ -120,12 +125,14 @@ fn read_commands(
             .read_until(b'\n', &mut bytes)?
             == 0
         {
-            break;
+            break Ok(());
         }
         if !bytes.ends_with(b"\n") || stop.load(Ordering::Acquire) {
-            break;
+            break Ok(());
         }
         let Command { id, request } = serde_json::from_slice(&bytes)?;
+        retiring.retain(|_, done| !*done.borrow());
+        replies.retain(|task| !task.is_finished());
         match request {
             Action::Input(request) => {
                 if requests.try_send((id, request)).is_err() {
@@ -133,26 +140,57 @@ fn read_commands(
                 }
             }
             Action::Media(Media::Unwatch { viewer }) => {
-                viewers.remove(&viewer);
-                output(id, Ok((json!({}), Vec::new())));
+                if let Some(watch) = viewers.remove(&viewer) {
+                    watch.stop.revoke();
+                    let output = output.clone();
+                    let (finished, done) = tokio::sync::watch::channel(false);
+                    retiring.insert(viewer, done);
+                    replies.push(tokio::spawn(async move {
+                        watch.close().await;
+                        output(id, Ok((json!({}), Vec::new())));
+                        finished.send_replace(true);
+                    }));
+                } else if let Some(mut done) = retiring.get(&viewer).cloned() {
+                    let output = output.clone();
+                    replies.push(tokio::spawn(async move {
+                        let _ = done.wait_for(|finished| *finished).await;
+                        output(id, Ok((json!({}), Vec::new())));
+                    }));
+                } else {
+                    output(id, Ok((json!({}), Vec::new())));
+                }
             }
             Action::Media(Media::Video { viewer, offer }) => {
                 viewers.retain(|_, watch: &mut Watch| !watch.stop.stopped());
-                if viewers.len() >= 12 || viewers.contains_key(&viewer) {
+                if viewers.len() + retiring.len() >= 12
+                    || viewers.contains_key(&viewer)
+                    || retiring.contains_key(&viewer)
+                {
                     output(id, Err("Viewer limit".into()));
                     continue;
                 }
                 viewers.insert(
                     viewer,
-                    answer(id, offer, desktop.clone(), stop.clone(), output.clone()),
+                    answer(id, offer, source.clone(), stop.clone(), output.clone()),
                 );
             }
         }
+    })();
+    for watch in viewers.values() {
+        watch.stop.revoke();
     }
-    Ok(())
+    tokio::runtime::Handle::current().block_on(async {
+        for watch in viewers.into_values() {
+            watch.close().await;
+        }
+        for task in replies {
+            let _ = task.await;
+        }
+    });
+    result
 }
 
-fn run(input: impl BufRead, desktop: Arc<dyn Capture>, stop: Arc<AtomicBool>, output: Output) {
+fn run(input: impl BufRead, desktop: Arc<dyn Desktop>, stop: Arc<AtomicBool>, output: Output) {
     let notify = Arc::new(std::sync::Once::new());
     let background = notify.clone();
     let emergency = stop.clone();
@@ -178,7 +216,7 @@ fn run(input: impl BufRead, desktop: Arc<dyn Capture>, stop: Arc<AtomicBool>, ou
                 }
             }
         });
-        let _ = read_commands(input, desktop.clone(), &stop, &output, tx);
+        let _ = read_commands(input, desktop.video_source(), &stop, &output, tx);
         // EOF also retires pending captures. Only a platform stop should
         // present an emergency to the caller, including one racing EOF.
         notify.call_once(|| {
@@ -190,8 +228,11 @@ fn run(input: impl BufRead, desktop: Arc<dyn Capture>, stop: Arc<AtomicBool>, ou
     });
 }
 
-pub fn serve(desktop: impl Capture, stop: Arc<AtomicBool>) {
-    run(io::stdin().lock(), Arc::new(desktop), stop, Arc::new(send));
+pub async fn serve(desktop: impl Desktop, stop: Arc<AtomicBool>) {
+    let _ = tokio::task::spawn_blocking(move || {
+        run(io::stdin().lock(), Arc::new(desktop), stop, Arc::new(send));
+    })
+    .await;
 }
 
 #[cfg(test)]
@@ -204,9 +245,9 @@ mod tests {
         release: Mutex<mpsc::Receiver<()>>,
     }
 
-    impl Capture for Blocked {
-        fn frame(&self, _: u32, _: u32) -> Result<Vec<u8>, String> {
-            panic!("unexpected frame");
+    impl Desktop for Blocked {
+        fn video_source(&self) -> Source {
+            Source::TestPattern
         }
 
         fn request(&self, request: Request) -> Reply {
