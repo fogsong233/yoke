@@ -1,6 +1,6 @@
 {
   "name": "yoke-webview",
-  "version": "2.0.6",
+  "version": "2.0.7",
   "private": true,
   "type": "module",
   "scripts": {
@@ -28,7 +28,7 @@
     "remark-gfm": "^4.0.1",
     "remark-math": "^6.0.0",
     "turndown": "^7.2.4",
-    "yoke-wire": "2.0.6"
+    "yoke-wire": "2.0.7"
   },
   "devDependencies": {
     "@testing-library/dom": "^10.4.1",

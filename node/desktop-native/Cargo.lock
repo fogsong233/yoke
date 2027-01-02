@@ -2002,7 +2002,7 @@ dependencies = [
 
 [[package]]
 name = "yoke-desktop-native"
-version = "2.0.6"
+version = "2.0.7"
 dependencies = [
  "jpeg-encoder",
  "serde",
@@ -2014,7 +2014,7 @@ dependencies = [
 
 [[package]]
 name = "yoke-media"
-version = "2.0.6"
+version = "2.0.7"
 dependencies = [
  "futures-util",
  "gst-plugin-rtp",
@@ -2033,7 +2033,7 @@ dependencies = [
 
 [[package]]
 name = "yoke-platform"
-version = "2.0.6"
+version = "2.0.7"
 dependencies = [
  "atspi-common",
  "fast_image_resize",
