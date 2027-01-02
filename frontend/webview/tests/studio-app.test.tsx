@@ -1321,3 +1321,64 @@ it("reconciles both visible conversations once per reconnect without flashing th
   expect(await screen.findByText("Arrived during outage")).toBeTruthy();
   expect(requests(second)).toEqual(["lead", "worker"]);
 });
+
+it("updates document.title with the active project and conversation", async () => {
+  const chord: Project = {
+    id: "chord",
+    name: "Chord",
+    root: "/chord",
+    createdAt: 1,
+    leadWorkspaceId: "lead",
+    objectives: [],
+  };
+  const entries: Workspace[] = [
+    workspace("lead", {
+      name: "Leader",
+      project: chord.name,
+      cwd: "/chord",
+      projectLink: { projectId: "chord", role: "lead" },
+    }),
+    workspace("worker", {
+      name: "Worker 1",
+      project: chord.name,
+      cwd: "/chord",
+      projectLink: { projectId: "chord", role: "worker" },
+    }),
+    workspace("same", {
+      name: "Chord",
+      project: chord.name,
+      cwd: "/chord",
+      projectLink: { projectId: "chord", role: "worker" },
+    }),
+    workspace("chat", { name: "临时讨论", cwd: "", project: "", task: true }),
+  ];
+
+  const view = boot(entries, "#/workspace/lead", false, [chord]);
+  await waitFor(() => expect(document.title).toBe("Yoke-Chord-Leader"));
+
+  act(() => {
+    location.hash = "#/workspace/worker";
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+  });
+  await waitFor(() => expect(document.title).toBe("Yoke-Chord-Worker 1"));
+
+  act(() => {
+    location.hash = "#/workspace/chat";
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+  });
+  await waitFor(() => expect(document.title).toBe("Yoke-临时讨论"));
+
+  act(() => {
+    location.hash = "#/workspace/same";
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+  });
+  await waitFor(() => expect(document.title).toBe("Yoke-Chord"));
+
+  view.unmount();
+  expect(document.title).toBe("Yoke");
+
+  const empty = boot([], "#/", false, []);
+  await waitFor(() => expect(document.title).toBe("Yoke"));
+  empty.unmount();
+  expect(document.title).toBe("Yoke");
+});

@@ -1,3 +1,4 @@
+import { BRAND_NAME } from "../core/brand";
 import { t as uiText, useLocale } from "../i18n";
 import { useEffect, useRef, useState } from "react";
 import { useFlag } from "../core/navigation";
@@ -49,6 +50,20 @@ function readNavigation(): PanelName[] {
   }
 }
 
+export function studioDocumentTitle(
+  projectName?: string,
+  sessionName?: string,
+  brand = BRAND_NAME,
+) {
+  const clean = (value?: string) => value?.replace(/\s+/g, " ").trim() || undefined;
+  const group = clean(projectName);
+  const session = clean(sessionName);
+  const parts = [brand];
+  if (group) parts.push(group);
+  if (session && session !== group) parts.push(session);
+  return parts.join("-");
+}
+
 export function Studio(app: StudioProps) {
   useLocale();
   const {
@@ -58,6 +73,16 @@ export function Studio(app: StudioProps) {
   } = app;
   const { activeWs: ws, activeProject: project } = session;
   const projects = useProjects(app);
+  const titleGroup = projects.active?.temporary
+    ? undefined
+    : (project?.name ?? projects.active?.name);
+  const pageTitle = studioDocumentTitle(titleGroup, ws?.name);
+  useEffect(() => {
+    document.title = pageTitle;
+    return () => {
+      document.title = BRAND_NAME;
+    };
+  }, [pageTitle]);
   const scope = projects.active?.key ?? "home";
   const view = useFollow(app, scope);
   const { canvas, close, plugin, pluginTitle, chat, standalone } = useDestinations(app, view);
