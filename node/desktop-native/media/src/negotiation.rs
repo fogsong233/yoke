@@ -1,11 +1,14 @@
-use crate::{Offer, Route, Video};
+use crate::{is_codec_failed, Offer, Route, Video, VideoCodec};
 use gst::{glib, prelude::*};
 use gst_sdp::{SDPMediaRef, SDPMessage};
 use gst_webrtc::{WebRTCICETransportPolicy, WebRTCSDPType, WebRTCSessionDescription};
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
+use std::collections::HashMap;
 use url::Url;
 
 const TWCC: &str = "http://www.ietf.org/id/draft-holmer-rmcat-transport-wide-cc-extensions-01";
+const PLAYOUT_DELAY: &str = "http://www.webrtc.org/experiments/rtp-hdrext/playout-delay";
+const VIDEO_CONTENT_TYPE: &str = "http://www.webrtc.org/experiments/rtp-hdrext/video-content-type";
 
 #[derive(Debug)]
 enum Server {
@@ -107,10 +110,12 @@ fn candidates(media: &SDPMediaRef, route: Route) -> Result<bool, String> {
             .take(8)
             .collect();
         match (route, fields.as_slice()) {
-            (Route::Relay, [_, "1", _, _, _, _, "typ", "relay"])
-            | (Route::Direct, [_, "1", _, _, _, _, "typ", "host" | "srflx" | "prflx"]) => {
-                found = true;
-                reflexive |= fields[7] == "srflx";
+            (Route::Relay, [_, "1" | "2", _, _, _, _, "typ", "relay"])
+            | (Route::Direct, [_, "1" | "2", _, _, _, _, "typ", "host" | "srflx" | "prflx"]) => {
+                if fields[1] == "1" {
+                    found = true;
+                    reflexive |= fields[7] == "srflx";
+                }
             }
             _ => return Err("ICE candidate does not match the requested route".into()),
         }
@@ -129,16 +134,50 @@ pub(crate) struct LocalDescription {
 
 pub(crate) struct Negotiation {
     pub remote: WebRTCSessionDescription,
+    pub codec: VideoCodec,
     pub caps: gst::Caps,
+    pub codec_preferences: gst::Caps,
     pub payload: u8,
+    #[cfg(test)]
+    pub rtx_payload: Option<u8>,
     pub twcc: Option<u32>,
+    pub playout_delay: Option<u8>,
+    pub video_content_type: Option<u8>,
     pub nack: bool,
     servers: Vec<Server>,
     route: Route,
 }
 
+fn parse_fmtp_params<'a>(media: &'a SDPMediaRef, format: &str) -> HashMap<&'a str, &'a str> {
+    media
+        .attributes()
+        .filter(|a| a.key() == "fmtp")
+        .filter_map(|a| a.value()?.split_once(' '))
+        .find_map(|(pt, fmtp)| (pt == format).then_some(fmtp))
+        .map(|fmtp| {
+            fmtp.split(';')
+                .filter_map(|p| p.split_once('='))
+                .map(|(key, value)| (key.trim(), value.trim()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+struct Candidate<'a> {
+    codec: VideoCodec,
+    payload: u8,
+    h264_profile: Option<&'a str>,
+    h264_level: u8,
+    h264_asymmetric: bool,
+    fmtp_params: HashMap<&'a str, &'a str>,
+}
+
 impl Negotiation {
-    pub fn new(offer: &Offer, video: &mut Video) -> Result<Self, String> {
+    pub fn new(
+        offer: &Offer,
+        video: &mut Video,
+        available_codecs: &[VideoCodec],
+    ) -> Result<Self, String> {
         let servers = servers(offer)?;
         let sdp =
             SDPMessage::parse_buffer(offer.sdp.as_bytes()).map_err(|_| "Invalid desktop SDP")?;
@@ -148,49 +187,134 @@ impl Negotiation {
         }
         candidates(media, offer.route)?;
 
-        let (payload, profile) = media
-            .formats()
-            .find_map(|format| {
-                let payload = format
-                    .parse::<u8>()
-                    .ok()
-                    // RFC 5761 reserves 64–95 for RTCP demultiplexing. Dynamic
-                    // payloads can also be assigned in the unassigned 35–63 range.
-                    .filter(|pt| matches!(pt, 35..=63 | 96..=127))?;
-                let mapped = media
-                    .attributes()
-                    .filter(|a| a.key() == "rtpmap")
-                    .filter_map(|a| a.value()?.split_once(' '))
-                    .any(|(pt, codec)| {
-                        pt == format && codec.trim().eq_ignore_ascii_case("H264/90000")
-                    });
-                if !mapped {
-                    return None;
-                }
-                let fmtp = media
-                    .attributes()
-                    .filter(|a| a.key() == "fmtp")
-                    .filter_map(|a| a.value()?.split_once(' '))
-                    .find_map(|(pt, fmtp)| (pt == format).then_some(fmtp))?;
-                let parameters: std::collections::HashMap<_, _> = fmtp
-                    .split(';')
-                    .filter_map(|p| p.split_once('='))
-                    .map(|(key, value)| (key.trim(), value.trim()))
-                    .collect();
-                let profile = parameters.get("profile-level-id")?;
-                let level = u32::from_str_radix(profile, 16).ok()?;
-                if profile.len() != 6
-                    || !matches!(level >> 8, 0x42e0 | 0x42c0 | 0x4200)
-                    || (level as u8) < 30
-                    || parameters.get("packetization-mode") != Some(&"1")
-                {
-                    return None;
-                }
-                video.fit_level(level as u8);
-                Some((payload, *profile))
-            })
-            .ok_or("H.264 baseline video with packetization-mode=1 is required")?;
+        let rtpmap: HashMap<&str, &str> = media
+            .attributes()
+            .filter(|a| a.key() == "rtpmap")
+            .filter_map(|a| a.value()?.split_once(' '))
+            .map(|(pt, codec)| (pt, codec.trim()))
+            .collect();
 
+        let mut rtx_for_apt = HashMap::<u8, u8>::new();
+        for format in media.formats() {
+            let Some(rtx_pt) = format
+                .parse::<u8>()
+                .ok()
+                .filter(|pt| matches!(pt, 35..=63 | 96..=127))
+            else {
+                continue;
+            };
+            let Some(encoding) = rtpmap.get(format) else {
+                continue;
+            };
+            if !encoding.eq_ignore_ascii_case("rtx/90000") {
+                continue;
+            }
+            let params = parse_fmtp_params(media, format);
+            if let Some(apt) = params.get("apt").and_then(|v| v.parse::<u8>().ok()) {
+                rtx_for_apt.entry(apt).or_insert(rtx_pt);
+            }
+        }
+
+        let mut best: Option<Candidate<'_>> = None;
+        for format in media.formats() {
+            let Some(payload) = format
+                .parse::<u8>()
+                .ok()
+                // RFC 5761 reserves 64–95 for RTCP demultiplexing. Dynamic
+                // payloads can also be assigned in the unassigned 35–63 range.
+                .filter(|pt| matches!(pt, 35..=63 | 96..=127))
+            else {
+                continue;
+            };
+            let Some(encoding) = rtpmap.get(format) else {
+                continue;
+            };
+            let params = parse_fmtp_params(media, format);
+            let candidate = if encoding.eq_ignore_ascii_case("AV1/90000") {
+                if params.get("profile").is_some_and(|p| *p != "0") {
+                    continue;
+                }
+                Candidate {
+                    codec: VideoCodec::Av1,
+                    payload,
+                    h264_profile: None,
+                    h264_level: 0,
+                    h264_asymmetric: false,
+                    fmtp_params: params,
+                }
+            } else if encoding.eq_ignore_ascii_case("H265/90000") {
+                if params.get("profile-id").is_some_and(|p| *p != "1") {
+                    continue;
+                }
+                Candidate {
+                    codec: VideoCodec::H265,
+                    payload,
+                    h264_profile: None,
+                    h264_level: 0,
+                    h264_asymmetric: false,
+                    fmtp_params: params,
+                }
+            } else if encoding.eq_ignore_ascii_case("H264/90000") {
+                let Some(profile) = params.get("profile-level-id").copied() else {
+                    continue;
+                };
+                let Ok(level) = u32::from_str_radix(profile, 16) else {
+                    continue;
+                };
+                if profile.len() != 6
+                    || (level as u8) < 30
+                    || params.get("packetization-mode") != Some(&"1")
+                {
+                    continue;
+                }
+                let codec = match level >> 8 {
+                    0x6400 | 0x640c => VideoCodec::H264High,
+                    0x4d00 | 0x4d40 => VideoCodec::H264Main,
+                    0x42e0 | 0x42c0 => VideoCodec::H264ConstrainedBaseline,
+                    0x4200 => VideoCodec::H264Baseline,
+                    _ => continue,
+                };
+                let asymmetric = params.get("level-asymmetry-allowed") == Some(&"1");
+                Candidate {
+                    codec,
+                    payload,
+                    h264_profile: Some(profile),
+                    h264_level: level as u8,
+                    h264_asymmetric: asymmetric,
+                    fmtp_params: params,
+                }
+            } else {
+                continue;
+            };
+            if !available_codecs.contains(&candidate.codec) || is_codec_failed(candidate.codec) {
+                continue;
+            }
+            if best
+                .as_ref()
+                .is_none_or(|prev| candidate.codec.rank() < prev.codec.rank())
+            {
+                best = Some(candidate);
+            }
+        }
+        let chosen = best.ok_or("No mutually supported video codec is available")?;
+        match chosen.codec {
+            VideoCodec::Av1 | VideoCodec::H265 => {
+                // Keep 1440p60/4K60 untouched even when Chromium sends placeholder level-idx=5.
+                video.width = (video.width & !1).max(2);
+                video.height = (video.height & !1).max(2);
+            }
+            _ => {
+                // RFC 6184: when level-asymmetry-allowed=1, the sender may exceed the
+                // receiver's offered decode level (up to Level 5.2 = 1080p60/4K60 here).
+                video.fit_level(if chosen.h264_asymmetric {
+                    52
+                } else {
+                    chosen.h264_level
+                });
+            }
+        }
+
+        let payload = chosen.payload;
         let pt = payload.to_string();
         let feedback = |wanted| {
             media
@@ -199,53 +323,102 @@ impl Negotiation {
                 .filter_map(|a| a.value()?.split_once(' '))
                 .any(|(id, name)| (id == "*" || id == pt) && name.trim() == wanted)
         };
+        let extmap_id = |uri: &str, max_id: u32| {
+            media
+                .attributes()
+                .chain(sdp.attributes())
+                .filter(|a| a.key() == "extmap")
+                .filter_map(|a| a.value())
+                .find_map(|mapping| {
+                    let mut fields = mapping.split_ascii_whitespace();
+                    let id = fields.next()?;
+                    if fields.next()? != uri {
+                        return None;
+                    }
+                    let (id, direction) = id.split_once('/').unwrap_or((id, "sendrecv"));
+                    if !matches!(direction, "sendrecv" | "recvonly") {
+                        return None;
+                    }
+                    id.parse::<u32>()
+                        .ok()
+                        .filter(|id| (1..=max_id).contains(id))
+                })
+        };
         let twcc = feedback("transport-cc")
-            .then(|| {
-                media
-                    .attributes()
-                    .chain(sdp.attributes())
-                    .filter(|a| a.key() == "extmap")
-                    .filter_map(|a| a.value())
-                    .find_map(|mapping| {
-                        let mut fields = mapping.split_ascii_whitespace();
-                        let id = fields.next()?;
-                        if fields.next()? != TWCC {
-                            return None;
-                        }
-                        let (id, direction) = id.split_once('/').unwrap_or((id, "sendrecv"));
-                        if !matches!(direction, "sendrecv" | "recvonly") {
-                            return None;
-                        }
-                        id.parse::<u32>().ok().filter(|id| (1..=255).contains(id))
-                    })
-            })
+            .then(|| extmap_id(TWCC, 255))
             .flatten();
+        let playout_delay = extmap_id(PLAYOUT_DELAY, 14).map(|id| id as u8);
+        let video_content_type = extmap_id(VIDEO_CONTENT_TYPE, 14).map(|id| id as u8);
         let nack = feedback("nack");
+        let rtx_payload = nack.then(|| rtx_for_apt.get(&payload).copied()).flatten();
         let mut caps = gst::Caps::builder("application/x-rtp")
             .field("media", "video")
-            .field("encoding-name", "H264")
+            .field("encoding-name", chosen.codec.encoding_name())
             .field("clock-rate", 90_000i32)
             .field("payload", i32::from(payload))
-            .field("packetization-mode", "1")
-            .field("profile-level-id", profile)
-            .field("level-asymmetry-allowed", "1")
             .field_if("rtcp-fb-nack", true, nack)
             .field_if("rtcp-fb-nack-pli", true, feedback("nack pli"))
             .field_if("rtcp-fb-ccm-fir", true, feedback("ccm fir"))
             .field_if("rtcp-fb-transport-cc", true, twcc.is_some())
             .build();
-        if let Some(id) = twcc {
-            caps.get_mut()
-                .unwrap()
-                .structure_mut(0)
-                .unwrap()
-                .set(format!("extmap-{id}"), TWCC);
+        {
+            let structure = caps.get_mut().unwrap().structure_mut(0).unwrap();
+            match chosen.codec {
+                VideoCodec::Av1 => {
+                    for key in ["profile", "level-idx", "tier"] {
+                        if let Some(value) = chosen.fmtp_params.get(key) {
+                            structure.set(key, *value);
+                        }
+                    }
+                }
+                VideoCodec::H265 => {
+                    for key in ["profile-id", "level-id", "tier-flag", "tx-mode"] {
+                        if let Some(value) = chosen.fmtp_params.get(key) {
+                            structure.set(key, *value);
+                        }
+                    }
+                }
+                _ => {
+                    structure.set("packetization-mode", "1");
+                    if let Some(profile) = chosen.h264_profile {
+                        structure.set("profile-level-id", profile);
+                    }
+                    structure.set("level-asymmetry-allowed", "1");
+                }
+            }
+            if let Some(id) = twcc {
+                structure.set(format!("extmap-{id}"), TWCC);
+            }
+            if let Some(id) = playout_delay {
+                structure.set(format!("extmap-{id}"), PLAYOUT_DELAY);
+            }
+            if let Some(id) = video_content_type {
+                structure.set(format!("extmap-{id}"), VIDEO_CONTENT_TYPE);
+            }
         }
+        let mut codec_preferences = caps.clone();
+        if let Some(rtx_pt) = rtx_payload {
+            if let Some(rtx_caps) = media.caps_from_media(i32::from(rtx_pt)) {
+                if let Some(structure) = rtx_caps.structure(0) {
+                    codec_preferences
+                        .make_mut()
+                        .append_structure(structure.to_owned());
+                }
+            }
+        }
+        let codec = chosen.codec;
+        drop(chosen);
         Ok(Self {
             remote: WebRTCSessionDescription::new(WebRTCSDPType::Offer, sdp),
+            codec,
             caps,
+            codec_preferences,
             payload,
+            #[cfg(test)]
+            rtx_payload,
             twcc,
+            playout_delay,
+            video_content_type,
             nack,
             servers,
             route: offer.route,

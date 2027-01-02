@@ -126,7 +126,9 @@ pub(crate) enum Capture {
 }
 
 impl Capture {
-    pub(crate) fn bgra(&mut self, size: Size) -> Result<&[u8]> {
+    pub(crate) fn release_duplication(&mut self) {}
+
+    pub(crate) fn bgra(&mut self, size: Size, _video_active: bool) -> Result<&[u8]> {
         match self {
             Self::X11(screen) => screen.bgra(size),
             Self::Portal(stream, _) => stream.bgra(size),

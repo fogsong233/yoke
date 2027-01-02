@@ -15,6 +15,8 @@ use yoke_platform::Request;
 pub trait Desktop: Send + Sync + 'static {
     fn request(&self, request: Request) -> Result<(Value, Vec<u8>), String>;
     fn video_source(&self) -> Source;
+    fn begin_video(&self) {}
+    fn end_video(&self) {}
 }
 
 impl Desktop for yoke_platform::Desktop {
@@ -23,6 +25,12 @@ impl Desktop for yoke_platform::Desktop {
     }
     fn video_source(&self) -> Source {
         Source::Desktop(self.video_source())
+    }
+    fn begin_video(&self) {
+        self.begin_video();
+    }
+    fn end_video(&self) {
+        self.end_video();
     }
 }
 use yoke_media::{Cancellation, Offer, Source};
@@ -86,10 +94,27 @@ impl Drop for Watch {
     }
 }
 
-fn answer(id: u32, offer: Offer, source: Source, stop: Arc<AtomicBool>, reply: Output) -> Watch {
+struct VideoGuard(Arc<dyn Desktop>);
+impl Drop for VideoGuard {
+    fn drop(&mut self) {
+        self.0.end_video();
+    }
+}
+
+fn answer(
+    id: u32,
+    offer: Offer,
+    desktop: Arc<dyn Desktop>,
+    stop: Arc<AtomicBool>,
+    reply: Output,
+) -> Watch {
+    let source = desktop.video_source();
+    desktop.begin_video();
+    let guard = VideoGuard(desktop);
     let stop = Cancellation::new(stop);
     let cancel = stop.clone();
     let task = tokio::spawn(async move {
+        let _guard = guard;
         match yoke_media::answer(offer, source, cancel.clone()).await {
             Ok((stream, sdp)) => {
                 if !cancel.stopped() {
@@ -109,10 +134,11 @@ fn answer(id: u32, offer: Offer, source: Source, stop: Arc<AtomicBool>, reply: O
 
 fn read_commands(
     mut input: impl BufRead,
-    source: Source,
+    desktop: &Arc<dyn Desktop>,
     stop: &Arc<AtomicBool>,
     output: &Output,
-    requests: mpsc::SyncSender<(u32, Request)>,
+    inputs: mpsc::SyncSender<(u32, Request)>,
+    captures: mpsc::SyncSender<(u32, Request)>,
 ) -> io::Result<()> {
     let mut viewers: HashMap<_, Watch> = HashMap::new();
     let mut retiring = HashMap::<u32, tokio::sync::watch::Receiver<bool>>::new();
@@ -134,8 +160,13 @@ fn read_commands(
         retiring.retain(|_, done| !*done.borrow());
         replies.retain(|task| !task.is_finished());
         match request {
+            Action::Input(request @ Request::Capture { .. }) => {
+                if captures.try_send((id, request)).is_err() {
+                    output(id, Err("Native request queue busy".into()));
+                }
+            }
             Action::Input(request) => {
-                if requests.try_send((id, request)).is_err() {
+                if inputs.try_send((id, request)).is_err() {
                     output(id, Err("Native request queue busy".into()));
                 }
             }
@@ -171,7 +202,7 @@ fn read_commands(
                 }
                 viewers.insert(
                     viewer,
-                    answer(id, offer, source.clone(), stop.clone(), output.clone()),
+                    answer(id, offer, desktop.clone(), stop.clone(), output.clone()),
                 );
             }
         }
@@ -202,21 +233,39 @@ fn run(input: impl BufRead, desktop: Arc<dyn Desktop>, stop: Arc<AtomicBool>, ou
         background.call_once(|| alert(0, Ok((json!({"stop":true}), Vec::new()))));
     });
     thread::scope(|scope| {
-        // Only the driver submits ordinary commands and it waits for each
-        // reply. Never queue an unwatch behind a blocking native request.
-        let (tx, rx) = mpsc::sync_channel(1);
-        scope.spawn(|| {
-            for (id, request) in rx {
-                if stop.load(Ordering::Acquire) {
+        // Keep pointer/keyboard input on its own channel so it never waits behind
+        // a blocking 4K capture or accessibility inspection.
+        let (input_tx, input_rx) = mpsc::sync_channel::<(u32, Request)>(64);
+        let (capture_tx, capture_rx) = mpsc::sync_channel::<(u32, Request)>(1);
+        let input_desktop = desktop.clone();
+        let input_stop = stop.clone();
+        let input_output = output.clone();
+        scope.spawn(move || {
+            for (id, request) in input_rx {
+                if input_stop.load(Ordering::Acquire) {
                     break;
                 }
-                let result = desktop.request(request);
-                if !stop.load(Ordering::Acquire) {
-                    output(id, result);
+                let result = input_desktop.request(request);
+                if !input_stop.load(Ordering::Acquire) {
+                    input_output(id, result);
                 }
             }
         });
-        let _ = read_commands(input, desktop.video_source(), &stop, &output, tx);
+        let capture_desktop = desktop.clone();
+        let capture_stop = stop.clone();
+        let capture_output = output.clone();
+        scope.spawn(move || {
+            for (id, request) in capture_rx {
+                if capture_stop.load(Ordering::Acquire) {
+                    break;
+                }
+                let result = capture_desktop.request(request);
+                if !capture_stop.load(Ordering::Acquire) {
+                    capture_output(id, result);
+                }
+            }
+        });
+        let _ = read_commands(input, &desktop, &stop, &output, input_tx, capture_tx);
         // EOF also retires pending captures. Only a platform stop should
         // present an emergency to the caller, including one racing EOF.
         notify.call_once(|| {
@@ -251,7 +300,9 @@ mod tests {
         }
 
         fn request(&self, request: Request) -> Reply {
-            assert!(matches!(request, Request::Capture { .. }));
+            if !matches!(request, Request::Capture { .. }) {
+                return Ok((json!({}), Vec::new()));
+            }
             self.started.send(()).unwrap();
             self.release
                 .lock()
@@ -314,5 +365,47 @@ mod tests {
         drop(sender);
         task.await.unwrap();
         assert!(replies.try_recv().is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn input_does_not_wait_for_an_inflight_snapshot() {
+        let (start, started) = mpsc::channel();
+        let (release, blocked) = mpsc::channel();
+        let desktop = Arc::new(Blocked {
+            started: start,
+            release: Mutex::new(blocked),
+        });
+        let (sender, input) = mpsc::channel();
+        let (output, replies) = mpsc::channel();
+        let emergency = Arc::new(AtomicBool::new(false));
+        let stop = emergency.clone();
+        let task = tokio::task::spawn_blocking(move || {
+            run(
+                io::BufReader::new(Commands(input)),
+                desktop,
+                stop,
+                Arc::new(move |id, reply| {
+                    let (header, _) = reply.unwrap();
+                    output.send((id, header)).unwrap();
+                }),
+            )
+        });
+        let deadline = Duration::from_secs(2);
+        sender
+            .send(json!({"id":1,"request":{"op":"capture","maxWidth":320,"quality":85,"semantics":false}}))
+            .unwrap();
+        started.recv_timeout(deadline).unwrap();
+        sender
+            .send(json!({"id":2,"request":{"op":"move","x":10,"y":20}}))
+            .unwrap();
+        sender
+            .send(json!({"id":3,"request":{"op":"click","x":10,"y":20,"button":"left"}}))
+            .unwrap();
+        assert_eq!(replies.recv_timeout(deadline).unwrap(), (2, json!({})));
+        assert_eq!(replies.recv_timeout(deadline).unwrap(), (3, json!({})));
+        release.send(()).unwrap();
+        assert_eq!(replies.recv_timeout(deadline).unwrap(), (1, json!({})));
+        drop(sender);
+        task.await.unwrap();
     }
 }

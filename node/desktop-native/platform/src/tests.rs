@@ -21,12 +21,14 @@ fn desktop_is_thread_safe_and_only_typed_requests_cross_the_boundary() {
     for op in [
         json!({"op":"size"}),
         json!({"op":"up"}),
+        json!({"op":"up","x":3,"y":4}),
         json!({"op":"capture","maxWidth":1440,"quality":72,"semantics":true}),
         json!({"op":"click","x":0,"y":0,"button":"middle"}),
         json!({"op":"click","x":0,"y":0,"button":"left","modifiers":["Control"]}),
         json!({"op":"scroll","x":1,"y":2,"dx":1.5,"dy":0}),
         json!({"op":"scroll","x":1,"y":2,"dx":0,"dy":-60,"modifiers":["Control"]}),
         json!({"op":"down","x":1,"y":2,"modifiers":["Control"]}),
+        json!({"op":"down","x":1,"y":2,"button":"right","modifiers":["Shift"]}),
         json!({"op":"key","key":"a","modifiers":["Control"]}),
         json!({"op":"text","text":"é🧩"}),
     ] {
@@ -166,6 +168,7 @@ fn drag_released_on_up_error_close_and_idle_emergency_stop() {
             send(Request::Down {
                 x: 1,
                 y: 0,
+                button: Button::Left,
                 modifiers: vec![],
             })
             .unwrap()
@@ -202,10 +205,19 @@ fn drag_released_on_up_error_close_and_idle_emergency_stop() {
             ]
         );
         down();
-        send(Request::Up).unwrap();
-        send(Request::Up).unwrap();
+        send(Request::Up { x: None, y: None }).unwrap();
+        send(Request::Up {
+            x: Some(3),
+            y: Some(4),
+        })
+        .unwrap();
         down();
         assert!(send(Request::Move { x: 10, y: 0 }).is_err());
+        assert!(send(Request::Up {
+            x: Some(10),
+            y: Some(0)
+        })
+        .is_err());
         down();
         if emergency {
             hotkey.store(true, Ordering::Release);
@@ -222,6 +234,49 @@ fn drag_released_on_up_error_close_and_idle_emergency_stop() {
             [true, false, true, false, true, false]
         );
     }
+}
+
+#[test]
+fn right_button_down_is_released_on_up_with_coordinates() {
+    let events = Arc::new(Mutex::new(vec![]));
+    let stop = Arc::new(AtomicBool::new(false));
+    let signal = stop.clone();
+    let input = Fake {
+        events: events.clone(),
+        modifiers: Arc::new(Mutex::new(vec![])),
+        fail_modifier_release: Arc::new(AtomicBool::new(false)),
+        hotkey: Arc::new(AtomicBool::new(false)),
+    };
+    let (tx, rx) = mpsc::sync_channel(0);
+    let worker = thread::spawn(move || {
+        let mut controller = Controller {
+            input,
+            size: (10, 10),
+            pressed: None,
+            held_modifiers: Vec::new(),
+        };
+        controller.run(rx, &signal);
+    });
+    let send = |request| {
+        let (reply, response) = mpsc::sync_channel(1);
+        tx.send((request, reply)).unwrap();
+        response.recv_timeout(Duration::from_secs(2)).unwrap()
+    };
+    send(Request::Down {
+        x: 2,
+        y: 3,
+        button: Button::Middle,
+        modifiers: vec![],
+    })
+    .unwrap();
+    send(Request::Up {
+        x: Some(5),
+        y: Some(6),
+    })
+    .unwrap();
+    drop(tx);
+    worker.join().unwrap();
+    assert_eq!(*events.lock().unwrap(), [true, false]);
 }
 
 #[test]

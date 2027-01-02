@@ -22,5 +22,8 @@ async fn main() {
             return;
         }
     };
+    tokio::task::spawn_blocking(|| {
+        let _ = yoke_media::init();
+    });
     yoke_desktop_native::serve(desktop, stop).await;
 }

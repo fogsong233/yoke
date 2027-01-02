@@ -228,6 +228,7 @@ unsafe fn gdi((w, h): Size, pixels: &mut [u8]) -> Result<()> {
 
 pub(crate) struct Capture {
     duplication: Option<Duplication>,
+    use_dxgi: bool,
     allow_gdi: bool,
     pixels: Vec<u8>,
 }
@@ -245,25 +246,41 @@ fn can_fallback(error: windows::core::HRESULT) -> bool {
 impl Capture {
     pub(super) fn new(size: Size) -> Result<Self> {
         let mode = std::env::var("YOKE_DESKTOP_CAPTURE").unwrap_or_else(|_| "auto".into());
-        let duplication = match mode.as_str() {
-            "gdi" => None,
-            "auto" | "dxgi" => match unsafe { Duplication::open(size) } {
-                Ok(source) => Some(source),
-                Err(e) if mode == "auto" && can_fallback(e.code()) && active(size) => None,
-                Err(_) => return Err("DXGI desktop duplication unavailable".into()),
-            },
+        let (use_dxgi, allow_gdi) = match mode.as_str() {
+            "gdi" => (false, true),
+            "auto" => (true, true),
+            "dxgi" => (true, false),
             _ => return Err("Invalid YOKE_DESKTOP_CAPTURE setting".into()),
         };
         Ok(Self {
-            duplication,
-            allow_gdi: mode == "auto",
+            // Open DXGI duplication lazily so GStreamer video capture can own it without
+            // colliding on DuplicateOutput1 (0x80070057) inside the same process.
+            duplication: None,
+            use_dxgi,
+            allow_gdi,
             pixels: vec![0; (size.0 * size.1 * 4) as usize],
         })
     }
 
-    pub(crate) fn bgra(&mut self, size: Size) -> Result<&[u8]> {
+    pub(crate) fn release_duplication(&mut self) {
+        self.duplication = None;
+    }
+
+    pub(crate) fn bgra(&mut self, size: Size, video_active: bool) -> Result<&[u8]> {
         let _dpi = Dpi::enter()?;
         unsafe {
+            if video_active && self.allow_gdi {
+                self.duplication = None;
+                gdi(size, &mut self.pixels)?;
+                return Ok(&self.pixels);
+            }
+            if self.duplication.is_none() && self.use_dxgi {
+                match Duplication::open(size) {
+                    Ok(source) => self.duplication = Some(source),
+                    Err(e) if self.allow_gdi && can_fallback(e.code()) && active(size) => {}
+                    Err(_) => return Err("DXGI desktop duplication unavailable".into()),
+                }
+            }
             if let Some(source) = &mut self.duplication {
                 match source.read(size, &mut self.pixels) {
                     Ok(()) => return Ok(&self.pixels),

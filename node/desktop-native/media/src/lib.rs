@@ -10,10 +10,86 @@ mod video_size;
 
 pub use pipeline::Source;
 use serde::Deserialize;
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 use tokio::sync::{oneshot, Notify};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum VideoCodec {
+    Av1,
+    H265,
+    H264High,
+    H264Main,
+    H264ConstrainedBaseline,
+    H264Baseline,
+}
+
+impl VideoCodec {
+    pub(crate) fn encoding_name(self) -> &'static str {
+        match self {
+            Self::Av1 => "AV1",
+            Self::H265 => "H265",
+            Self::H264High | Self::H264Main | Self::H264ConstrainedBaseline | Self::H264Baseline => {
+                "H264"
+            }
+        }
+    }
+
+    pub(crate) fn is_high_efficiency(self) -> bool {
+        matches!(self, Self::Av1 | Self::H265)
+    }
+
+    pub(crate) fn is_fallback_baseline(self) -> bool {
+        matches!(self, Self::H264ConstrainedBaseline | Self::H264Baseline)
+    }
+
+    pub(crate) fn rank(self) -> u8 {
+        match self {
+            Self::Av1 => 0,
+            Self::H265 => 1,
+            Self::H264High => 2,
+            Self::H264Main => 3,
+            Self::H264ConstrainedBaseline => 4,
+            Self::H264Baseline => 5,
+        }
+    }
+
+    pub(crate) fn is_h264(self) -> bool {
+        matches!(
+            self,
+            Self::H264High | Self::H264Main | Self::H264ConstrainedBaseline | Self::H264Baseline
+        )
+    }
+}
+
+fn failed_codecs() -> &'static Mutex<HashSet<VideoCodec>> {
+    static FAILED_CODECS: OnceLock<Mutex<HashSet<VideoCodec>>> = OnceLock::new();
+    FAILED_CODECS.get_or_init(|| Mutex::new(HashSet::new()))
+}
+
+pub(crate) fn mark_codec_failed(codec: VideoCodec) {
+    if codec.is_fallback_baseline() {
+        return;
+    }
+    if let Ok(mut set) = failed_codecs().lock() {
+        set.insert(codec);
+    }
+}
+
+pub(crate) fn is_codec_failed(codec: VideoCodec) -> bool {
+    failed_codecs()
+        .lock()
+        .is_ok_and(|set| set.contains(&codec))
+}
+
+#[cfg(test)]
+pub(crate) fn clear_failed_codecs() {
+    if let Ok(mut set) = failed_codecs().lock() {
+        set.clear();
+    }
+}
 
 #[derive(Deserialize, Copy, Clone, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -100,8 +176,12 @@ pub fn check_runtime() -> Result<(String, Vec<String>), String> {
         "rtpbin",
         "rtpfunnel",
         "rtph264pay",
+        "rtph265pay",
+        "rtpav1pay",
         "capssetter",
         "h264parse",
+        "h265parse",
+        "av1parse",
         "dtlssrtpenc",
         "dtlssrtpdec",
         "srtpenc",
@@ -117,11 +197,23 @@ pub fn check_runtime() -> Result<(String, Vec<String>), String> {
     let source = yoke_platform::VideoSource::PrimaryMonitor { hdr: false };
     #[cfg(target_os = "linux")]
     let source = yoke_platform::VideoSource::X11;
-    let mut encoders: Vec<_> = Source::Desktop(source)
-        .plans()?
-        .iter()
-        .map(|plan| plan.codec().to_string())
-        .collect();
+    let source = Source::Desktop(source);
+    let mut encoders = Vec::new();
+    for codec in [
+        VideoCodec::Av1,
+        VideoCodec::H265,
+        VideoCodec::H264High,
+        VideoCodec::H264Main,
+        VideoCodec::H264ConstrainedBaseline,
+        VideoCodec::H264Baseline,
+    ] {
+        if let Ok(plans) = source.plans(codec) {
+            encoders.extend(plans.into_iter().map(|plan| plan.codec().to_string()));
+        }
+    }
+    if encoders.is_empty() {
+        return Err("No compatible GStreamer video encoder is installed".into());
+    }
     encoders.sort();
     encoders.dedup();
     let (major, minor, patch, _) = gst::version();

@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::{
     sync::{
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, SyncSender},
         Arc, Mutex,
     },
@@ -49,6 +49,10 @@ pub struct Region {
     height: u32,
 }
 
+fn default_left() -> Button {
+    Button::Left
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(tag = "op", rename_all = "lowercase", deny_unknown_fields)]
 pub enum Request {
@@ -67,10 +71,17 @@ pub enum Request {
     Down {
         x: u32,
         y: u32,
+        #[serde(default = "default_left")]
+        button: Button,
         #[serde(default)]
         modifiers: Vec<Modifier>,
     },
-    Up,
+    Up {
+        #[serde(default)]
+        x: Option<u32>,
+        #[serde(default)]
+        y: Option<u32>,
+    },
     Click {
         x: u32,
         y: u32,
@@ -211,7 +222,19 @@ impl<I: Input> Controller<I> {
         use Request::*;
         match &request {
             Size => return Ok(()),
-            Up => return self.release(),
+            Up {
+                x: Some(x),
+                y: Some(y),
+            } if *x < self.size.0 && *y < self.size.1 => {
+                let moved = self.input.move_to(*x, *y);
+                let released = self.release();
+                return moved.and(released);
+            }
+            Up { x: None, y: None } => return self.release(),
+            Up { .. } => {
+                let _ = self.release();
+                return Err("Invalid desktop input".into());
+            }
             Key { key, modifiers } if key.len() <= 64 && modifiers.len() <= 4 => {
                 return self.input.key(key, modifiers);
             }
@@ -232,11 +255,13 @@ impl<I: Input> Controller<I> {
             _ => return Err("Invalid desktop input".into()),
         }
         match request {
-            Down { modifiers, .. } => {
+            Down {
+                button, modifiers, ..
+            } => {
                 self.release()?;
                 self.press_modifiers(&modifiers)?;
-                self.input.button(Button::Left, true)?;
-                self.pressed = Some(Button::Left);
+                self.input.button(button, true)?;
+                self.pressed = Some(button);
                 Ok(())
             }
             Click {
@@ -298,6 +323,7 @@ pub struct Desktop {
     stop: Arc<AtomicBool>,
     size: Size,
     video_source: VideoSource,
+    video_viewers: AtomicUsize,
     capture: Mutex<platform::Capture>,
     tx: Option<SyncSender<Command>>,
     worker: Option<JoinHandle<()>>,
@@ -355,6 +381,7 @@ pub fn open(stop: Arc<AtomicBool>) -> Result<Desktop> {
         stop,
         size,
         video_source,
+        video_viewers: AtomicUsize::new(0),
         capture: Mutex::new(capture),
         tx: Some(tx),
         worker: Some(worker),
@@ -389,11 +416,24 @@ impl Desktop {
         Ok(self.size)
     }
 
+    pub fn begin_video(&self) {
+        self.video_viewers.fetch_add(1, Ordering::AcqRel);
+        if let Ok(mut capture) = self.capture.lock() {
+            capture.release_duplication();
+        }
+    }
+
+    pub fn end_video(&self) {
+        let prev = self.video_viewers.fetch_sub(1, Ordering::AcqRel);
+        debug_assert!(prev > 0);
+    }
+
     fn read<T>(&self, f: impl FnOnce(&[u8]) -> Result<T>) -> Result<T> {
         let mut capture = self.capture.lock().map_err(|_| UNAVAILABLE)?;
         self.size()?;
+        let video_active = self.video_viewers.load(Ordering::Acquire) > 0;
         let data = capture
-            .bgra(self.size)
+            .bgra(self.size, video_active)
             .inspect_err(|_| self.stop.store(true, Ordering::Release))?;
         let result = f(data)?;
         drop(capture);

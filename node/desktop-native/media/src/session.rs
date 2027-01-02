@@ -1,11 +1,12 @@
 use crate::negotiation::{description_action, install_twcc, LocalDescription, Negotiation};
 use crate::pipeline::{bind_bitrate, element, Branch, Plan};
-use crate::{Cancellation, Offer, Route, Source, Video};
+use crate::{mark_codec_failed, Cancellation, Offer, Route, Source, Video, VideoCodec};
 use futures_util::{Stream, StreamExt};
 use gst::{glib, prelude::*};
 use gst_webrtc::{
-    WebRTCBundlePolicy, WebRTCICEGatheringState, WebRTCPeerConnectionState as State,
-    WebRTCRTPTransceiver, WebRTCRTPTransceiverDirection, WebRTCSessionDescription,
+    WebRTCBundlePolicy, WebRTCICEConnectionState, WebRTCICEGatheringState,
+    WebRTCPeerConnectionState as State, WebRTCRTPTransceiver, WebRTCRTPTransceiverDirection,
+    WebRTCSessionDescription,
 };
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -15,7 +16,7 @@ use tokio::time::{timeout, Instant};
 const CONNECT: Duration = Duration::from_secs(15);
 const RECONNECT: Duration = Duration::from_millis(6500);
 const NEGOTIATE: Duration = Duration::from_secs(12);
-const FIRST_FRAME: Duration = Duration::from_secs(2);
+const FIRST_FRAME: Duration = Duration::from_secs(4);
 const CLOSE: Duration = Duration::from_secs(2);
 
 struct Session {
@@ -61,6 +62,7 @@ impl Session {
     fn new(
         negotiation: &Negotiation,
         video: Video,
+        route: Route,
         stop: Arc<Cancellation>,
         stun: Option<&str>,
         source: &Source,
@@ -80,23 +82,68 @@ impl Session {
         let ssrc = glib::random_int_range(1, i32::MAX) as u32;
         let mut caps = negotiation.caps.clone();
         caps.make_mut().structure_mut(0).unwrap().set("ssrc", ssrc);
-        // rtph264pay advertises the usual 96–127 dynamic range. GStreamer's
-        // RTP passthrough element maps the less common lower dynamic PTs.
         let payload = u32::from(negotiation.payload);
-        let pay = gst::ElementFactory::make("rtph264pay")
-            .property("pt", payload.max(96))
-            .property("ssrc", ssrc)
-            .property("config-interval", -1i32)
-            .property_from_str("aggregate-mode", "zero-latency")
-            .build()
-            .map_err(|e| e.to_string())?;
+        let (pay, needs_passthrough) = match negotiation.codec {
+            VideoCodec::Av1 => (
+                // rtpav1pay inherits RtpBasePay2 where ssrc is i64 and pt accepts 0..=127 directly.
+                gst::ElementFactory::make("rtpav1pay")
+                    .property("pt", payload)
+                    .property("ssrc", i64::from(ssrc))
+                    .property("mtu", 1200u32)
+                    .build()
+                    .map_err(|e| e.to_string())?,
+                false,
+            ),
+            VideoCodec::H265 => (
+                // rtph265pay advertises 96–127; rtppassthroughpay maps lower dynamic PTs.
+                gst::ElementFactory::make("rtph265pay")
+                    .property("pt", payload.max(96))
+                    .property("ssrc", ssrc)
+                    .property("mtu", 1200u32)
+                    .property("config-interval", -1i32)
+                    .property_from_str("aggregate-mode", "zero-latency")
+                    .build()
+                    .map_err(|e| e.to_string())?,
+                payload < 96,
+            ),
+            _ => (
+                // rtph264pay advertises the usual 96–127 dynamic range. GStreamer's
+                // RTP passthrough element maps the less common lower dynamic PTs.
+                gst::ElementFactory::make("rtph264pay")
+                    .property("pt", payload.max(96))
+                    .property("ssrc", ssrc)
+                    .property("mtu", 1200u32)
+                    .property("config-interval", -1i32)
+                    .property_from_str("aggregate-mode", "zero-latency")
+                    .build()
+                    .map_err(|e| e.to_string())?,
+                payload < 96,
+            ),
+        };
         let estimator = if let Some(id) = negotiation.twcc {
             install_twcc(&pay, id)?;
             let estimator = element("rtpgccbwe")?;
-            let maximum = (video.max_kbps() * 1_000).min(25_000_000);
+            if estimator.has_property("estimator") {
+                estimator.set_property_from_str("estimator", "linear-regression");
+            }
+            let maximum = (video.max_kbps() * 1_000).min(35_000_000);
             estimator.set_property("max-bitrate", maximum);
-            estimator.set_property("min-bitrate", 320_000u32);
-            estimator.set_property("estimated-bitrate", maximum.min(8_000_000));
+            estimator.set_property(
+                "min-bitrate",
+                if negotiation.codec.is_high_efficiency() {
+                    250_000u32
+                } else {
+                    320_000u32
+                },
+            );
+            estimator.set_property(
+                "estimated-bitrate",
+                maximum.min(if route == Route::Relay {
+                    3_500_000
+                } else {
+                    10_000_000
+                }),
+            );
             peer.connect_closure(
                 "request-aux-sender",
                 false,
@@ -121,7 +168,7 @@ impl Session {
         pipeline
             .add_many([&pay, &rtp_caps, &peer])
             .map_err(|e| e.to_string())?;
-        if payload < 96 {
+        if needs_passthrough {
             let payload_map = gst::ElementFactory::make("rtppassthroughpay")
                 .property("pt", payload)
                 .build()
@@ -137,18 +184,37 @@ impl Session {
         sink.set_property("msid", "desktop");
         let transceiver = sink.property::<WebRTCRTPTransceiver>("transceiver");
         transceiver.set_direction(WebRTCRTPTransceiverDirection::Sendonly);
-        transceiver.set_codec_preferences(Some(&caps));
+        transceiver.set_codec_preferences(Some(&negotiation.codec_preferences));
         transceiver.set_property("do-nack", negotiation.nack);
 
+        let playout_delay = negotiation.playout_delay;
+        let video_content_type = negotiation.video_content_type;
         let output = pay.static_pad("src").ok_or("Missing RTP output")?;
         output.add_probe(
             gst::PadProbeType::BUFFER | gst::PadProbeType::BUFFER_LIST,
-            move |_, _| {
+            move |_, info| {
                 if stop.stopped() {
-                    gst::PadProbeReturn::Drop
-                } else {
-                    gst::PadProbeReturn::Ok
+                    return gst::PadProbeReturn::Drop;
                 }
+                if playout_delay.is_some() || video_content_type.is_some() {
+                    match info.data {
+                        Some(gst::PadProbeData::Buffer(ref mut buf)) => {
+                            stamp_rtp_extensions(buf.make_mut(), playout_delay, video_content_type);
+                        }
+                        Some(gst::PadProbeData::BufferList(ref mut list)) => {
+                            list.make_mut().foreach_mut(|mut buf, _| {
+                                stamp_rtp_extensions(
+                                    buf.make_mut(),
+                                    playout_delay,
+                                    video_content_type,
+                                );
+                                std::ops::ControlFlow::Continue(Some(buf))
+                            });
+                        }
+                        _ => {}
+                    }
+                }
+                gst::PadProbeReturn::Ok
             },
         );
         rtp_caps
@@ -164,7 +230,12 @@ impl Session {
         })
     }
 
-    async fn describe(&self, negotiation: &Negotiation) -> Result<LocalDescription, String> {
+    async fn describe(
+        &self,
+        negotiation: &Negotiation,
+        route: Route,
+        has_stun: bool,
+    ) -> Result<LocalDescription, String> {
         let peer = &self.peer;
         let mut gathering = observe::<WebRTCICEGatheringState>(peer, "ice-gathering-state");
         self.pipeline
@@ -179,10 +250,39 @@ impl Session {
             .map_err(|e| e.to_string())?;
         let local = description_action(peer, "set-local-description", &[&answer]);
         local.await?;
-        gathering
-            .wait_for(|state| *state == WebRTCICEGatheringState::Complete)
-            .await
-            .map_err(|_| "ICE gathering interrupted")?;
+        let gather_limit = Duration::from_millis(if route == Route::Relay { 4000 } else { 1300 });
+        let settle_delay = Duration::from_millis(if route == Route::Relay || has_stun {
+            80
+        } else {
+            40
+        });
+        let deadline = Instant::now() + gather_limit;
+        let mut settle_at: Option<Instant> = None;
+        loop {
+            if *gathering.borrow() == WebRTCICEGatheringState::Complete {
+                break;
+            }
+            if settle_at.is_none()
+                && self
+                    .local_description(negotiation)
+                    .is_ok_and(|desc| route == Route::Relay || desc.reflexive || !has_stun)
+            {
+                settle_at = Some(Instant::now() + settle_delay);
+            }
+            let target = settle_at.map_or(deadline, |settle| settle.min(deadline));
+            if Instant::now() >= target {
+                break;
+            }
+            let next_tick = target.min(Instant::now() + Duration::from_millis(50));
+            tokio::select! {
+                changed = gathering.changed() => {
+                    if changed.is_err() {
+                        return Err("ICE gathering interrupted".into());
+                    }
+                }
+                _ = tokio::time::sleep_until(next_tick) => {}
+            }
+        }
         self.local_description(negotiation)
     }
 
@@ -200,14 +300,26 @@ impl Session {
         })
     }
 
+    fn request_keyframe(&self) {
+        let structure = gst::Structure::builder("GstForceKeyUnit")
+            .field("all-headers", true)
+            .build();
+        let event = gst::event::CustomUpstream::new(structure);
+        if let Some(src) = self.pay.static_pad("src") {
+            let _ = src.send_event(event);
+        }
+    }
+
     async fn publish(
         &self,
+        codec: VideoCodec,
         video: Video,
         source: &Source,
         plans: &[Plan],
         stop: &Arc<Cancellation>,
         errors: &mut (impl Stream<Item = gst::Message> + Unpin),
     ) -> Result<(), String> {
+        let mut produced_any = false;
         for plan in plans {
             let start = async {
                 let (branch, first) = plan
@@ -223,8 +335,10 @@ impl Session {
             };
             match timeout(FIRST_FRAME, start).await {
                 Ok(Ok(active)) => {
+                    produced_any = true;
                     eprintln!(
-                        "[desktop-video] {} {}x{} at {} fps",
+                        "[desktop-video] {:?} ({}) {}x{} at {} fps",
+                        codec,
                         plan.codec(),
                         video.width,
                         video.height,
@@ -236,6 +350,9 @@ impl Session {
                 Ok(Err(error)) => eprintln!("[desktop-video] {}: {error}", plan.codec()),
                 Err(_) => eprintln!("[desktop-video] {}: no first frame", plan.codec()),
             }
+        }
+        if !produced_any {
+            mark_codec_failed(codec);
         }
         Err("No GStreamer desktop video pipeline available".into())
     }
@@ -266,7 +383,12 @@ impl<'a> ActiveBranch<'a> {
             .link(&session.pay)
             .map_err(|e| e.to_string())?;
         if let Some(bwe) = &session.estimator {
-            active.bitrate = Some(bind_bitrate(bwe, &active.branch.encoder));
+            active.bitrate = Some(bind_bitrate(
+                bwe,
+                &active.branch.encoder,
+                active.branch.capped_vbr,
+                active.branch.frame_gate.clone(),
+            ));
         }
         Ok(active)
     }
@@ -322,6 +444,23 @@ impl Drop for ActiveBranch<'_> {
     }
 }
 
+fn stamp_rtp_extensions(
+    buffer: &mut gst::BufferRef,
+    playout_delay: Option<u8>,
+    video_content_type: Option<u8>,
+) {
+    if let Ok(mut rtp) = gst_rtp::RTPBuffer::from_buffer_writable(buffer) {
+        if let Some(ext_id) = playout_delay {
+            // WebRTC playout-delay 1-byte header: 12-bit min (0 ms) + 12-bit max (0 ms).
+            let _ = rtp.add_extension_onebyte_header(ext_id, &[0, 0, 0]);
+        }
+        if let Some(ext_id) = video_content_type {
+            // WebRTC video-content-type: 0x01 = kScreenshare (crisp text/UI handling).
+            let _ = rtp.add_extension_onebyte_header(ext_id, &[0x01]);
+        }
+    }
+}
+
 fn observe<T>(peer: &gst::Element, name: &'static str) -> watch::Receiver<T>
 where
     T: for<'a> glib::value::FromValue<'a> + Send + Sync + 'static,
@@ -333,10 +472,46 @@ where
     value
 }
 
-async fn connected(states: &mut watch::Receiver<State>, grace: Duration) -> bool {
-    let connected =
-        states.wait_for(|s| matches!(s, State::Connected | State::Failed | State::Closed));
-    matches!(timeout(grace, connected).await, Ok(Ok(state)) if *state == State::Connected)
+async fn ready_for_media(
+    ice_states: &mut watch::Receiver<WebRTCICEConnectionState>,
+    states: &mut watch::Receiver<State>,
+    grace: Duration,
+) -> bool {
+    let wait = async {
+        loop {
+            let ice = *ice_states.borrow();
+            let peer = *states.borrow();
+            if matches!(peer, State::Failed | State::Closed)
+                || matches!(
+                    ice,
+                    WebRTCICEConnectionState::Failed | WebRTCICEConnectionState::Closed
+                )
+            {
+                return false;
+            }
+            if peer == State::Connected
+                || matches!(
+                    ice,
+                    WebRTCICEConnectionState::Connected | WebRTCICEConnectionState::Completed
+                )
+            {
+                return true;
+            }
+            tokio::select! {
+                changed = ice_states.changed() => {
+                    if changed.is_err() {
+                        return false;
+                    }
+                }
+                changed = states.changed() => {
+                    if changed.is_err() {
+                        return false;
+                    }
+                }
+            }
+        }
+    };
+    matches!(timeout(grace, wait).await, Ok(true))
 }
 
 async fn gather(
@@ -355,12 +530,14 @@ async fn gather(
             break;
         }
         let remaining = servers.len() - index;
-        let budget = deadline.saturating_duration_since(Instant::now()) / remaining as u32;
-        let session = Session::new(negotiation, video, stop.clone(), *stun, source)?;
+        let max_attempt = Duration::from_millis(if route == Route::Relay { 4000 } else { 1300 });
+        let budget = (deadline.saturating_duration_since(Instant::now()) / remaining as u32)
+            .min(max_attempt);
+        let session = Session::new(negotiation, video, route, stop.clone(), *stun, source)?;
         let local = tokio::select! {
             biased;
             _ = stop.revoked() => Err("Desktop sharing stopped".into()),
-            result = timeout(budget, session.describe(negotiation)) => {
+            result = timeout(budget, session.describe(negotiation, route, stun.is_some())) => {
                 result.unwrap_or_else(|_| session.local_description(negotiation))
             },
         };
@@ -404,8 +581,12 @@ pub(crate) async fn run(
     }
     let prepare = || {
         let mut video = Video::from_offer(&offer)?;
-        let negotiation = Negotiation::new(&offer, &mut video)?;
-        let plans = source.plans()?;
+        let available = source.supported_codecs();
+        if available.is_empty() {
+            return Err("No compatible GStreamer video encoder is installed".into());
+        }
+        let negotiation = Negotiation::new(&offer, &mut video, &available)?;
+        let plans = source.plans(negotiation.codec)?;
         Ok::<_, String>((video, negotiation, plans))
     };
     let (video, negotiation, plans) = match prepare() {
@@ -427,17 +608,37 @@ pub(crate) async fn run(
     };
     let mut errors = bus.stream_filtered(&[gst::MessageType::Error, gst::MessageType::Eos]);
     let mut states = observe::<State>(&session.peer, "connection-state");
+    let mut ice_states = observe::<WebRTCICEConnectionState>(&session.peer, "ice-connection-state");
     let run = async {
         if stop.stopped() || result.send(Ok(sdp)).is_err() {
             return;
         }
         let mut grace = CONNECT;
-        while connected(&mut states, grace).await {
+        while ready_for_media(&mut ice_states, &mut states, grace).await {
             grace = RECONNECT;
-            tokio::select! {
-                biased;
-                _ = states.wait_for(|state| *state != State::Connected) => {},
-                _ = session.publish(video, &source, &plans, &stop, &mut errors) => break,
+            let mut keyframe_sent = *states.borrow() == State::Connected;
+            let mut dtls_wait = states.clone();
+            let publish = session.publish(
+                negotiation.codec,
+                video,
+                &source,
+                &plans,
+                &stop,
+                &mut errors,
+            );
+            tokio::pin!(publish);
+            loop {
+                tokio::select! {
+                    biased;
+                    _ = states.wait_for(|state| matches!(state, State::Failed | State::Closed | State::Disconnected)) => break,
+                    changed = dtls_wait.wait_for(|state| *state == State::Connected), if !keyframe_sent => {
+                        keyframe_sent = true;
+                        if changed.is_ok() {
+                            session.request_keyframe();
+                        }
+                    }
+                    _ = &mut publish => return,
+                }
             }
         }
     };
