@@ -324,8 +324,8 @@ it.each(["device", "local"])(
 );
 
 it.each([
-  ["D:\\Books\\A #1.pdf", "D:/Books/A #1.pdf"],
-  ["/var/tmp/A #1.pdf", "/var/tmp/A #1.pdf"],
+  ["D:\\Books\\A #1.bin", "D:/Books/A #1.bin"],
+  ["/var/tmp/A #1.bin", "/var/tmp/A #1.bin"],
 ])("uses the preview device and a ready peer for %s", async (path, absolute) => {
   const output = stream();
   const read = peerRead();
@@ -345,7 +345,7 @@ it.each([
   ]);
   expect(read).toHaveBeenCalledWith(0, data.length);
   expect(Reflect.get(window, "showSaveFilePicker")).toHaveBeenCalledWith({
-    suggestedName: "A #1.pdf",
+    suggestedName: "A #1.bin",
   });
   expect(ui.fetch.mock.calls.every(([url]) => !url.includes("file/raw"))).toBe(true);
 });

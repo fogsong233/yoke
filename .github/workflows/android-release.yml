@@ -156,7 +156,8 @@ jobs:
           : "${ANDROID_KEYSTORE_PASSWORD:?Missing ANDROID_KEYSTORE_PASSWORD in Actions secrets}"
           : "${ANDROID_KEY_ALIAS:?Missing ANDROID_KEY_ALIAS in Actions secrets}"
           : "${ANDROID_KEY_PASSWORD:?Missing ANDROID_KEY_PASSWORD in Actions secrets}"
-          ./gradlew assembleRelease --no-daemon \
+          df -h
+          ./gradlew assembleRelease --no-daemon --stacktrace \
             -PversionName="${{ steps.version.outputs.name }}" \
             -PversionCode="${{ steps.version.outputs.code }}"
 

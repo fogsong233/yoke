@@ -1,7 +1,26 @@
 use super::*;
 use crate::negotiation::Negotiation;
 use crate::pipeline::{AdaptiveFrameGate, FpsTier};
+use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
+
+static CODEC_BLOCKLIST_LOCK: Mutex<()> = Mutex::new(());
+
+struct CodecBlocklistGuard(#[allow(dead_code)] MutexGuard<'static, ()>);
+
+impl Drop for CodecBlocklistGuard {
+    fn drop(&mut self) {
+        clear_failed_codecs();
+    }
+}
+
+fn lock_failed_codecs() -> CodecBlocklistGuard {
+    let guard = CODEC_BLOCKLIST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    clear_failed_codecs();
+    CodecBlocklistGuard(guard)
+}
 
 const H264_BASE: &[VideoCodec] = &[
     VideoCodec::H264ConstrainedBaseline,
@@ -50,7 +69,7 @@ fn offer() -> Offer {
 #[test]
 fn negotiates_h264_feedback_and_preserves_profile_level_limits() {
     init().unwrap();
-    clear_failed_codecs();
+    let _guard = lock_failed_codecs();
     let mut offer = offer();
     offer.width = 1920;
     offer.height = 1080;
@@ -86,7 +105,7 @@ fn negotiates_h264_feedback_and_preserves_profile_level_limits() {
 #[test]
 fn prefers_constrained_baseline_over_baseline_profile() {
     init().unwrap();
-    clear_failed_codecs();
+    let _guard = lock_failed_codecs();
     let mut offer = offer();
     offer.width = 1920;
     offer.height = 1080;
@@ -106,7 +125,7 @@ fn prefers_constrained_baseline_over_baseline_profile() {
 #[test]
 fn preserves_1440p60_and_1600x900p60_under_asymmetric_level_52() {
     init().unwrap();
-    clear_failed_codecs();
+    let _guard = lock_failed_codecs();
     for (width, height) in [(2560, 1440), (1600, 900)] {
         let mut req = offer();
         req.width = width;
@@ -120,7 +139,7 @@ fn preserves_1440p60_and_1600x900p60_under_asymmetric_level_52() {
 #[test]
 fn negotiates_codec_priority_rtx_content_type_and_blocklist_fallback() {
     init().unwrap();
-    clear_failed_codecs();
+    let _guard = lock_failed_codecs();
     let mut req = offer();
     req.width = 2560;
     req.height = 1440;
@@ -207,7 +226,6 @@ fn negotiates_codec_priority_rtx_content_type_and_blocklist_fallback() {
     assert_eq!(cb.codec, VideoCodec::H264ConstrainedBaseline);
     assert_eq!(cb.payload, 108);
     assert_eq!(cb.rtx_payload, Some(109));
-    clear_failed_codecs();
 }
 
 #[test]
@@ -246,7 +264,7 @@ fn adaptive_frame_gate_uses_hysteresis_without_flapping() {
 #[test]
 fn accepts_firefox_component_two_candidates_while_enforcing_route_limits() {
     init().unwrap();
-    clear_failed_codecs();
+    let _guard = lock_failed_codecs();
     let firefox_sdp = [
         "v=0",
         "o=mozilla...THIS_IS_SDPARTA-99.0 452305807460152958 0 IN IP4 0.0.0.0",
@@ -341,7 +359,7 @@ fn accepts_firefox_component_two_candidates_while_enforcing_route_limits() {
 #[test]
 fn validates_both_orientations_and_rejects_invalid_requests() {
     init().unwrap();
-    clear_failed_codecs();
+    let _guard = lock_failed_codecs();
     let mut offer = offer();
     offer.width = 2160;
     offer.height = 3840;
@@ -361,7 +379,7 @@ fn validates_both_orientations_and_rejects_invalid_requests() {
 #[test]
 fn route_constraints_apply_to_servers_and_remote_candidates() {
     init().unwrap();
-    clear_failed_codecs();
+    let _guard = lock_failed_codecs();
     let mut offer = offer();
     let mut video = Video::from_offer(&offer).unwrap();
     let turn = "turn:192.0.2.10:3478?transport=udp";
