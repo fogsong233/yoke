@@ -150,18 +150,8 @@ internal class FilesViewModel(
         val cur = mutableState.value
         if (cur.isPdfPath) {
             val url = client.rawFileUrl(workspaceId, cur.currentPath, isProject, shared)
-            val cached = if (!forceRefresh && url != null) client.peekCachedPdf(url) else null
-            if (cached != null) {
-                mutableState.update { it.copy(pdfBytes = cached, pdfError = null, loadingFile = false) }
-                return
-            }
-            if (cur.pdfBytes == null) {
-                mutableState.update { it.copy(loadingFile = true, pdfError = null) }
-            }
             if (url != null) {
-                client.fetchRawBytes(url, forceRefresh = forceRefresh)
-                    .onSuccess { bytes -> mutableState.update { it.copy(pdfBytes = bytes, pdfError = null, loadingFile = false) } }
-                    .onFailure { err -> mutableState.update { it.copy(pdfError = err.message ?: UiText.cannot_load_pdf, loadingFile = false) } }
+                mutableState.update { it.copy(pdfError = null, loadingFile = false) }
             } else {
                 mutableState.update { it.copy(pdfError = UiText.center_address_not_configured, loadingFile = false) }
             }

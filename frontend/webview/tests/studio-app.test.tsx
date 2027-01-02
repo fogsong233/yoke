@@ -1023,10 +1023,12 @@ it("renders inline PDFs with a new-tab action in the file preview group", async 
   const stageEl = screen.getByRole("main");
   const stage = within(stageEl);
   await waitFor(() => {
-    const frame = stageEl.querySelector("iframe.file-pdf-frame");
-    expect(frame).not.toBeNull();
-    expect(frame!.getAttribute("title")).toBe("report.pdf");
-    expect(frame!.getAttribute("src")).toBe("api/file/raw?ws=lead&path=%2Frepo%2Freport.pdf");
+    const reader = stageEl.querySelector(".pdf-reader");
+    expect(reader).not.toBeNull();
+    expect(reader!.getAttribute("aria-label")).toBe("report.pdf");
+    expect(reader!.getAttribute("data-pdf-src")).toBe(
+      "api/file/raw?ws=lead&path=%2Frepo%2Freport.pdf",
+    );
   });
   const openTab = stage.getByRole("link", { name: "Open PDF in new tab" });
   expect(openTab.getAttribute("href")).toBe("api/file/raw?ws=lead&path=%2Frepo%2Freport.pdf");

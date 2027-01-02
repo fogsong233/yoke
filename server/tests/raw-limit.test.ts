@@ -119,3 +119,41 @@ it("distinguishes adjacent 64-bit Windows NTFS file ids above Number.MAX_SAFE_IN
     await rm(cwd, { recursive: true, force: true });
   }
 });
+
+it("serves byte ranges and HEAD metadata for PDFs above RAW_LIMIT without buffering whole file", async () => {
+  const cwd = await mkdtemp(join(tmpdir(), "raw-range-"));
+  try {
+    await writeFile(join(cwd, "config.toml"), "");
+    const book = join(cwd, query.query.path);
+    const header = Buffer.from("%PDF-1.7\n");
+    await writeFile(book, header);
+    const totalSize = 12 * 1024 * 1024;
+    await truncate(book, totalSize);
+
+    const head = await deviceFile({ ...query, cwd, head: true }, cwd, deviceRepository);
+    expect(head).toMatchObject({ head: true, size: totalSize, isPdf: true });
+    expect((head as { etag?: string }).etag).toMatch(/^W\/"12582912-\d+"$/);
+
+    const chunk = await deviceFile(
+      { ...query, cwd, range: { start: 0, end: 8 } },
+      cwd,
+      deviceRepository,
+    );
+    expect(chunk).toMatchObject({
+      size: totalSize,
+      start: 0,
+      end: 8,
+      isPdf: true,
+      raw: header.toString("base64"),
+    });
+
+    const oob = await deviceFile(
+      { ...query, cwd, range: { start: totalSize, end: totalSize + 10 } },
+      cwd,
+      deviceRepository,
+    );
+    expect(oob).toMatchObject({ rangeUnsatisfiable: true, size: totalSize, isPdf: true });
+  } finally {
+    await rm(cwd, { recursive: true, force: true });
+  }
+});

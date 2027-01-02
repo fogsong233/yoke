@@ -1,10 +1,18 @@
 import { t as uiText } from "../../i18n/runtime";
 import { pluginCompletions, pluginCommandText } from "yoke-wire/protocol/plugin";
+import { formatPdfAskSnippet } from "yoke-wire/protocol/pdf-study";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { extractImageFiles, installMacCtrlClipboard } from "../../chat/clipboard";
 import { isImeKeyEvent, type ImeKeyEventLike } from "../../chat/ime";
 import { installMacTextKeys } from "../../chat/textKeys";
 import type { CodeQuote } from "../../panels/FilesPanel";
+import type { PdfAskPayload } from "../../panels/PdfReader";
+import {
+  bindPendingPdfMarkers,
+  clearPendingPdfAsks,
+  commitPendingPdfAsks,
+  queuePendingPdfAsk,
+} from "../../panels/pdfStudyStore";
 import { imageCandidate, uploadImage } from "../../state/uploadImage";
 import type { AgentInfo, Message, MessageDelivery } from "../../state/useServer";
 import { agentQueues } from "../../workspace/agents";
@@ -132,6 +140,7 @@ export function useComposerController(
   const saveText = useCallback(
     (value: string) => {
       if (!activeWsId) return;
+      if (!value.trim()) clearPendingPdfAsks(activeWsId);
       if (inputMapRef.current.get(activeWsId) !== value) {
         inputMapRef.current.set(activeWsId, value);
         refreshText((version) => version + 1);
@@ -228,6 +237,35 @@ export function useComposerController(
     },
     [currentText, setText, revealDraft],
   );
+  const askPdf = useCallback(
+    (payload: PdfAskPayload, closeDock = false) => {
+      const ws = activeWsRef.current;
+      if (!ws) return;
+      const cwd = ws.cwd;
+      const rel =
+        cwd && payload.path.startsWith(`${cwd}/`)
+          ? payload.path.slice(cwd.length + 1)
+          : payload.path;
+      const snippet = formatPdfAskSnippet(rel, payload.page, undefined, payload.quote);
+      queuePendingPdfAsk(ws.id, {
+        id: crypto.randomUUID(),
+        docKey: payload.docKey,
+        page: payload.page,
+        yRatio: payload.yRatio,
+        quote: payload.quote,
+        snippet,
+        createdAt: Date.now(),
+      });
+      const draft = currentText();
+      setText(draft.trim() ? `${draft.trimEnd()}\n\n${snippet}` : snippet);
+      revealDraft(false, closeDock);
+    },
+    [currentText, setText, revealDraft],
+  );
+  useEffect(() => {
+    if (!activeWs?.id || !activeWs.messages.length) return;
+    bindPendingPdfMarkers(activeWs.id, activeWs.messages);
+  }, [activeWs?.id, activeWs?.messages]);
   const askLead = useCallback(
     (objectiveId: string, lead = boardLead) => {
       if (!lead) return;
@@ -363,6 +401,7 @@ export function useComposerController(
         markSending(ws.id);
       }
       if (!sent) return false;
+      commitPendingPdfAsks(ws.id, text);
       const el = textareaRef.current;
       const active = activeWsIdRef.current === ws.id;
       if (active && el && el.value !== raw && inputMapRef.current.snapshot(ws.id) === draft)
@@ -437,6 +476,7 @@ export function useComposerController(
     pasteImages,
     removePendingImage,
     askAbout,
+    askPdf,
     askLead,
     mentionQuery: mention?.query ?? null,
     mentionIdx,

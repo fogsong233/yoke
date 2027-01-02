@@ -2,6 +2,8 @@ import { useDisplay } from "../ui/colorMode";
 import { lineHeight } from "../ui/appearance";
 import { t as uiText, useLocale } from "../i18n";
 import {
+  Suspense,
+  lazy,
   useCallback,
   useContext,
   useEffect,
@@ -14,7 +16,9 @@ import {
   type ReactNode,
 } from "react";
 import type { ShareTarget } from "yoke-wire/protocol/shares";
-import { RAW_LIMIT } from "yoke-wire/protocol/files";
+import { PDF_RAW_LIMIT, RAW_LIMIT } from "yoke-wire/protocol/files";
+import { normalizePdfDocKey } from "yoke-wire/protocol/pdf-study";
+import type { PdfAskPayload } from "../panels/PdfReader";
 import { copyText } from "../chat/clipboard";
 import { FileOpenContext, fileTarget, linkFileRef, type FileRef } from "../chat/fileRef";
 import { MdBlock, ProsePathContext } from "../chat/markdown";
@@ -163,6 +167,8 @@ export function FileExplorer({
   sequence,
   onOpen,
   onAsk,
+  onAskPdf,
+  onJumpToMessage,
   onNotify,
   previewOnly = false,
 }: {
@@ -176,6 +182,8 @@ export function FileExplorer({
   sequence?: string;
   onOpen: (ref: FileRef, owner?: string) => void;
   onAsk?: Quote;
+  onAskPdf?: (payload: PdfAskPayload) => void;
+  onJumpToMessage?: (workspaceId: string, messageId: string) => void;
   onNotify: (message: string) => void;
   previewOnly?: boolean;
 }) {
@@ -216,7 +224,15 @@ export function FileExplorer({
     /\.pdf$/i.test(path) &&
     (view.kind === "binary" ||
       (view.kind === "text" && view.content.slice(0, 1024).includes("%PDF-")));
+  const pdfStreamUrl = isPdf && view.size <= PDF_RAW_LIMIT ? fileUrl(query, path, true) : undefined;
   const rawPdfUrl = isPdf && view.size < RAW_LIMIT ? fileUrl(query, path, true) : undefined;
+  const pdfDocKey = isPdf
+    ? normalizePdfDocKey({
+        hostId,
+        scope: typeof owner === "string" ? owner : `share:${owner.device}:${owner.share}`,
+        path,
+      })
+    : undefined;
   const canGoUp = path !== parent && (!shared || path !== ".");
   const treePath = relativeTo(base, path) !== undefined ? path : base;
   const changes = useResource<Changes>(
@@ -374,8 +390,20 @@ export function FileExplorer({
                   </p>
                 ))}
               {isPdf &&
-                (rawPdfUrl ? (
-                  <PdfFile key={path} src={rawPdfUrl} title={nameOf(path)} />
+                (pdfStreamUrl && pdfDocKey ? (
+                  <Suspense fallback={<p className="file-note">{uiText("pdfLoading")}</p>}>
+                    <LazyPdfReader
+                      key={pdfDocKey}
+                      src={pdfStreamUrl}
+                      docKey={pdfDocKey}
+                      path={path}
+                      title={nameOf(path)}
+                      targetPage={target.line}
+                      onAskPdf={onAskPdf}
+                      onJumpToMessage={onJumpToMessage}
+                      onNotify={onNotify}
+                    />
+                  </Suspense>
                 ) : (
                   <p className="file-note">
                     {uiText("pdf") + " "}
@@ -567,13 +595,9 @@ function ImageFile({ src, path }: { src: string; path: string }) {
   return <ImagePreview src={src} path={path} />;
 }
 
-function PdfFile({ src, title }: { src: string; title: string }) {
-  return (
-    <div className="file-pdf">
-      <iframe className="file-pdf-frame" src={src} title={title} />
-    </div>
-  );
-}
+const LazyPdfReader = lazy(() =>
+  import("../panels/PdfReader").then((module) => ({ default: module.PdfReader })),
+);
 
 function useLineSelection(content: string) {
   const reading = useContext(ReadingContext);

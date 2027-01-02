@@ -574,4 +574,70 @@ describe("file previews", () => {
     expect(view.truncated).toBe(true);
     expect(view.entries[0]).toMatchObject({ name: "zz-sub", dir: true });
   });
+
+  it("supports HEAD, Range 206, If-None-Match 304, and 416 for large PDFs", async () => {
+    const pdf = path.join(dir, "study.pdf");
+    const content = Buffer.alloc(11 * 1024 * 1024, 0x20);
+    Buffer.from("%PDF-1.7\nhello").copy(content, 0);
+    Buffer.from("tail-bytes").copy(content, content.length - 10);
+    fs.writeFileSync(pdf, content);
+
+    const request = (method: string, headers: Record<string, string> = {}) =>
+      new Promise<{ status: number; headers: http.IncomingHttpHeaders; body: Buffer }>(
+        (resolve, reject) => {
+          const req = http.request(
+            {
+              method,
+              host: "127.0.0.1",
+              port,
+              path: `/api/file/raw?path=${encodeURIComponent(pdf)}`,
+              headers: { Cookie: cookie, ...headers },
+            },
+            (res) => {
+              const chunks: Buffer[] = [];
+              res.on("data", (chunk: Buffer) => chunks.push(chunk));
+              res.on("end", () =>
+                resolve({
+                  status: res.statusCode ?? 0,
+                  headers: res.headers,
+                  body: Buffer.concat(chunks),
+                }),
+              );
+            },
+          );
+          req.on("error", reject);
+          req.end();
+        },
+      );
+
+    // Un-ranged GET still enforces RAW_LIMIT for non-ranged legacy consumers.
+    expect((await request("GET")).status).toBe(413);
+
+    const head = await request("HEAD");
+    expect(head.status).toBe(200);
+    expect(head.headers["accept-ranges"]).toBe("bytes");
+    expect(head.headers["content-type"]).toBe("application/pdf");
+    expect(head.headers["x-file-size"]).toBe(String(content.length));
+    const etag = head.headers.etag;
+    expect(typeof etag).toBe("string");
+
+    const notModified = await request("GET", { "If-None-Match": etag! });
+    expect(notModified.status).toBe(304);
+
+    const first = await request("GET", { Range: "bytes=0-13" });
+    expect(first.status).toBe(206);
+    expect(first.headers["content-range"]).toBe(`bytes 0-13/${content.length}`);
+    expect(first.body.toString("utf8")).toBe("%PDF-1.7\nhello");
+
+    const suffix = await request("GET", { Range: "bytes=-10" });
+    expect(suffix.status).toBe(206);
+    expect(suffix.headers["content-range"]).toBe(
+      `bytes ${content.length - 10}-${content.length - 1}/${content.length}`,
+    );
+    expect(suffix.body.toString("utf8")).toBe("tail-bytes");
+
+    const oob = await request("GET", { Range: `bytes=${content.length}-` });
+    expect(oob.status).toBe(416);
+    expect(oob.headers["content-range"]).toBe(`bytes */${content.length}`);
+  });
 });

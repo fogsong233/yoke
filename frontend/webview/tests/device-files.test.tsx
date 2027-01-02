@@ -98,9 +98,9 @@ describe("FilesPanel over a device share", () => {
         kind: "dir",
         path: "docs",
         truncated: false,
-        entries: [{ name: "book.pdf", dir: false, size: 24 * MiB }],
+        entries: [{ name: "book.pdf", dir: false, size: 300 * MiB }],
       },
-      "docs/book.pdf": { kind: "binary", path: "docs/book.pdf", size: 24 * MiB },
+      "docs/book.pdf": { kind: "binary", path: "docs/book.pdf", size: 300 * MiB },
     };
     const { container } = open();
     await waitFor(() => expect(container.querySelector(".dir-view")).not.toBeNull());
@@ -113,7 +113,7 @@ describe("FilesPanel over a device share", () => {
     expect(paths()).toEqual([".", "docs"]);
     fireEvent.click(container.querySelector(".dir-entry")!);
     await waitFor(() =>
-      expect(container.textContent).toContain("PDF · 24.0 MB · Download to view"),
+      expect(container.textContent).toContain("PDF · 300.0 MB · Download to view"),
     );
     expect(paths()).toEqual([".", "docs", "docs/book.pdf"]);
     expect(calls.every((c) => !c.url.includes("ws="))).toBe(true);
@@ -139,7 +139,7 @@ describe("FilesPanel over a device share", () => {
     await waitFor(() => expect(paths().at(-1)).toBe("."));
   });
 
-  it("downloads a 24 MiB file through a device-scoped transfer", async () => {
+  it("downloads a 300 MiB PDF through a device-scoped transfer", async () => {
     views = {
       ".": {
         kind: "dir",
@@ -151,9 +151,9 @@ describe("FilesPanel over a device share", () => {
         kind: "dir",
         path: "docs",
         truncated: false,
-        entries: [{ name: "book.pdf", dir: false, size: 24 * MiB }],
+        entries: [{ name: "book.pdf", dir: false, size: 300 * MiB }],
       },
-      "docs/book.pdf": { kind: "binary", path: "docs/book.pdf", size: 24 * MiB },
+      "docs/book.pdf": { kind: "binary", path: "docs/book.pdf", size: 300 * MiB },
     };
     vi.stubGlobal("RTCPeerConnection", class {});
     transferReply = () => Response.json({ error: "read-only share" }, { status: 400 });
@@ -167,7 +167,7 @@ describe("FilesPanel over a device share", () => {
     );
     fireEvent.click(container.querySelector(".dir-entry")!);
     await waitFor(() =>
-      expect(container.textContent).toContain("PDF · 24.0 MB · Download to view"),
+      expect(container.textContent).toContain("PDF · 300.0 MB · Download to view"),
     );
     fireEvent.click(await findByRole("button", { name: "Download" }));
     expect((await findByRole("alert")).textContent).toContain("read-only share");

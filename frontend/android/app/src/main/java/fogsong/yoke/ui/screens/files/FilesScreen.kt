@@ -470,8 +470,25 @@ internal fun FilesScreen(
             when {
                 loadingFile -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator(color = bloom.accent) }
                 isPdfPath && pdfError != null -> FileReadFailure(pdfError, viewModel::refresh)
+                isPdfPath && rawFileUrl != null -> PdfViewerPane(
+                    pdfUrl = rawFileUrl,
+                    docKey = fogsong.yoke.data.cache.PdfStudyProtocol.docKey(
+                        hostId = null,
+                        scope = shared?.let { "share:${it.target.device}:${it.target.folder.id}" } ?: rootId,
+                        path = currentPath,
+                    ),
+                    path = currentPath,
+                    client = client,
+                    modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
+                )
                 isPdfPath && pdfBytes != null -> PdfViewerPane(
                     pdfBytes = pdfBytes,
+                    docKey = fogsong.yoke.data.cache.PdfStudyProtocol.docKey(
+                        hostId = null,
+                        scope = shared?.let { "share:${it.target.device}:${it.target.folder.id}" } ?: rootId,
+                        path = currentPath,
+                    ),
+                    path = currentPath,
                     modifier = Modifier.fillMaxSize().padding(horizontal = 12.dp),
                 )
                 res?.error != null -> FileReadFailure(

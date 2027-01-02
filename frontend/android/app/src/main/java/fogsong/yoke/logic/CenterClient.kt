@@ -2049,6 +2049,8 @@ internal class CenterClient(
     fun rawFileUrl(workspaceId: String, path: String, isProject: Boolean = false, shared: SharedFile? = null): String? =
         api.rawFileUrl(workspaceId, path, isProject, shared)
 
+    fun pdfChunkSession(url: String) = api.pdfChunkSession(url)
+
     fun peekCachedPdf(url: String): ByteArray? = contentCache.peekPdf(url)?.value
 
     suspend fun fetchRawBytes(url: String, maxBytes: Int = 24 * 1024 * 1024, forceRefresh: Boolean = false): Result<ByteArray> {

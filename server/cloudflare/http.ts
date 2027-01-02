@@ -12,8 +12,8 @@ import { browserAccess, type BrowserSession } from "../core/transport/browser-ac
 import { peerClientHeader, surfacePeerHeader } from "yoke-wire/transport/pool-signal";
 import { DeviceUnavailable } from "yoke-wire/protocol/channel";
 import type { RemoteHost } from "../core/remote";
-import { requestFile } from "../core/transfer/files";
-import type { FileQuery } from "yoke-wire/protocol/files";
+import { requestFile, etagMatches, parseRangeRequestHeader } from "../core/transfer/files";
+import { isPdfBytes, parseByteRange, type FileQuery } from "yoke-wire/protocol/files";
 import { isValidNodeId } from "./auth";
 
 declare const Response: typeof ResponseClass;
@@ -47,6 +47,8 @@ interface Resources {
 }
 
 const noCache = { "Cache-Control": "private, no-store", "X-Content-Type-Options": "nosniff" };
+const exposedRangeHeaders =
+  "Accept-Ranges, Content-Range, Content-Length, ETag, X-File-Size, X-File-Mtime";
 const contentTypes: Record<string, string> = {
   ".png": "image/png",
   ".jpg": "image/jpeg",
@@ -58,43 +60,87 @@ const contentTypes: Record<string, string> = {
   ".svg": "image/svg+xml",
 };
 
-function isPdfBytes(bytes: Uint8Array): boolean {
-  const limit = Math.min(bytes.length, 1024) - 5;
-  for (let i = 0; i <= limit; i++) {
-    if (
-      bytes[i] === 0x25 &&
-      bytes[i + 1] === 0x50 &&
-      bytes[i + 2] === 0x44 &&
-      bytes[i + 3] === 0x46 &&
-      bytes[i + 4] === 0x2d
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
-export function binary(bytes: Uint8Array, name: string) {
+export function binary(
+  bytes: Uint8Array,
+  name: string,
+  opts?: {
+    isHead?: boolean;
+    rangeHeader?: string | null;
+    ifNoneMatch?: string | null;
+    etag?: string;
+    size?: number;
+    mtimeMs?: number;
+    start?: number;
+    end?: number;
+    isPdf?: boolean;
+  },
+) {
   const ext = path.win32.extname(name).toLowerCase();
-  if (ext === ".pdf" && isPdfBytes(bytes)) {
-    const fileName = encodeURIComponent(path.win32.basename(name) || "document.pdf");
-    return new Response(bytes, {
-      headers: {
-        ...noCache,
+  const totalSize = opts?.size ?? bytes.byteLength;
+  const baseHeaders: Record<string, string> = {
+    ...noCache,
+    "Accept-Ranges": "bytes",
+    "Access-Control-Expose-Headers": exposedRangeHeaders,
+    "X-File-Size": String(totalSize),
+    ...(opts?.etag ? { ETag: opts.etag } : {}),
+    ...(opts?.mtimeMs !== undefined ? { "X-File-Mtime": String(opts.mtimeMs) } : {}),
+  };
+  if (etagMatches(opts?.ifNoneMatch, opts?.etag)) {
+    return new Response(null, { status: 304, headers: baseHeaders });
+  }
+  const validPdf = ext === ".pdf" && (opts?.isPdf ?? isPdfBytes(bytes));
+  const typeHeaders: Record<string, string> = validPdf
+    ? {
         "Content-Type": "application/pdf",
-        "Content-Disposition": `inline; filename*=UTF-8''${fileName}`,
+        "Content-Disposition": `inline; filename*=UTF-8''${encodeURIComponent(path.win32.basename(name) || "document.pdf")}`,
         // A sandboxed PDF cannot render in Chromium/Firefox; magic-byte check + nosniff
         // prevents HTML masquerading as PDF while frame-ancestors blocks clickjacking.
         "Content-Security-Policy": "frame-ancestors 'self'",
+      }
+    : {
+        "Content-Type": contentTypes[ext] ?? "application/octet-stream",
+        "Content-Security-Policy": "default-src 'none'; sandbox",
+      };
+  if (opts?.isHead) {
+    return new Response(null, {
+      status: 200,
+      headers: { ...baseHeaders, ...typeHeaders, "Content-Length": String(totalSize) },
+    });
+  }
+  if (opts?.start !== undefined && opts?.end !== undefined && opts?.size !== undefined) {
+    return new Response(bytes, {
+      status: 206,
+      headers: {
+        ...baseHeaders,
+        ...typeHeaders,
+        "Content-Range": `bytes ${opts.start}-${opts.end}/${opts.size}`,
+        "Content-Length": String(bytes.byteLength),
       },
     });
   }
+  if (opts?.rangeHeader) {
+    const sliced = parseByteRange(opts.rangeHeader, bytes.byteLength);
+    if (sliced === "unsatisfiable") {
+      return new Response(null, {
+        status: 416,
+        headers: { ...baseHeaders, "Content-Range": `bytes */${bytes.byteLength}` },
+      });
+    }
+    if (sliced) {
+      const chunk = bytes.subarray(sliced.start, sliced.end + 1);
+      return new Response(chunk, {
+        status: 206,
+        headers: {
+          ...baseHeaders,
+          ...typeHeaders,
+          "Content-Range": `bytes ${sliced.start}-${sliced.end}/${bytes.byteLength}`,
+          "Content-Length": String(chunk.byteLength),
+        },
+      });
+    }
+  }
   return new Response(bytes, {
-    headers: {
-      ...noCache,
-      "Content-Type": contentTypes[ext] ?? "application/octet-stream",
-      "Content-Security-Policy": "default-src 'none'; sandbox",
-    },
+    headers: { ...baseHeaders, ...typeHeaders },
   });
 }
 export function json(body: unknown, status = 200) {
@@ -295,12 +341,15 @@ export async function resources(
     if (op === "/api/open") return await openEditor(request, panel);
     if (!["/api/file", "/api/file/raw", "/api/diff", "/api/diff/file"].includes(op))
       return json({ error: "Unknown endpoint" }, 404);
+    const isHead = request.method === "HEAD";
+    const rangeHeader = request.headers.get("range");
+    const ifNoneMatch = request.headers.get("if-none-match");
     if (shareRequest(url)) {
-      if (!session || !peers || request.method !== "GET")
+      if (!session || !peers || (request.method !== "GET" && !(isHead && op === "/api/file/raw")))
         return json({ error: "Shared file unavailable." }, 403);
       const response = await peers.preview(url, session);
       return "bytes" in response && response.bytes
-        ? binary(response.bytes, response.name)
+        ? binary(response.bytes, response.name, { isHead, rangeHeader, ifNoneMatch })
         : json(response.body, response.status);
     }
     const query = Object.fromEntries(url.searchParams),
@@ -318,7 +367,20 @@ export async function resources(
     }
     if (!location.cwd) return json({ error: "Unknown workspace or project" }, 404);
     const host = device(panel, location.hostId);
-    const payload: FileQuery = { op, project, cwd: location.cwd, base: location.base, query };
+    const rawOp = op === "/api/file/raw";
+    const parsedRange = rawOp ? parseRangeRequestHeader(rangeHeader) : null;
+    const payload: FileQuery = {
+      op,
+      project,
+      cwd: location.cwd,
+      base: location.base,
+      query,
+      ...(rawOp && isHead && { head: true }),
+      ...(rawOp && !isHead && parsedRange?.kind === "range"
+        ? { range: { start: parsedRange.start, end: parsedRange.end } }
+        : {}),
+      ...(rawOp && !isHead && parsedRange?.kind === "suffix" ? { head: true } : {}),
+    };
     let result = await requestFile(host, payload);
     if (result.missing && shared && !project) {
       const data = await note();
@@ -333,9 +395,68 @@ export async function resources(
     }
     if (result.missing)
       return json({ error: "File not found", candidates: result.candidates }, 404);
+    if (
+      rawOp &&
+      !isHead &&
+      parsedRange?.kind === "suffix" &&
+      result.head &&
+      result.size !== undefined
+    ) {
+      const sliced = parseByteRange(rangeHeader, result.size);
+      if (sliced === "unsatisfiable") {
+        return new Response(null, {
+          status: 416,
+          headers: {
+            ...noCache,
+            "Accept-Ranges": "bytes",
+            "Access-Control-Expose-Headers": exposedRangeHeaders,
+            "Content-Range": `bytes */${result.size}`,
+          },
+        });
+      }
+      if (sliced) {
+        result = await requestFile(host, {
+          ...payload,
+          head: undefined,
+          range: sliced,
+          query: { ...query, path: ref },
+        });
+      }
+    }
     if (op.endsWith("/raw")) {
+      if (result.rangeUnsatisfiable && result.size !== undefined) {
+        return new Response(null, {
+          status: 416,
+          headers: {
+            ...noCache,
+            "Accept-Ranges": "bytes",
+            "Access-Control-Expose-Headers": exposedRangeHeaders,
+            "Content-Range": `bytes */${result.size}`,
+          },
+        });
+      }
+      if (result.head && result.size !== undefined) {
+        return binary(new Uint8Array(0), ref, {
+          isHead: true,
+          ifNoneMatch,
+          etag: result.etag,
+          size: result.size,
+          mtimeMs: result.mtimeMs,
+          isPdf: result.isPdf,
+        });
+      }
       if (typeof result.raw !== "string") return json({ error: "Download unavailable" }, 502);
-      return binary(Buffer.from(result.raw, "base64"), ref);
+      return binary(Buffer.from(result.raw, "base64"), ref, {
+        isHead,
+        rangeHeader,
+        ifNoneMatch,
+        etag: result.etag,
+        size: result.size,
+        mtimeMs: result.mtimeMs,
+        start: result.start,
+        end: result.end,
+        isPdf: result.isPdf,
+      });
     }
     return json(result);
   } catch (e) {

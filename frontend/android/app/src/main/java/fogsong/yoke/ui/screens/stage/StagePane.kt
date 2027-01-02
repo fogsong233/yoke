@@ -132,6 +132,8 @@ internal fun StagePane(
     onOpenFileTab: (StageTab.File) -> Unit,
     onOpenFileRef: ((ref: ParsedFileRef, sourceWorkspaceId: String?) -> Unit)? = null,
     onQuoteToChat: (String) -> Unit,
+    onAskPdf: fogsong.yoke.ui.components.PdfAskCallback? = null,
+    onJumpToMessage: ((workspaceId: String, messageId: String) -> Unit)? = null,
     onSendPluginChat: suspend (String, Boolean) -> Boolean,
     onDownload: (String, String?, String, Long) -> Unit,
     pluginReplies: Flow<JSONObject> = emptyFlow(),
@@ -439,6 +441,8 @@ internal fun StagePane(
                                         )
                                     },
                                     onQuoteToChat = onQuoteToChat,
+                                    onAskPdf = onAskPdf,
+                                    onJumpToMessage = onJumpToMessage,
                                     onDownload = { url, name, size -> onDownload(url, name, activeTab.rootName, size) },
                                     onOpenFileTab = onOpenFileTab,
                                     onOpenFileRef = { ref ->
@@ -646,6 +650,8 @@ internal fun StageFileContent(
     imageLoader: ImageLoader,
     cachedVm: FilesViewModel,
     onQuoteToChat: (String) -> Unit,
+    onAskPdf: fogsong.yoke.ui.components.PdfAskCallback? = null,
+    onJumpToMessage: ((workspaceId: String, messageId: String) -> Unit)? = null,
     onDownload: (String, String?, Long) -> Unit,
     onOpenFileTab: (StageTab.File) -> Unit,
     onOpenFileRef: ((ParsedFileRef) -> Unit)? = null,
@@ -805,8 +811,31 @@ internal fun StageFileContent(
                 CircularProgressIndicator(color = bloom.accent)
             }
             ui.isPdfPath && ui.pdfError != null -> FileReadFailure(ui.pdfError.orEmpty(), cachedVm::refresh)
+            ui.isPdfPath && rawFileUrl != null -> PdfViewerPane(
+                pdfUrl = rawFileUrl,
+                docKey = fogsong.yoke.data.cache.PdfStudyProtocol.docKey(
+                    hostId = workspace?.hostId,
+                    scope = tab.shared?.let { "share:${it.target.device}:${it.target.folder.id}" } ?: tab.rootId,
+                    path = currentPath,
+                ),
+                path = currentPath,
+                client = client,
+                initialPage = effectiveLine,
+                onAskPdf = onAskPdf,
+                onJumpToMessage = onJumpToMessage,
+                modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp),
+            )
             ui.isPdfPath && ui.pdfBytes != null -> PdfViewerPane(
                 pdfBytes = ui.pdfBytes!!,
+                docKey = fogsong.yoke.data.cache.PdfStudyProtocol.docKey(
+                    hostId = workspace?.hostId,
+                    scope = tab.shared?.let { "share:${it.target.device}:${it.target.folder.id}" } ?: tab.rootId,
+                    path = currentPath,
+                ),
+                path = currentPath,
+                initialPage = effectiveLine,
+                onAskPdf = onAskPdf,
+                onJumpToMessage = onJumpToMessage,
                 modifier = Modifier.fillMaxSize().padding(horizontal = 10.dp),
             )
             res?.error != null -> FileReadFailure(

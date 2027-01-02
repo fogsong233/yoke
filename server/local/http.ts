@@ -8,9 +8,17 @@ import { peerClientHeader, surfacePeerHeader } from "yoke-wire/transport/pool-si
 import { DeviceUnavailable } from "yoke-wire/protocol/channel";
 import { webAppFrameHeaders, webAppFramePath } from "yoke-wire/protocol/web-app-frame";
 import type { Libraries } from "../core/libraries";
-import { requestFile } from "../core/transfer/files";
+import { requestFile, etagMatches, parseRangeRequestHeader } from "../core/transfer/files";
 import { installFiles } from "../core/login-brand";
-import { RAW_LIMIT, RAW_TOO_LARGE, type FileQuery } from "yoke-wire/protocol/files";
+import {
+  PDF_RAW_LIMIT,
+  RAW_LIMIT,
+  RAW_TOO_LARGE,
+  fileEtag,
+  isPdfBytes,
+  parseByteRange,
+  type FileQuery,
+} from "yoke-wire/protocol/files";
 import type { RemoteHost } from "../core/remote";
 import * as crypto from "crypto";
 import * as fs from "fs";
@@ -36,6 +44,7 @@ export interface ProjectPaths {
 const MIME: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   ".js": "application/javascript; charset=utf-8",
+  ".mjs": "application/javascript; charset=utf-8",
   ".css": "text/css; charset=utf-8",
   ".json": "application/json; charset=utf-8",
   ".webmanifest": "application/manifest+json; charset=utf-8",
@@ -53,23 +62,9 @@ const MIME: Record<string, string> = {
   ".bmp": "image/bmp",
 };
 
-function isPdfBytes(bytes: Uint8Array): boolean {
-  const limit = Math.min(bytes.length, 1024) - 5;
-  for (let i = 0; i <= limit; i++) {
-    if (
-      bytes[i] === 0x25 &&
-      bytes[i + 1] === 0x50 &&
-      bytes[i + 2] === 0x44 &&
-      bytes[i + 3] === 0x46 &&
-      bytes[i + 4] === 0x2d
-    ) {
-      return true;
-    }
-  }
-  return false;
-}
-
-const GZIP_EXTS = new Set([".js", ".css", ".html", ".json", ".svg", ".webmanifest"]);
+const GZIP_EXTS = new Set([".js", ".mjs", ".css", ".html", ".json", ".svg", ".webmanifest"]);
+const EXPOSED_RANGE_HEADERS =
+  "Accept-Ranges, Content-Range, Content-Length, ETag, X-File-Size, X-File-Mtime";
 const gzip = promisify(zlib.gzip);
 
 // Everything that is not the WebSocket: login, the app bundle, uploads,
@@ -212,10 +207,16 @@ export class HttpHandler {
         return;
       }
 
+      const isHead = req.method === "HEAD";
       if (
-        req.method === "GET" &&
+        (req.method === "GET" || (isHead && pathname === "/api/file/raw")) &&
         ["/api/file", "/api/file/raw", "/api/diff", "/api/diff/file"].includes(pathname)
       ) {
+        const rangeHeader = typeof req.headers.range === "string" ? req.headers.range : undefined;
+        const ifNoneMatch =
+          typeof req.headers["if-none-match"] === "string"
+            ? req.headers["if-none-match"]
+            : undefined;
         if (shareRequest(url)) {
           const session = this.auth.transferSession(req);
           if (!session || !this.peers || req.headers["sec-fetch-site"] === "cross-site")
@@ -226,8 +227,13 @@ export class HttpHandler {
             .then((response) => {
               if (!("bytes" in response) || !response.bytes)
                 return json(res, response.status, response.body);
+              const bytes = response.bytes;
               const ext = path.win32.extname(response.name).toLowerCase();
-              if (ext === ".pdf" && isPdfBytes(response.bytes)) {
+              const validPdf = ext === ".pdf" && isPdfBytes(bytes);
+              res.setHeader("Accept-Ranges", "bytes");
+              res.setHeader("Access-Control-Expose-Headers", EXPOSED_RANGE_HEADERS);
+              res.setHeader("X-File-Size", String(bytes.byteLength));
+              if (validPdf) {
                 const name = encodeURIComponent(
                   path.win32.basename(response.name) || "document.pdf",
                 );
@@ -243,7 +249,32 @@ export class HttpHandler {
                 res.setHeader("Content-Security-Policy", "default-src 'none'; sandbox");
               }
               res.setHeader("X-Content-Type-Options", "nosniff");
-              res.end(response.bytes);
+              if (isHead) {
+                res.setHeader("Content-Length", String(bytes.byteLength));
+                res.end();
+                return;
+              }
+              if (rangeHeader) {
+                const sliced = parseByteRange(rangeHeader, bytes.byteLength);
+                if (sliced === "unsatisfiable") {
+                  res.statusCode = 416;
+                  res.setHeader("Content-Range", `bytes */${bytes.byteLength}`);
+                  res.end();
+                  return;
+                }
+                if (sliced) {
+                  const chunk = bytes.subarray(sliced.start, sliced.end + 1);
+                  res.statusCode = 206;
+                  res.setHeader(
+                    "Content-Range",
+                    `bytes ${sliced.start}-${sliced.end}/${bytes.byteLength}`,
+                  );
+                  res.setHeader("Content-Length", String(chunk.byteLength));
+                  res.end(chunk);
+                  return;
+                }
+              }
+              res.end(bytes);
             })
             .catch(() => json(res, 500, { error: "Shared file unavailable." }));
           return;
@@ -271,6 +302,8 @@ export class HttpHandler {
         const remote = this.device?.(id, project);
         if (remote) {
           if (!cwd) return json(res, 404, { error: "Unknown workspace" });
+          const rawRemote = pathname === "/api/file/raw";
+          const parsedRange = rawRemote ? parseRangeRequestHeader(rangeHeader) : null;
           const request: FileQuery = {
             cwd,
             project,
@@ -279,6 +312,11 @@ export class HttpHandler {
             ...(pathname === "/api/diff" && {
               base: source ? source.base : this.cachedPrBaseOf(id),
             }),
+            ...(rawRemote && isHead && { head: true }),
+            ...(rawRemote && !isHead && parsedRange?.kind === "range"
+              ? { range: { start: parsedRange.start, end: parsedRange.end } }
+              : {}),
+            ...(rawRemote && !isHead && parsedRange?.kind === "suffix" ? { head: true } : {}),
           };
           const ref = input.trim().replaceAll("\\", "/");
           const projectId = source?.projectId;
@@ -299,24 +337,57 @@ export class HttpHandler {
             return;
           }
           const notes = project ? this.projectOf(id)?.notesDir : this.notesOf(id);
-          void this.remoteFile(remote, request, notes)
-            .then((found) => {
-              if ("error" in found) return json(res, 404, found);
-              if ("note" in found)
-                return this.sendFile(
-                  found.note,
-                  pathname.endsWith("/raw"),
-                  res,
-                  undefined,
-                  found.ref,
+          void (async () => {
+            let found = await this.remoteFile(remote, request, notes);
+            if (
+              !("error" in found) &&
+              !("note" in found) &&
+              rawRemote &&
+              !isHead &&
+              parsedRange?.kind === "suffix" &&
+              found.body.head &&
+              found.body.size !== undefined
+            ) {
+              const sliced = parseByteRange(rangeHeader, found.body.size);
+              if (sliced === "unsatisfiable") {
+                res.statusCode = 416;
+                res.setHeader("Accept-Ranges", "bytes");
+                res.setHeader("Content-Range", `bytes */${found.body.size}`);
+                res.setHeader("Access-Control-Expose-Headers", EXPOSED_RANGE_HEADERS);
+                res.end();
+                return;
+              }
+              if (sliced) {
+                found = await this.remoteFile(
+                  remote,
+                  { ...request, head: undefined, range: sliced },
+                  notes,
                 );
-              const { body } = found;
-              const resolvedName = found.ref ?? input;
-              res.setHeader("Cache-Control", "no-store");
-              if (!pathname.endsWith("/raw")) return json(res, 200, body);
-              const ext = path.win32.extname(resolvedName).toLowerCase();
-              const rawBytes = Buffer.from(body.raw ?? "", "base64");
-              if (ext === ".pdf" && isPdfBytes(rawBytes)) {
+              }
+            }
+            if ("error" in found) return json(res, 404, found);
+            if ("note" in found)
+              return this.sendFile(
+                found.note,
+                pathname.endsWith("/raw"),
+                res,
+                undefined,
+                found.ref,
+                { isHead, rangeHeader, ifNoneMatch },
+              );
+            const { body } = found;
+            const resolvedName = found.ref ?? input;
+            res.setHeader("Cache-Control", "no-store");
+            if (!pathname.endsWith("/raw")) return json(res, 200, body);
+            const ext = path.win32.extname(resolvedName).toLowerCase();
+            res.setHeader("Accept-Ranges", "bytes");
+            res.setHeader("Access-Control-Expose-Headers", EXPOSED_RANGE_HEADERS);
+            res.setHeader("X-Content-Type-Options", "nosniff");
+            if (body.etag) res.setHeader("ETag", body.etag);
+            if (body.size !== undefined) res.setHeader("X-File-Size", String(body.size));
+            if (body.mtimeMs !== undefined) res.setHeader("X-File-Mtime", String(body.mtimeMs));
+            const setRawType = (validPdf: boolean) => {
+              if (validPdf) {
                 const name = encodeURIComponent(
                   path.win32.basename(resolvedName) || "document.pdf",
                 );
@@ -332,22 +403,85 @@ export class HttpHandler {
                 );
                 res.setHeader("Content-Security-Policy", "sandbox");
               }
-              res.setHeader("X-Content-Type-Options", "nosniff");
+            };
+            if (etagMatches(ifNoneMatch, body.etag)) {
+              res.statusCode = 304;
+              res.end();
+              return;
+            }
+            if (body.rangeUnsatisfiable && body.size !== undefined) {
+              res.statusCode = 416;
+              res.setHeader("Content-Range", `bytes */${body.size}`);
+              res.end();
+              return;
+            }
+            if (body.head && body.size !== undefined) {
+              setRawType(Boolean(body.isPdf));
+              res.setHeader("Content-Length", String(body.size));
+              res.end();
+              return;
+            }
+            const rawBytes = Buffer.from(body.raw ?? "", "base64");
+            if (body.start !== undefined && body.end !== undefined && body.size !== undefined) {
+              setRawType(Boolean(body.isPdf));
+              res.statusCode = 206;
+              res.setHeader("Content-Range", `bytes ${body.start}-${body.end}/${body.size}`);
+              res.setHeader("Content-Length", String(rawBytes.byteLength));
               res.end(rawBytes);
-            })
-            .catch((e: unknown) => {
-              if (e instanceof DeviceUnavailable) return json(res, e.status, { error: e.message });
-              if (e instanceof TransferFailure && e.code === "raw_too_large")
-                return json(res, 413, { code: e.code, error: e.message });
-              return json(res, remote.connected ? 404 : 503, {
-                error: remote.connected ? "File unavailable" : "Device offline",
-              });
+              return;
+            }
+            const validPdf = ext === ".pdf" && isPdfBytes(rawBytes);
+            setRawType(validPdf);
+            if (!body.size) res.setHeader("X-File-Size", String(rawBytes.byteLength));
+            if (isHead) {
+              res.setHeader("Content-Length", String(rawBytes.byteLength));
+              res.end();
+              return;
+            }
+            if (rangeHeader) {
+              const sliced = parseByteRange(rangeHeader, rawBytes.byteLength);
+              if (sliced === "unsatisfiable") {
+                res.statusCode = 416;
+                res.setHeader("Content-Range", `bytes */${rawBytes.byteLength}`);
+                res.end();
+                return;
+              }
+              if (sliced) {
+                const chunk = rawBytes.subarray(sliced.start, sliced.end + 1);
+                res.statusCode = 206;
+                res.setHeader(
+                  "Content-Range",
+                  `bytes ${sliced.start}-${sliced.end}/${rawBytes.byteLength}`,
+                );
+                res.setHeader("Content-Length", String(chunk.byteLength));
+                res.end(chunk);
+                return;
+              }
+            }
+            res.end(rawBytes);
+          })().catch((e: unknown) => {
+            if (e instanceof DeviceUnavailable) return json(res, e.status, { error: e.message });
+            if (e instanceof TransferFailure && e.code === "raw_too_large")
+              return json(res, 413, { code: e.code, error: e.message });
+            return json(res, remote.connected ? 404 : 503, {
+              error: remote.connected ? "File unavailable" : "Device offline",
             });
+          });
           return;
         }
       }
-      if (req.method === "GET" && (pathname === "/api/file" || pathname === "/api/file/raw")) {
-        this.handleFile(url, pathname === "/api/file/raw", res);
+      if (
+        (req.method === "GET" || (isHead && pathname === "/api/file/raw")) &&
+        (pathname === "/api/file" || pathname === "/api/file/raw")
+      ) {
+        this.handleFile(url, pathname === "/api/file/raw", res, {
+          isHead,
+          rangeHeader: typeof req.headers.range === "string" ? req.headers.range : undefined,
+          ifNoneMatch:
+            typeof req.headers["if-none-match"] === "string"
+              ? req.headers["if-none-match"]
+              : undefined,
+        });
         return;
       }
 
@@ -502,12 +636,17 @@ export class HttpHandler {
     };
   }
 
-  private handleFile(url: URL, raw: boolean, res: http.ServerResponse): void {
+  private handleFile(
+    url: URL,
+    raw: boolean,
+    res: http.ServerResponse,
+    opts?: { isHead?: boolean; rangeHeader?: string; ifNoneMatch?: string },
+  ): void {
     const input = url.searchParams.get("path") ?? "";
     const project = url.searchParams.get("project");
     if (project === null) {
       this.workspaceFile(url.searchParams.get("ws") ?? "", input).then(
-        (found) => this.sendFile(found.abs, raw, res, found.candidates, found.ref),
+        (found) => this.sendFile(found.abs, raw, res, found.candidates, found.ref, opts),
         (e: unknown) => json(res, 500, { error: e instanceof Error ? e.message : String(e) }),
       );
       return;
@@ -516,7 +655,7 @@ export class HttpHandler {
       (found) =>
         "status" in found
           ? json(res, found.status, { error: found.error })
-          : this.sendFile(found.abs, raw, res, found.candidates, found.ref),
+          : this.sendFile(found.abs, raw, res, found.candidates, found.ref, opts),
       (e: unknown) => json(res, 500, { error: e instanceof Error ? e.message : String(e) }),
     );
   }
@@ -561,6 +700,7 @@ export class HttpHandler {
     res: http.ServerResponse,
     candidates?: string[],
     ref?: string,
+    opts?: { isHead?: boolean; rangeHeader?: string; ifNoneMatch?: string },
   ): void {
     const fail = (e: unknown) => {
       const code = (e as NodeJS.ErrnoException).code;
@@ -581,7 +721,7 @@ export class HttpHandler {
       );
     };
     if (raw) {
-      this.sendRaw(abs, res, fail);
+      this.sendRaw(abs, res, fail, opts);
       return;
     }
     readFileView(abs).then((view) => {
@@ -710,11 +850,40 @@ export class HttpHandler {
 
   // Headers go out only once the file is open, so an unreadable file is
   // still an error response; a cancelled download closes the file.
-  private sendRaw(abs: string, res: http.ServerResponse, fail: (e: unknown) => void): void {
+  private sendRaw(
+    abs: string,
+    res: http.ServerResponse,
+    fail: (e: unknown) => void,
+    opts?: { isHead?: boolean; rangeHeader?: string; ifNoneMatch?: string },
+  ): void {
     fs.promises.stat(abs).then(async (stat) => {
       if (!stat.isFile()) return fail(new NotRegularFile());
-      if (stat.size >= RAW_LIMIT)
+      const isHead = Boolean(opts?.isHead);
+      const rangeHeader = opts?.rangeHeader;
+      const mtimeMs = Math.trunc(stat.mtimeMs);
+      const etag = fileEtag(stat.size, mtimeMs);
+      if (etagMatches(opts?.ifNoneMatch, etag)) {
+        res.setHeader("Accept-Ranges", "bytes");
+        res.setHeader("ETag", etag);
+        res.setHeader("X-File-Size", String(stat.size));
+        res.setHeader("X-File-Mtime", String(mtimeMs));
+        res.setHeader("Access-Control-Expose-Headers", EXPOSED_RANGE_HEADERS);
+        res.setHeader("X-Content-Type-Options", "nosniff");
+        res.setHeader("Cache-Control", "no-store");
+        res.statusCode = 304;
+        res.end();
+        return;
+      }
+      const maxLimit = isHead || rangeHeader ? PDF_RAW_LIMIT : RAW_LIMIT;
+      if (isHead || rangeHeader ? stat.size > maxLimit : stat.size >= maxLimit)
         return json(res, 413, { code: "raw_too_large", error: RAW_TOO_LARGE });
+      res.setHeader("Accept-Ranges", "bytes");
+      res.setHeader("ETag", etag);
+      res.setHeader("X-File-Size", String(stat.size));
+      res.setHeader("X-File-Mtime", String(mtimeMs));
+      res.setHeader("Access-Control-Expose-Headers", EXPOSED_RANGE_HEADERS);
+      res.setHeader("X-Content-Type-Options", "nosniff");
+      res.setHeader("Cache-Control", "no-store");
       const ext = path.extname(abs).toLowerCase();
       const validPdf =
         ext === ".pdf" &&
@@ -730,11 +899,7 @@ export class HttpHandler {
             }
           })
           .catch(() => false));
-      const stream = fs.createReadStream(abs, { end: Math.max(0, stat.size - 1) });
-      stream.once("error", (e) => {
-        if (!res.headersSent) fail(e);
-      });
-      stream.once("open", () => {
+      const setTypeHeaders = () => {
         if (validPdf) {
           res.setHeader("Content-Type", "application/pdf");
           res.setHeader("Content-Security-Policy", "frame-ancestors 'self'");
@@ -747,10 +912,38 @@ export class HttpHandler {
           // sandboxed PDF would not render at all.
           res.setHeader("Content-Security-Policy", "sandbox");
         }
-        res.setHeader("X-Content-Type-Options", "nosniff");
-        res.setHeader("Cache-Control", "no-store");
         const name = encodeURIComponent(path.basename(abs));
         res.setHeader("Content-Disposition", `inline; filename*=UTF-8''${name}`);
+      };
+      if (isHead) {
+        setTypeHeaders();
+        res.setHeader("Content-Length", String(stat.size));
+        res.end();
+        return;
+      }
+      const sliced = rangeHeader ? parseByteRange(rangeHeader, stat.size) : null;
+      if (sliced === "unsatisfiable") {
+        res.statusCode = 416;
+        res.setHeader("Content-Range", `bytes */${stat.size}`);
+        res.end();
+        return;
+      }
+      const start = sliced ? sliced.start : 0;
+      const end = sliced ? sliced.end : Math.max(0, stat.size - 1);
+      const stream =
+        stat.size === 0
+          ? fs.createReadStream(abs, { start: 0, end: 0 })
+          : fs.createReadStream(abs, { start, end });
+      stream.once("error", (e) => {
+        if (!res.headersSent) fail(e);
+      });
+      stream.once("open", () => {
+        setTypeHeaders();
+        if (sliced) {
+          res.statusCode = 206;
+          res.setHeader("Content-Range", `bytes ${start}-${end}/${stat.size}`);
+          res.setHeader("Content-Length", String(end - start + 1));
+        }
         pipeline(stream, res, () => {});
       });
     }, fail);

@@ -270,7 +270,8 @@ describe("FilesPanel", () => {
         content: "%PDF-1.4\n%%EOF\n",
         truncated: false,
       },
-      "huge.pdf": { kind: "binary", path: "/w/huge.pdf", size: 12 * 1024 * 1024 },
+      "stream.pdf": { kind: "binary", path: "/w/stream.pdf", size: 12 * 1024 * 1024 },
+      "huge.pdf": { kind: "binary", path: "/w/huge.pdf", size: 260 * 1024 * 1024 },
       "b.bin": { kind: "binary", path: "/w/b.bin", size: 3000 },
     };
     const img = open("p.png");
@@ -280,21 +281,20 @@ describe("FilesPanel", () => {
     );
     img.unmount();
     const pdf = open("doc.pdf");
-    await waitFor(() =>
-      expect(pdf.container.querySelector("iframe.file-pdf-frame")).not.toBeNull(),
-    );
-    expect(pdf.container.querySelector("iframe.file-pdf-frame")!.getAttribute("src")).toBe(
+    await waitFor(() => expect(pdf.container.querySelector(".pdf-reader")).not.toBeNull());
+    expect(pdf.container.querySelector(".pdf-reader")!.getAttribute("data-pdf-src")).toBe(
       "api/file/raw?ws=w1&path=%2Fw%2Fdoc.pdf",
     );
     pdf.unmount();
     const asciiPdf = open("ascii.pdf");
-    await waitFor(() =>
-      expect(asciiPdf.container.querySelector("iframe.file-pdf-frame")).not.toBeNull(),
-    );
+    await waitFor(() => expect(asciiPdf.container.querySelector(".pdf-reader")).not.toBeNull());
     asciiPdf.unmount();
+    const streamPdf = open("stream.pdf");
+    await waitFor(() => expect(streamPdf.container.querySelector(".pdf-reader")).not.toBeNull());
+    streamPdf.unmount();
     const hugePdf = open("huge.pdf");
     await waitFor(() =>
-      expect(hugePdf.container.textContent).toContain("PDF · 12.0 MB · Download to view"),
+      expect(hugePdf.container.textContent).toContain("PDF · 260.0 MB · Download to view"),
     );
     hugePdf.unmount();
     const bin = open("b.bin");

@@ -614,7 +614,7 @@ it("does not fetch an oversized image to preview it and downloads via center rel
 
 it.each([
   ["inside", book, "work#1"],
-  ["outside", { ...book, path: "/books/book.pdf" }, "other"],
+  ["outside", { ...book, path: "/books/book.bin" }, "other"],
 ] as const)(
   "negotiates a fresh relay %s the workspace at 10 MB, verifies every chunk and never downloads via HTTP",
   async (_where, view, owner) => {

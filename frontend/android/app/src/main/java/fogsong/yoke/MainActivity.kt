@@ -261,6 +261,13 @@ internal class MainActivity : ComponentActivity() {
                             )
                         }
                         else -> {
+                            val pdfStudyStore = remember(applicationContext) {
+                                fogsong.yoke.data.cache.PdfStudyStore.get(applicationContext)
+                            }
+                            LaunchedEffect(currentWs?.id, currentWs?.messages) {
+                                val ws = currentWs ?: return@LaunchedEffect
+                                pdfStudyStore.bindPendingMarkers(ws.id, ws.messages)
+                            }
                             var showLookSheet by remember { mutableStateOf(false) }
                             var highlight by remember { mutableStateOf<HighlightTarget?>(null) }
                             LaunchedEffect(activeWorkspaceId) {
@@ -443,12 +450,16 @@ internal class MainActivity : ComponentActivity() {
                                         prefs = prefs,
                                         imageLoader = imageLoader,
                                         draftText = draftText,
-                                        onDraftSubmitted = { draftText = "" },
+                                        onDraftSubmitted = {
+                                            activeWorkspaceId?.let { pdfStudyStore.commitPendingAsks(it, draftText) }
+                                            draftText = ""
+                                        },
                                         recipientFor = viewModel::recipientFor,
                                         saveRecipient = viewModel::saveRecipient,
                                         highlightTarget = highlight,
                                         onClearHighlight = { highlight = null },
                                         onDraftChange = { next ->
+                                            if (next.isBlank()) activeWorkspaceId?.let(pdfStudyStore::clearPendingAsks)
                                             draftText = next
                                             viewModel.saveDraft(activeWorkspaceId, next)
                                         },
@@ -594,6 +605,47 @@ internal class MainActivity : ComponentActivity() {
                                             draftText = next
                                             viewModel.saveDraft(activeWorkspaceId, next)
                                             stageController.setMobileFace(activeWorkspaceId, DualStageFace.CHAT)
+                                        },
+                                        onAskPdf = { docKey, path, page, yRatio, quote, question, sendNow ->
+                                            val ws = currentWs
+                                            if (ws != null) {
+                                                val snippet = fogsong.yoke.data.cache.PdfStudyProtocol.formatAskSnippet(path, page, quote)
+                                                pdfStudyStore.queuePendingAsk(
+                                                    ws.id,
+                                                    fogsong.yoke.data.cache.PdfPendingAsk(
+                                                        id = java.util.UUID.randomUUID().toString(),
+                                                        docKey = docKey,
+                                                        page = page,
+                                                        yRatio = yRatio,
+                                                        quote = quote,
+                                                        snippet = snippet,
+                                                        createdAt = System.currentTimeMillis(),
+                                                    ),
+                                                )
+                                                val composed = listOf(
+                                                    if (sendNow) "" else draftText.trimEnd(),
+                                                    snippet.trimEnd(),
+                                                    question.trim(),
+                                                ).filter { it.isNotEmpty() }.joinToString("\n\n")
+                                                if (sendNow) {
+                                                    scope.launch {
+                                                        val ok = centerClient.sendDraft(ws.id, composed, null, null) { emptyList() }
+                                                        if (ok) {
+                                                            pdfStudyStore.commitPendingAsks(ws.id, composed)
+                                                            stageController.setMobileFace(ws.id, DualStageFace.CHAT)
+                                                        }
+                                                    }
+                                                } else {
+                                                    draftText = composed
+                                                    viewModel.saveDraft(ws.id, composed)
+                                                    stageController.setMobileFace(ws.id, DualStageFace.CHAT)
+                                                }
+                                            }
+                                        },
+                                        onJumpToMessage = { wsId, msgId ->
+                                            viewModel.selectWorkspace(wsId)
+                                            highlight = HighlightTarget(wsId, msgId)
+                                            stageController.setMobileFace(wsId, DualStageFace.CHAT)
                                         },
                                         onSendPluginChat = { text, explicit ->
                                             val ws = currentWs ?: return@StagePane false

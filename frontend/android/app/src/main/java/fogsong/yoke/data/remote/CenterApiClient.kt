@@ -255,6 +255,13 @@ internal class CenterApiClient(
         return "${target.origin}/api/file/raw?$location"
     }
 
+    fun pdfChunkSession(url: String): Pair<OkHttpClient, CenterAddress>? {
+        val target = address ?: return null
+        val parsed = CenterAddress.parse(url) ?: return null
+        if (parsed.origin != target.origin) return null
+        return httpClient() to target
+    }
+
     suspend fun fetchRawBytes(url: String, maxBytes: Int = 24 * 1024 * 1024): Result<ByteArray> =
         withContext(Dispatchers.IO) {
             runCatching {

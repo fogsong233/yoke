@@ -103,6 +103,18 @@ export function ContentView({
           target={tab.ref}
           onOpen={(ref, owner) => onOpenFile(ref, owner ?? fileOwner.id)}
           onAsk={ws && ws.archivedAt == null ? ask : undefined}
+          onAskPdf={
+            ws && ws.archivedAt == null
+              ? (payload) => {
+                  revealChat();
+                  composer.askPdf(payload);
+                }
+              : undefined
+          }
+          onJumpToMessage={(wsId, msgId) => {
+            revealChat();
+            session.jumpToMessage(wsId, msgId);
+          }}
           onNotify={notify}
         />
       );

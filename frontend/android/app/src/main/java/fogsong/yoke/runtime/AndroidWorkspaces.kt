@@ -197,9 +197,58 @@ internal class AndroidWorkspaces(
             ?: return json("missing" to true, "candidates" to JSONArray())
         val view = when {
             op.endsWith("/raw") -> {
+                require(target.isFile) { "Not a regular file" }
                 val size = target.length()
-                FailureCode.RAW_TOO_LARGE.require(size < RAW_LIMIT)
-                json("raw" to Base64.getEncoder().encodeToString(workspace.bytes(target, size, RAW_LIMIT)))
+                val mtimeMs = target.lastModified()
+                val etag = "W/\"$size-$mtimeMs\""
+                val head = params.optBoolean("head", false)
+                val range = params.optJSONObject("range")
+                if (head || range != null) {
+                    FailureCode.RAW_TOO_LARGE.require(size <= 256L * 1024L * 1024L)
+                    val isPdf = target.extension.equals("pdf", ignoreCase = true) && size > 0 &&
+                        java.io.RandomAccessFile(target, "r").use { raf ->
+                            val buf = ByteArray(minOf(size, 1024L).toInt())
+                            val read = raf.read(buf)
+                            if (read >= 5) {
+                                (0..(read - 5)).any { i ->
+                                    buf[i] == 0x25.toByte() &&
+                                        buf[i + 1] == 0x50.toByte() &&
+                                        buf[i + 2] == 0x44.toByte() &&
+                                        buf[i + 3] == 0x46.toByte() &&
+                                        buf[i + 4] == 0x2d.toByte()
+                                }
+                            } else false
+                        }
+                    if (head) {
+                        json("head" to true, "size" to size, "mtimeMs" to mtimeMs, "etag" to etag, "isPdf" to isPdf)
+                    } else {
+                        val reqStart = range!!.optLong("start", -1L)
+                        val reqEnd = range.optLong("end", -1L)
+                        if (size == 0L || reqStart < 0L || reqEnd < reqStart || reqStart >= size) {
+                            json("rangeUnsatisfiable" to true, "size" to size, "mtimeMs" to mtimeMs, "etag" to etag, "isPdf" to isPdf)
+                        } else {
+                            val end = minOf(reqEnd, size - 1L, reqStart + 2L * 1024L * 1024L - 1L)
+                            val count = (end - reqStart + 1L).toInt()
+                            val chunk = ByteArray(count)
+                            java.io.RandomAccessFile(target, "r").use { raf ->
+                                raf.seek(reqStart)
+                                raf.readFully(chunk)
+                            }
+                            json(
+                                "raw" to Base64.getEncoder().encodeToString(chunk),
+                                "size" to size,
+                                "start" to reqStart,
+                                "end" to end,
+                                "mtimeMs" to mtimeMs,
+                                "etag" to etag,
+                                "isPdf" to isPdf,
+                            )
+                        }
+                    }
+                } else {
+                    FailureCode.RAW_TOO_LARGE.require(size < RAW_LIMIT)
+                    json("raw" to Base64.getEncoder().encodeToString(workspace.bytes(target, size, RAW_LIMIT)))
+                }
             }
             target.isDirectory -> {
                 val entries = workspace.entries(target, DIR_LIMIT + 1)

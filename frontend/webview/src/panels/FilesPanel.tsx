@@ -2,7 +2,16 @@ import { useDisplay } from "../ui/colorMode";
 import { lineHeight } from "../ui/appearance";
 import { t as uiText, useLocale } from "../i18n";
 import { useReadingScroll } from "./reading";
-import { useCallback, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import {
+  Suspense,
+  lazy,
+  useCallback,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { toJsxRuntime } from "hast-util-to-jsx-runtime";
 import { Fragment, jsx, jsxs } from "react/jsx-runtime";
 import { highlightTree } from "../chat/highlight";
@@ -15,7 +24,8 @@ import { fileQuery, resolveFileTarget, type FileRoot } from "../core/file-target
 import { formatSize, utf8Length } from "../format";
 import { FileIcon, Icon } from "./Icon";
 import { fileUrl, gitUrl, joinPath, useResource } from "./fileResources";
-import { RAW_LIMIT } from "yoke-wire/protocol/files";
+import { PDF_RAW_LIMIT, RAW_LIMIT } from "yoke-wire/protocol/files";
+import { normalizePdfDocKey } from "yoke-wire/protocol/pdf-study";
 import { DownloadAction, FileTransfer } from "../transfer/FileTransfer";
 import { saveBlob } from "../transfer/file-transfer";
 import { HtmlPreview, isHtmlPath, isRelativePreviewRef } from "./htmlPreview";
@@ -318,6 +328,10 @@ type WorkspaceFiles = {
   changesOnly?: boolean;
   openFile?: (path: string) => void;
 };
+
+const LazyPdfReader = lazy(() =>
+  import("./PdfReader").then((module) => ({ default: module.PdfReader })),
+);
 
 export function FilesPanel(
   props:
@@ -706,10 +720,23 @@ function FileBrowser({
           /\.pdf$/i.test(path) &&
           (view.kind === "binary" ||
             (view.kind === "text" && view.content.slice(0, 1024).includes("%PDF-"))) &&
-          (view.size < RAW_LIMIT ? (
-            <div className="file-pdf">
-              <iframe className="file-pdf-frame" src={raw} title={name} />
-            </div>
+          (view.size <= PDF_RAW_LIMIT ? (
+            <Suspense fallback={<div className="file-note">{uiText("pdfLoading")}</div>}>
+              <LazyPdfReader
+                key={normalizePdfDocKey({
+                  scope: typeof wsId === "string" ? wsId : `share:${wsId.device}:${wsId.share}`,
+                  path,
+                })}
+                src={raw}
+                docKey={normalizePdfDocKey({
+                  scope: typeof wsId === "string" ? wsId : `share:${wsId.device}:${wsId.share}`,
+                  path,
+                })}
+                path={path}
+                title={name}
+                targetPage={ref.line}
+              />
+            </Suspense>
           ) : (
             <div className="file-note">
               {uiText("pdf") + " "}
