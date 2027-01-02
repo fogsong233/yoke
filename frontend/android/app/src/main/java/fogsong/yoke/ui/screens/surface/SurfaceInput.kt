@@ -32,6 +32,16 @@ internal class SurfaceInput(private val contains: (Offset) -> Boolean = { true }
             .withModifiers(modifiers),
     )
 
+    fun down(at: Offset, button: String = "left", modifiers: Set<SurfaceModifier> = emptySet()) = contains(at) && submit(
+        JSONObject().put("type", "down").point(at).put("button", button).withModifiers(modifiers),
+    )
+
+    fun up(at: Offset? = null, button: String = "left") = submit(
+        JSONObject().put("type", "up").put("button", button).apply {
+            if (at != null && contains(at)) point(at)
+        },
+    )
+
     fun move(at: Offset) = contains(at) && submit(JSONObject().put("type", "move").point(at))
 
     fun scroll(at: Offset, delta: Offset, modifiers: Set<SurfaceModifier> = emptySet()) = contains(at) && submit(

@@ -682,3 +682,57 @@ it("round-trips CDP over the WebSocket transport and discards cancelled replies"
     "loopback WebSocket or TLS",
   );
 });
+
+it("dispatches live down/move/up pointer drags and cancels held drag on releaseInput", async () => {
+  const { cdp, driver, operation } = await fixture();
+  await driver.humanInput(
+    { type: "down", x: 10, y: 20, button: "left", modifiers: ["Control"] },
+    operation,
+  );
+  await driver.humanInput({ type: "move", x: 40, y: 50 }, operation);
+  await driver.humanInput({ type: "up", x: 80, y: 90, button: "left" }, operation);
+  const mouseEvents = cdp.commands
+    .filter(([method]) => method === "Input.dispatchMouseEvent")
+    .map(([method, params]) => [method, params]);
+  expect(mouseEvents).toEqual([
+    [
+      "Input.dispatchMouseEvent",
+      {
+        type: "mousePressed",
+        x: 10,
+        y: 20,
+        button: "left",
+        buttons: 1,
+        clickCount: 1,
+        modifiers: 2,
+      },
+    ],
+    [
+      "Input.dispatchMouseEvent",
+      { type: "mouseMoved", x: 40, y: 50, button: "left", buttons: 1, modifiers: 2 },
+    ],
+    [
+      "Input.dispatchMouseEvent",
+      {
+        type: "mouseReleased",
+        x: 80,
+        y: 90,
+        button: "left",
+        buttons: 0,
+        clickCount: 1,
+        modifiers: 2,
+      },
+    ],
+  ]);
+
+  cdp.commands.length = 0;
+  await driver.humanInput({ type: "down", x: 12, y: 24, button: "right" }, operation);
+  await driver.releaseInput();
+  expect(cdp.commands.slice(-2).map(([method, params]) => [method, params])).toEqual([
+    ["Input.cancelDragging", undefined],
+    [
+      "Input.dispatchMouseEvent",
+      { type: "mouseReleased", x: -1, y: -1, button: "right", buttons: 0, clickCount: 0 },
+    ],
+  ]);
+});

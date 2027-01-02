@@ -34,7 +34,7 @@ import kotlinx.coroutines.launch
 
 private const val LONG_PRESS_RIGHT_CLICK_MS = 420L
 private const val DOUBLE_TAP_DRAG_WINDOW_MS = 260L
-private const val SCROLL_SEND_INTERVAL_MS = 36L
+private const val SCROLL_SEND_INTERVAL_MS = 16L
 private const val SCROLL_GAIN = 1.65f
 
 /**
@@ -61,6 +61,7 @@ internal fun Modifier.remoteSurfaceGestures(
     inputProvider: () -> SurfaceInput?,
     inputModeProvider: () -> RemoteInputMode,
     allowRightClickProvider: () -> Boolean,
+    supportsLiveDragProvider: () -> Boolean = { false },
     pointerRemoteProvider: () -> Offset,
     onPointerRemoteChange: (Offset) -> Unit,
     onFocusRemote: (Offset) -> Unit,
@@ -98,10 +99,21 @@ internal fun Modifier.remoteSurfaceGestures(
         var dragAsRemoteSwipe = false
         var dragAsRemoteScroll = false
         var dragAsPointerMove = false
+        var liveDragActive = false
+        var liveDragInput: SurfaceInput? = null
+        var lastDragRemote: Offset? = null
         var longPressFired = false
         var pendingScroll = Offset.Zero
         var lastScrollSentMs = firstDown.uptimeMillis
         var lastPointerMoveSentMs = firstDown.uptimeMillis
+
+        fun releaseLiveDrag(target: Offset? = null) {
+            if (!liveDragActive) return
+            liveDragActive = false
+            val sender = liveDragInput
+            liveDragInput = null
+            sender?.up(target ?: lastDragRemote, "left")
+        }
 
         // Long-press right-click timer (fires live at 420ms without waiting for lift)
         var longPressJob: Job? = if (input != null && allowRightClickProvider() && startRemote != null && !nearLastTap && !modifiers.scrollModeActive) {
@@ -155,7 +167,7 @@ internal fun Modifier.remoteSurfaceGestures(
                                 val currentPtr = pointerRemoteProvider()
                                 liveInput.move(currentPtr)
                                 onFocusRemote(currentPtr)
-                            } else if (dragAsRemoteSwipe && liveInput != null && startRemote != null) {
+                            } else if (dragAsRemoteSwipe && startRemote != null) {
                                 val currentBounds = viewportState.bounds(
                                     viewportProvider(), remoteProvider(), baseInsetsProvider(),
                                     imeInsetProvider(), rightRailZoomProvider(),
@@ -166,7 +178,10 @@ internal fun Modifier.remoteSurfaceGestures(
                                     SurfaceMapping(currentBounds, remoteProvider())
                                         .toRemote(upChange.position, clamp = true)
                                 }
-                                if (endRemote != null) {
+                                if (liveDragActive) {
+                                    releaseLiveDrag(endRemote ?: lastDragRemote)
+                                    (endRemote ?: lastDragRemote)?.let(onFocusRemote)
+                                } else if (liveInput != null && endRemote != null) {
                                     modifiers.markCtrlUsed()
                                     if (liveInput.drag(
                                             startRemote,
@@ -211,6 +226,7 @@ internal fun Modifier.remoteSurfaceGestures(
 
                 if (activeCount >= 2) {
                     cancelLongPress()
+                    releaseLiveDrag()
                     val centroid = event.calculateCentroid(useCurrent = true)
                     val span = event.calculateCentroidSize(useCurrent = true)
                     val currentPair = pressedChanges.take(2)
@@ -325,10 +341,30 @@ internal fun Modifier.remoteSurfaceGestures(
                             val nextView = mapping.toView(pointerRemoteProvider()) + initialTravel
                             mapping.toRemote(nextView, clamp = true)?.let { nextRemote ->
                                 onPointerRemoteChange(nextRemote)
-                                if (dragAsPointerMove) input?.move(nextRemote)
+                                if (dragAsPointerMove) {
+                                    input?.move(nextRemote)
+                                } else if (dragAsRemoteSwipe && supportsLiveDragProvider() && input != null && startRemote != null) {
+                                    modifiers.markCtrlUsed()
+                                    if (input.down(startRemote, "left", modifiers.activeModifiers)) {
+                                        liveDragActive = true
+                                        liveDragInput = input
+                                        lastDragRemote = nextRemote
+                                        input.move(nextRemote)
+                                    }
+                                }
                                 lastPointerMoveSentMs = now
                             }
-                        } else if (!dragAsRemoteSwipe) {
+                        } else if (dragAsRemoteSwipe) {
+                            if (supportsLiveDragProvider() && input != null && startRemote != null) {
+                                modifiers.markCtrlUsed()
+                                if (input.down(startRemote, "left", modifiers.activeModifiers)) {
+                                    liveDragActive = true
+                                    liveDragInput = input
+                                    lastDragRemote = startRemote
+                                    lastPointerMoveSentMs = now
+                                }
+                            }
+                        } else {
                             // Apply the initial slop travel smoothly so panning feels instant.
                             viewportState.applyTransform(
                                 viewport = viewportProvider(),
@@ -363,12 +399,26 @@ internal fun Modifier.remoteSurfaceGestures(
                         val nextView = mapping.toView(pointerRemoteProvider()) + delta
                         mapping.toRemote(nextView, clamp = true)?.let { nextRemote ->
                             onPointerRemoteChange(nextRemote)
-                            if (dragAsPointerMove && now - lastPointerMoveSentMs >= SCROLL_SEND_INTERVAL_MS) {
-                                input?.move(nextRemote)
+                            if ((dragAsPointerMove || liveDragActive) && now - lastPointerMoveSentMs >= SCROLL_SEND_INTERVAL_MS) {
+                                val sender = if (liveDragActive) liveDragInput else input
+                                sender?.move(nextRemote)
+                                if (liveDragActive) lastDragRemote = nextRemote
                                 lastPointerMoveSentMs = now
                             }
                         }
-                    } else if (!dragAsRemoteSwipe) {
+                    } else if (dragAsRemoteSwipe) {
+                        if (liveDragActive && now - lastPointerMoveSentMs >= SCROLL_SEND_INTERVAL_MS) {
+                            val curBounds = viewportState.bounds(
+                                viewportProvider(), remoteProvider(), baseInsetsProvider(),
+                                imeInsetProvider(), rightRailZoomProvider(),
+                            )
+                            SurfaceMapping(curBounds, remoteProvider()).toRemote(change.position, clamp = true)?.let { nextRemote ->
+                                liveDragInput?.move(nextRemote)
+                                lastDragRemote = nextRemote
+                                lastPointerMoveSentMs = now
+                            }
+                        }
+                    } else {
                         viewportState.applyTransform(
                             viewport = viewportProvider(),
                             remote = remoteProvider(),
@@ -384,6 +434,7 @@ internal fun Modifier.remoteSurfaceGestures(
             }
         } finally {
             cancelLongPress()
+            releaseLiveDrag()
         }
     }
 }

@@ -2,7 +2,7 @@ import { randomUUID, X509Certificate } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createServer, type Server } from "node:https";
 import type { IncomingMessage } from "node:http";
-import { isIPv4, type AddressInfo } from "node:net";
+import { Socket, isIPv4, type AddressInfo } from "node:net";
 import { networkInterfaces } from "node:os";
 import { WebSocketServer, type WebSocket } from "ws";
 import type { DirectSurfaceConfig } from "yoke-wire/config";
@@ -209,6 +209,9 @@ export class LanDesktop {
       ) {
         socket.destroy();
         return;
+      }
+      if (socket instanceof Socket) {
+        socket.setNoDelay(true);
       }
       this.sockets.handleUpgrade(request, socket, head, (ws) => this.attach(ws));
     });

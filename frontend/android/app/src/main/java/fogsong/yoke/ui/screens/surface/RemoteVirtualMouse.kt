@@ -160,6 +160,7 @@ internal fun BoxScope.RemoteVirtualMouse(
     modifiers: RemoteModifierState,
     rightMarginPx: Float,
     imeInsetPx: Float,
+    supportsLiveDrag: Boolean = false,
     onCursorFocus: (Offset) -> Unit,
     onRipple: (Offset, Boolean) -> Unit,
 ) {
@@ -177,6 +178,7 @@ internal fun BoxScope.RemoteVirtualMouse(
     val latestViewport by rememberUpdatedState(viewport)
     val latestRightMargin by rememberUpdatedState(rightMarginPx)
     val latestImeInset by rememberUpdatedState(imeInsetPx)
+    val latestSupportsLiveDrag by rememberUpdatedState(supportsLiveDrag)
     val latestOnCursorFocus by rememberUpdatedState(onCursorFocus)
     val latestOnRipple by rememberUpdatedState(onRipple)
 
@@ -281,7 +283,7 @@ internal fun BoxScope.RemoteVirtualMouse(
                     }
                 }
             }
-            delay(45)
+            delay(24)
         }
     }
 
@@ -327,6 +329,17 @@ internal fun BoxScope.RemoteVirtualMouse(
                         var moved = false
                         var travel = Offset.Zero
                         var lastMoveSent = down.uptimeMillis
+                        var liveDragActive = false
+                        var liveDragInput: SurfaceInput? = null
+                        var lastDragRemote: Offset? = null
+
+                        fun releaseLiveDrag(target: Offset? = null) {
+                            if (!liveDragActive) return
+                            liveDragActive = false
+                            val sender = liveDragInput
+                            liveDragInput = null
+                            sender?.up(target ?: lastDragRemote, "left")
+                        }
 
                         try {
                             while (true) {
@@ -341,7 +354,11 @@ internal fun BoxScope.RemoteVirtualMouse(
                                     val endRemote = SurfaceMapping(endBounds, latestRemote).toRemote(endView, clamp = true)
                                     when (part) {
                                         VirtualMousePart.LEFT_BUTTON -> {
-                                            if (draggingLeft && startRemote != null && endRemote != null) {
+                                            if (liveDragActive) {
+                                                val releasePoint = endRemote ?: lastDragRemote
+                                                releaseLiveDrag(releasePoint)
+                                                releasePoint?.let(latestOnCursorFocus)
+                                            } else if (draggingLeft && startRemote != null && endRemote != null) {
                                                 modifiers.markCtrlUsed()
                                                 if (latestInput.drag(
                                                         startRemote,
@@ -389,6 +406,16 @@ internal fun BoxScope.RemoteVirtualMouse(
                                         if (part == VirtualMousePart.LEFT_BUTTON) {
                                             draggingLeft = true
                                             haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                            if (latestSupportsLiveDrag && startRemote != null) {
+                                                val sender = latestInput
+                                                modifiers.markCtrlUsed()
+                                                if (sender.down(startRemote, "left", modifiers.activeModifiers)) {
+                                                    liveDragActive = true
+                                                    liveDragInput = sender
+                                                    lastDragRemote = startRemote
+                                                    lastMoveSent = change.uptimeMillis
+                                                }
+                                            }
                                         }
                                     }
                                     when (part) {
@@ -405,10 +432,12 @@ internal fun BoxScope.RemoteVirtualMouse(
                                                     )
                                                 }
                                                 cursorPos = nextCursor
-                                                if (part == VirtualMousePart.PALM && change.uptimeMillis - lastMoveSent >= 45L) {
+                                                if ((part == VirtualMousePart.PALM || liveDragActive) && change.uptimeMillis - lastMoveSent >= 16L) {
                                                     val curBounds = latestBounds
                                                     SurfaceMapping(curBounds, latestRemote).toRemote(nextCursor, clamp = true)?.let {
-                                                        latestInput.move(it)
+                                                        val sender = if (liveDragActive) liveDragInput else latestInput
+                                                        sender?.move(it)
+                                                        if (liveDragActive) lastDragRemote = it
                                                     }
                                                     lastMoveSent = change.uptimeMillis
                                                 }
@@ -422,6 +451,7 @@ internal fun BoxScope.RemoteVirtualMouse(
                                 }
                             }
                         } finally {
+                            releaseLiveDrag()
                             activePart = VirtualMousePart.NONE
                             scrollStick = Offset.Zero
                             draggingLeft = false

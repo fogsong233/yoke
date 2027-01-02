@@ -4,9 +4,12 @@ import { MultiplexPeer } from "yoke-wire/transport/multiplex";
 import { receivePeerPacket } from "yoke-wire/transport/peer-packet";
 import { LiveSurface } from "../../src/surface/live";
 import { DesktopDriver } from "../../src/desktop/driver";
+import { fitStreamDimensions } from "../../src/desktop/video";
 import type { NativeDesktop, NativeRequest } from "../../src/desktop/native";
 import { nodeRtc } from "../../src/transport/rtc";
 import { SurfaceRouter } from "../../../server/core/surface/router";
+import { encodePeerPacket } from "yoke-wire/transport/peer-packet";
+import { SurfaceMedia } from "../../src/surface/media";
 
 import {
   desktopSignalOffset,
@@ -313,6 +316,101 @@ describe("desktop video authorization and transport", () => {
     ).toEqual(videos.map((item) => item.viewer).sort());
     expect(idle.signals).toEqual([]);
   }, 25000);
+
+  it("scales 4K direct to 1440p60 and relay to 1600x900@60", () => {
+    expect(fitStreamDimensions(3840, 2160, 2560)).toEqual({ width: 2560, height: 1440 });
+    expect(fitStreamDimensions(3840, 2160, 1600)).toEqual({ width: 1600, height: 900 });
+    expect(fitStreamDimensions(1920, 1080, 2560)).toEqual({ width: 1920, height: 1080 });
+  });
+
+  it("returns coalesced input receipts on the peer channel and skips poster capture for video-only watches", async () => {
+    const f = surfaceFixture();
+    const active = await viewer(f.surface, true);
+    await f.surface.handle({
+      ...target,
+      type: "surface_watch",
+      tier: "direct",
+      peers: [active.binding],
+    });
+    await vi.waitFor(() => expect(active.signals).toEqual(["start", "answer"]));
+    expect(f.operations.filter((item) => item.op === "capture")).toEqual([]);
+
+    const leaseId = "lease-dc";
+    const grantedAt = Date.now();
+    await f.surface.handle({
+      ...target,
+      type: "surface_lease_grant",
+      holder: "human",
+      ttlMs: 30_000,
+      lease: { leaseId, grantedAt, expiresAt: grantedAt + 30_000, holder: "human" },
+    });
+    const packet = encodePeerPacket({
+      type: "surface_human_input",
+      inputSeq: 1,
+      ...target,
+      leaseId,
+      input: { type: "move", x: 10, y: 20 },
+    })!;
+    const media = (f.surface as unknown as { media: Map<string, SurfaceMedia> }).media.get(
+      active.binding.channel,
+    )!;
+    (
+      f.surface as unknown as {
+        handlePeerInput: (channel: string, sender: SurfaceMedia, packet: Uint8Array) => void;
+      }
+    ).handlePeerInput(active.binding.channel, media, packet);
+    await vi.waitFor(() =>
+      expect(
+        active.packets.some(
+          (item) => typeof item === "string" && item.includes('"surface_input_receipt"'),
+        ),
+      ).toBe(true),
+    );
+    const receipt = active.packets
+      .filter((item): item is string => typeof item === "string")
+      .map((item) => JSON.parse(item) as Record<string, unknown>)
+      .find((item) => item.type === "surface_input_receipt");
+    expect(receipt).toMatchObject({ ...target, leaseId, inputSeq: 1, status: "applied" });
+  });
+
+  it("coalesces consecutive applied receipts per lease on SurfaceMedia", async () => {
+    const sent: number[] = [];
+    let release!: () => void;
+    const first = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const channel = {
+      exchange: (_offset: number, data: Uint8Array) => {
+        const len = new DataView(data.buffer, data.byteOffset, 4).getUint32(0);
+        const header = JSON.parse(new TextDecoder().decode(data.subarray(4, 4 + len))) as {
+          inputSeq: number;
+        };
+        sent.push(header.inputSeq);
+        const wait = sent.length === 1 ? first : Promise.resolve();
+        return wait.then(() => ({ offset: 0, data: new Uint8Array() }));
+      },
+    };
+    const stream = { ready: Promise.resolve(channel), close: vi.fn() };
+    const media = new SurfaceMedia(stream as never, {
+      owner,
+      link: randomUUID(),
+      channel: randomUUID(),
+    });
+    media.pushReceipt(
+      encodePeerPacket({ type: "surface_input_receipt", inputSeq: 1, status: "applied" })!,
+      "lease-1",
+    );
+    await vi.waitFor(() => expect(sent).toEqual([1]));
+    for (const inputSeq of [2, 3, 4]) {
+      media.pushReceipt(
+        encodePeerPacket({ type: "surface_input_receipt", inputSeq, status: "applied" })!,
+        "lease-1",
+      );
+    }
+    release();
+    await vi.waitFor(() => expect(sent).toEqual([1, 4]));
+    media.close();
+  });
 
   it("rejects negotiation with a data or audio section in the video-only description", () => {
     expect(() =>

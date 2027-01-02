@@ -11,7 +11,10 @@ import fogsong.yoke.data.model.CenterUiState
 import fogsong.yoke.data.model.RemoteSurfaceInfo
 import fogsong.yoke.surface.SurfaceFrameRegion
 import fogsong.yoke.surface.SurfaceQuality
+import fogsong.yoke.surface.rankDecoderCodecs
+import fogsong.yoke.surface.rankEncoderCodecs
 import fogsong.yoke.surface.surfaceViewport
+import org.webrtc.VideoCodecInfo
 import fogsong.yoke.ui.screens.main.isTabletWorkspace
 import fogsong.yoke.ui.screens.stage.StageTouchCoordinator
 import fogsong.yoke.ui.screens.surface.RemoteAutoTakeoverPolicy
@@ -436,5 +439,51 @@ class SurfaceControlTest {
         assertFalse(AppearanceStore.create(context).state.value.autoTakeoverRemote)
         store.update { it.copy(autoTakeoverRemote = true) }
         assertTrue(AppearanceStore.create(context).state.value.autoTakeoverRemote)
+    }
+
+    @Test fun surfaceInputSupportsLiveDownAndUpAndCodecRankingPrefersHardware() {
+        val sent = mutableListOf<JSONObject>()
+        val input = SurfaceInput({ it.x in 0f..1919f && it.y in 0f..1079f }) { sent.add(it) }
+        assertTrue(input.down(Offset(100f, 200f), "right", setOf(SurfaceModifier.CTRL)))
+        assertTrue(input.up(Offset(300f, 400f), "right"))
+        assertTrue(input.up(null, "left"))
+        assertEquals("down", sent[0].getString("type"))
+        assertEquals("right", sent[0].getString("button"))
+        assertEquals("Control", sent[0].getJSONArray("modifiers").getString(0))
+        assertEquals(300, sent[1].getInt("x"))
+        assertEquals("up", sent[2].getString("type"))
+        assertFalse(sent[2].has("x"))
+
+        fun codec(name: String, params: Map<String, String> = emptyMap()) =
+            VideoCodecInfo(name, params, emptyList())
+        val hwVp8 = codec("VP8")
+        val hwH264Base = codec("H264", mapOf("profile-level-id" to "42e01f"))
+        val hwH264High = codec("H264", mapOf("profile-level-id" to "640c1f"))
+        val hwH265 = codec("H265")
+        val hwAv1 = codec("AV1")
+        val swAv1 = codec("AV1", mapOf("sw" to "1"))
+        val swH265 = codec("H265", mapOf("sw" to "1"))
+        val swVp8 = codec("VP8", mapOf("sw" to "1"))
+        val swVp9 = codec("VP9", mapOf("sw" to "1"))
+
+        val decoders = rankDecoderCodecs(
+            hardware = listOf(hwVp8, hwH264Base, hwH264High, hwH265, hwAv1),
+            software = listOf(swAv1, swH265, swVp9, swVp8),
+        )
+        assertEquals(listOf("AV1", "H265", "H264", "H264", "VP8", "VP9"), decoders.map { it.name })
+        assertEquals("640c1f", decoders[2].params["profile-level-id"])
+
+        val noHwAv1 = rankDecoderCodecs(
+            hardware = listOf(hwH264Base),
+            software = listOf(swAv1, swH265, swVp8),
+        )
+        assertEquals(listOf("H264", "VP8"), noHwAv1.map { it.name })
+
+        val encoders = rankEncoderCodecs(
+            hardware = listOf(hwVp8, hwH264High, hwH264Base),
+            software = listOf(swVp9, codec("H264", mapOf("profile-level-id" to "42001f"))),
+        )
+        assertEquals(listOf("H264", "H264", "VP8", "H264", "VP9"), encoders.map { it.name })
+        assertEquals("640c1f", encoders[0].params["profile-level-id"])
     }
 }

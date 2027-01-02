@@ -116,15 +116,34 @@ type Gesture = {
   pointerId: number;
   leaseId: string;
   generation: number;
+  frameUrl?: string;
   size: Size;
   bounds: DOMRect;
   point: Point;
+  lastRemote: Point;
   x: number;
   y: number;
   time: number;
   button: "left" | "middle" | "right";
+  modifiers: string[];
   moved: boolean;
+  liveDragging: boolean;
+  lastMoveSent: number;
 };
+
+function pointerModifiers(event: {
+  altKey: boolean;
+  ctrlKey: boolean;
+  metaKey: boolean;
+  shiftKey: boolean;
+}): string[] {
+  const modifiers: string[] = [];
+  if (event.altKey) modifiers.push("Alt");
+  if (event.ctrlKey) modifiers.push("Control");
+  if (event.metaKey) modifiers.push("Meta");
+  if (event.shiftKey) modifiers.push("Shift");
+  return modifiers;
+}
 
 function dragDistance(gesture: Gesture, x: number, y: number) {
   return Math.hypot(gesture.x - x, gesture.y - y);
@@ -140,6 +159,7 @@ export function SurfaceCanvas({
   overlay,
   title,
   leaseId,
+  liveDrag = false,
   sendInput,
   imageLoaded,
   videoReady,
@@ -168,6 +188,7 @@ export function SurfaceCanvas({
   overlay?: OverlayEvent;
   title: string;
   leaseId?: string;
+  liveDrag?: boolean;
   sendInput: SendInput;
   imageLoaded: (url: string, width: number, height: number) => void;
   videoReady?: (stream: MediaStream, width: number, height: number) => void;
@@ -179,9 +200,24 @@ export function SurfaceCanvas({
   const videoRef = useRef<HTMLVideoElement>(null);
   const audioRef = useRef<HTMLAudioElement>(null);
   const gesture = useRef<Gesture | undefined>(undefined);
+  const lastHoverMove = useRef(0);
   const pendingSpace = useRef(false);
   const send = useRef(sendInput);
   send.current = sendInput;
+  const releaseLiveDrag = (point?: Point) => {
+    const active = gesture.current;
+    if (!active?.liveDragging) return;
+    active.liveDragging = false;
+    send.current(
+      {
+        type: "up",
+        ...(point ?? active.lastRemote),
+        button: active.button,
+      },
+      active.leaseId,
+      active.frameUrl,
+    );
+  };
   const { width, height } = size;
   const videoActive = Boolean(media?.hasVideo);
   const audioOnly = Boolean(!videoActive && media?.hasAudio);
@@ -203,6 +239,21 @@ export function SurfaceCanvas({
   const region = frame?.meta.region;
   const coverage = mediaReady ? undefined : region;
   const pointActive = Boolean(pointTarget);
+
+  useEffect(() => {
+    return () => {
+      const active = gesture.current;
+      if (active?.liveDragging) {
+        active.liveDragging = false;
+        send.current(
+          { type: "up", ...active.lastRemote, button: active.button },
+          active.leaseId,
+          active.frameUrl,
+        );
+      }
+      gesture.current = undefined;
+    };
+  }, [leaseId]);
 
   useEffect(() => {
     const element = videoActive ? videoRef.current : audioOnly ? audioRef.current : null;
@@ -238,6 +289,22 @@ export function SurfaceCanvas({
   useEffect(() => {
     const stage = ref.current;
     if (!stage || !pointActive || !leaseId) return;
+    let rafId: number | undefined;
+    let pendingX = 0;
+    let pendingY = 0;
+    let pendingPoint: Point | undefined;
+    const clampDelta = (value: number) => Math.max(-32_768, Math.min(32_768, value));
+    const flushWheel = () => {
+      rafId = undefined;
+      if (!pendingPoint || (pendingX === 0 && pendingY === 0)) return;
+      const point = pendingPoint;
+      const deltaX = clampDelta(pendingX);
+      const deltaY = clampDelta(pendingY);
+      pendingX = 0;
+      pendingY = 0;
+      pendingPoint = undefined;
+      send.current({ type: "scroll", ...point, deltaX, deltaY }, leaseId, frameUrl);
+    };
     const wheel = (event: WheelEvent) => {
       if (event.ctrlKey || event.metaKey || event.defaultPrevented) return;
       const bounds = stage.getBoundingClientRect();
@@ -251,15 +318,31 @@ export function SurfaceCanvas({
       );
       if (!point) return;
       const factor = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? bounds.height : 1;
-      const deltaX = Math.max(-32_768, Math.min(32_768, event.deltaX * factor));
-      const deltaY = Math.max(-32_768, Math.min(32_768, event.deltaY * factor));
-      if (send.current({ type: "scroll", ...point, deltaX, deltaY }, leaseId, frameUrl)) {
+      const deltaX = clampDelta(event.deltaX * factor);
+      const deltaY = clampDelta(event.deltaY * factor);
+      if (rafId === undefined) {
+        if (send.current({ type: "scroll", ...point, deltaX, deltaY }, leaseId, frameUrl)) {
+          event.preventDefault();
+          event.stopPropagation();
+          if (typeof requestAnimationFrame === "function") {
+            rafId = requestAnimationFrame(flushWheel);
+          }
+        }
+      } else {
+        pendingPoint = point;
+        pendingX = clampDelta(pendingX + deltaX);
+        pendingY = clampDelta(pendingY + deltaY);
         event.preventDefault();
         event.stopPropagation();
       }
     };
     stage.addEventListener("wheel", wheel, { passive: false });
-    return () => stage.removeEventListener("wheel", wheel);
+    return () => {
+      stage.removeEventListener("wheel", wheel);
+      if (rafId !== undefined && typeof cancelAnimationFrame === "function") {
+        cancelAnimationFrame(rafId);
+      }
+    };
   }, [pointActive, frameUrl, leaseId, width, height, ref, coverage]);
 
   const box = region
@@ -317,38 +400,94 @@ export function SurfaceCanvas({
           pointerId,
           leaseId,
           generation: pointTarget.generation,
+          frameUrl: pointTarget.url,
           size,
           bounds,
           point,
+          lastRemote: point,
           x,
           y,
           time,
           button,
+          modifiers: pointerModifiers(event),
           moved: false,
+          liveDragging: false,
+          lastMoveSent: 0,
         };
       }}
       onPointerMove={(event) => {
-        if (inspect)
-          inspect(
-            surfacePoint(
-              event.currentTarget.getBoundingClientRect(),
-              size,
-              event.clientX,
-              event.clientY,
-            ),
-          );
+        const bounds = event.currentTarget.getBoundingClientRect();
+        if (inspect) inspect(surfacePoint(bounds, size, event.clientX, event.clientY));
         const active = gesture.current;
-        if (
-          active?.pointerId === event.pointerId &&
-          dragDistance(active, event.clientX, event.clientY) >= 5
-        )
-          active.moved = true;
+        if (active?.pointerId === event.pointerId) {
+          const dragged = dragDistance(active, event.clientX, event.clientY) >= 5;
+          if (liveDrag && (active.liveDragging || dragged)) {
+            const point = surfacePoint(bounds, size, event.clientX, event.clientY, true, coverage);
+            if (!active.liveDragging) {
+              active.moved = true;
+              active.liveDragging = true;
+              active.lastMoveSent = event.timeStamp;
+              active.lastRemote = point ?? active.point;
+              send.current(
+                {
+                  type: "down",
+                  ...active.point,
+                  button: active.button,
+                  ...(active.modifiers.length && { modifiers: active.modifiers }),
+                },
+                active.leaseId,
+                pointTarget?.url,
+              );
+              if (point && (point.x !== active.point.x || point.y !== active.point.y)) {
+                send.current({ type: "move", ...point }, active.leaseId, pointTarget?.url);
+              }
+            } else if (
+              point &&
+              (point.x !== active.lastRemote.x || point.y !== active.lastRemote.y) &&
+              event.timeStamp - active.lastMoveSent >= 16
+            ) {
+              active.lastMoveSent = event.timeStamp;
+              active.lastRemote = point;
+              send.current({ type: "move", ...point }, active.leaseId, pointTarget?.url);
+            }
+          } else if (dragged) {
+            active.moved = true;
+          }
+        } else if (
+          !active &&
+          liveDrag &&
+          videoActive &&
+          mediaReady &&
+          pointTarget &&
+          leaseId &&
+          event.pointerType === "mouse" &&
+          event.timeStamp - lastHoverMove.current >= 30
+        ) {
+          const hover = surfacePoint(bounds, size, event.clientX, event.clientY, false, coverage);
+          if (hover) {
+            lastHoverMove.current = event.timeStamp;
+            send.current({ type: "move", ...hover }, leaseId, pointTarget.url);
+          }
+        }
       }}
       onPointerLeave={() => inspect?.(undefined)}
       onPointerUp={(event) => {
         const active = gesture.current;
         if (!active || active.pointerId !== event.pointerId) return;
         gesture.current = undefined;
+        if (active.liveDragging) {
+          const bounds = event.currentTarget.getBoundingClientRect();
+          const endPoint =
+            surfacePoint(bounds, size, event.clientX, event.clientY, true, coverage) ??
+            active.lastRemote;
+          active.liveDragging = false;
+          sendInput(
+            { type: "up", ...endPoint, button: active.button },
+            active.leaseId,
+            active.frameUrl,
+          );
+          return;
+        }
         if (
           !pointTarget ||
           active.leaseId !== leaseId ||
@@ -384,13 +523,24 @@ export function SurfaceCanvas({
             pointTarget.url,
           );
         } else if (!dragged && !active.moved) {
-          sendInput({ type: "click", ...point, button: active.button }, leaseId, pointTarget.url);
+          sendInput(
+            {
+              type: "click",
+              ...point,
+              button: active.button,
+              ...(active.modifiers.length && { modifiers: active.modifiers }),
+            },
+            leaseId,
+            pointTarget.url,
+          );
         }
       }}
       onPointerCancel={() => {
+        releaseLiveDrag();
         gesture.current = undefined;
       }}
       onLostPointerCapture={() => {
+        releaseLiveDrag();
         gesture.current = undefined;
       }}
       onContextMenu={(event) => {

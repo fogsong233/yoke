@@ -97,6 +97,7 @@ function openSurface(scope: Scope, initial: SurfaceInfo, publish: (view: View) =
 
   function canPoll() {
     const info = view.surface ?? initial;
+    if (view.media?.hasVideo && view.media.ready && !viewport?.region) return false;
     return (
       !stopped &&
       (view.tier === "server" || (!!view.tier && !!viewport && info.viewport === true)) &&
@@ -351,45 +352,54 @@ function openSurface(scope: Scope, initial: SurfaceInfo, publish: (view: View) =
     },
     input(input: SurfaceHumanInput, leaseId?: string, frameUrl?: string) {
       if (!canControl || !leaseId || view.ownedLeaseId !== leaseId) return false;
-      const positional = "x" in input || input.type === "swipe";
+      const positional =
+        ("x" in input && input.x !== undefined && input.y !== undefined) || input.type === "swipe";
       const videoActive = Boolean(view.media?.hasVideo);
+      let outgoing: SurfaceHumanInput = input;
+      let useEpoch = positional;
       if (positional) {
+        let validPosition = true;
         if (videoActive) {
           const media = view.media;
           const source = view.surface ?? initial;
-          if (
-            !media?.ready ||
-            media.generation !== generation ||
-            !media.width ||
-            !media.height ||
-            !surfaceFrameFits(
-              { width: media.width, height: media.height },
-              source,
-              source.kind !== "desktop",
-            )
-          )
-            return false;
+          const width = media?.width;
+          const height = media?.height;
+          validPosition =
+            Boolean(media?.ready) &&
+            media?.generation === generation &&
+            typeof width === "number" &&
+            width > 0 &&
+            typeof height === "number" &&
+            height > 0 &&
+            surfaceFrameFits({ width, height }, source, source.kind !== "desktop");
         } else {
           const frame = view.frame;
-          if (
-            !frame?.decoded ||
-            !frame.coordinatesReady ||
-            frame.generation !== generation ||
-            frame.url !== frameUrl
-          )
+          validPosition =
+            Boolean(frame?.decoded) &&
+            Boolean(frame?.coordinatesReady) &&
+            frame?.generation === generation &&
+            frame?.url === frameUrl;
+        }
+        if (!validPosition) {
+          if (input.type === "up") {
+            // Never strand a pressed mouse button if geometry or frame updated mid-drag.
+            outgoing = { type: "up", ...(input.button && { button: input.button }) };
+            useEpoch = false;
+          } else {
             return false;
+          }
         }
       }
-      if (input.type === "text" && input.text.length > 16_384) {
+      if (outgoing.type === "text" && outgoing.text.length > 16_384) {
         update({ error: uiText("remoteTextIsLimitedTo16384") });
         return false;
       }
-      const epoch = positional
+      const epoch = useEpoch
         ? videoActive
           ? (view.geometryEpoch ?? view.surface?.geometryEpoch)
           : view.frame?.geometryEpoch
         : undefined;
-      const sent = watch.input(leaseId, input, epoch);
+      const sent = watch.input(leaseId, outgoing, epoch);
       if (sent && canPoll()) {
         fastPollUntil = Date.now() + FAST_SNAPSHOT_WINDOW_MS;
         if (snapshotRequest === undefined) schedulePoll(0);

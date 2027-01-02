@@ -20,6 +20,7 @@ export interface SurfaceInfo {
   stream?: "av" | "video";
   viewport?: true;
   lan?: true;
+  liveDrag?: true;
   controlMode: SurfaceControlMode;
   lease?: SurfaceLease;
   leaseExpiresAt?: number;
@@ -59,10 +60,31 @@ export interface SurfaceOverlay {
 
 export type SurfaceHumanInput =
   | { type: "navigate"; url: string }
-  | { type: "click"; x: number; y: number; button?: "left" | "right" | "middle" }
+  | {
+      type: "click";
+      x: number;
+      y: number;
+      button?: "left" | "right" | "middle";
+      modifiers?: string[];
+    }
+  | {
+      type: "down";
+      x: number;
+      y: number;
+      button?: "left" | "right" | "middle";
+      modifiers?: string[];
+    }
+  | { type: "up"; x?: number; y?: number; button?: "left" | "right" | "middle" }
   | { type: "move"; x: number; y: number }
   | { type: "swipe"; x1: number; y1: number; x2: number; y2: number; durationMs?: number }
-  | { type: "scroll"; x: number; y: number; deltaX: number; deltaY: number }
+  | {
+      type: "scroll";
+      x: number;
+      y: number;
+      deltaX: number;
+      deltaY: number;
+      modifiers?: string[];
+    }
   | { type: "text"; text: string; source?: "clipboard" }
   | { type: "key"; key: string; code?: string; modifiers?: string[] }
   | { type: "nav"; action: "back" | "forward" | "reload" | "home" | "recents" };

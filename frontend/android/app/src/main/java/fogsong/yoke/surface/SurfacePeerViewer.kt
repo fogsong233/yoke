@@ -31,11 +31,17 @@ import kotlin.math.roundToInt
 internal suspend fun watchRemoteSurface(context: Context, client: CenterClient, target: RemoteSurfaceInfo) =
     coroutineScope {
         val revision = client.state.value.surfaceWatchRevision
+        val desktop = target.kind == "desktop"
         client.bindSurface(target.hostId, target.id, "server")
         val snapshots = launch(start = CoroutineStart.UNDISPATCHED) {
+            if (desktop && target.stream == "video") {
+                withTimeoutOrNull(2_500L) {
+                    client.state.first { it.desktopVideoFallback || it.surfaceWatchRevision != revision }
+                }
+                if (client.state.value.surfaceWatchRevision != revision) return@launch
+            }
             client.pollSurfaceSnapshots(target.hostId, target.id)
         }
-        val desktop = target.kind == "desktop"
         val modes = if (target.stream != null) listOf(true, false) else listOf(false)
         try {
             if (desktop && target.stream == "video") {
@@ -54,10 +60,12 @@ internal suspend fun watchRemoteSurface(context: Context, client: CenterClient, 
         }
     }
 
+private const val DIRECT_GRACE_MS = 700L
+
 private sealed interface SurfaceAttempt {
-    val viewer: SurfacePeerViewer
-    data class Frame(override val viewer: SurfacePeerViewer) : SurfaceAttempt
-    data class Ended(override val viewer: SurfacePeerViewer) : SurfaceAttempt
+    data class Frame(val viewer: SurfacePeerViewer) : SurfaceAttempt
+    data class Ended(val viewer: SurfacePeerViewer) : SurfaceAttempt
+    data object RelayGraceElapsed : SurfaceAttempt
 }
 
 private suspend fun raceSurface(context: Context, client: CenterClient, target: RemoteSurfaceInfo, wantVideo: Boolean) =
@@ -83,26 +91,57 @@ private suspend fun raceSurface(context: Context, client: CenterClient, target: 
         }
         val pending = jobs.keys.toMutableSet()
         var last: SurfacePeerViewer? = null
+        var deferredRelay: SurfacePeerViewer? = null
+        var relayTimer: Job? = null
+        suspend fun promote(viewer: SurfacePeerViewer): Boolean {
+            if (!client.promoteSurfaceCandidate(viewer)) return false
+            relayTimer?.cancel()
+            jobs.forEach { (other, task) -> if (other !== viewer) task.cancel() }
+            jobs.getValue(viewer).join()
+            return true
+        }
         try {
             while (pending.isNotEmpty()) {
-                val event = events.receive()
-                val viewer = event.viewer
-                when (event) {
+                when (val event = events.receive()) {
                     is SurfaceAttempt.Frame -> {
-                        if (!client.promoteSurfaceCandidate(viewer)) continue
-                        jobs.forEach { (other, task) -> if (other !== viewer) task.cancel() }
-                        jobs.getValue(viewer).join()
-                        return@coroutineScope viewer
+                        val viewer = event.viewer
+                        if (viewer.route == PeerRoute.RELAY && pending.any { it.route == PeerRoute.DIRECT }) {
+                            if (deferredRelay == null) {
+                                deferredRelay = viewer
+                                relayTimer = launch {
+                                    delay(DIRECT_GRACE_MS)
+                                    events.trySend(SurfaceAttempt.RelayGraceElapsed)
+                                }
+                            }
+                            continue
+                        }
+                        if (promote(viewer)) return@coroutineScope viewer
+                    }
+                    SurfaceAttempt.RelayGraceElapsed -> {
+                        val relay = deferredRelay ?: continue
+                        deferredRelay = null
+                        if (promote(relay)) return@coroutineScope relay
                     }
                     is SurfaceAttempt.Ended -> {
+                        val viewer = event.viewer
                         last = viewer
                         pending.remove(viewer)
                         if (viewer.denied) return@coroutineScope viewer
+                        if (viewer === deferredRelay) {
+                            deferredRelay = null
+                            relayTimer?.cancel()
+                        }
+                        if (deferredRelay != null && pending.none { it.route == PeerRoute.DIRECT }) {
+                            val relay = deferredRelay!!
+                            deferredRelay = null
+                            if (promote(relay)) return@coroutineScope relay
+                        }
                     }
                 }
             }
             last
         } finally {
+            relayTimer?.cancel()
             jobs.values.forEach { it.cancel() }
             events.close()
         }
@@ -290,8 +329,11 @@ internal class SurfacePeerViewer(
     }
 
     suspend fun stream(context: Context, wantVideo: Boolean) = withContext(Dispatchers.IO) {
+        val viewerScope = this
         var pc: PeerConnection? = null
         var videoPc: PeerConnection? = null
+        var videoReceiver: PeerAnswer? = null
+        var preOffer: Deferred<String>? = null
         val handshake = if (desktop) DesktopVideoHandshake() else null
         if (handshake != null) packets.invokeOnClose { handshake.close() }
         var track: VideoTrack? = null
@@ -304,6 +346,13 @@ internal class SurfacePeerViewer(
                     if (wantVideo) put("media", "video").put("surfaceId", surface)
                 })
                 check(description.getString("op") == "description")
+                if (handshake != null) {
+                    val receiver = PeerAnswer { packets.close() }
+                    val media = receiver.create(context, description, route, receiveVideo = true)
+                    videoReceiver = receiver
+                    videoPc = media
+                    preOffer = viewerScope.async { receiver.offerVideo(media) }
+                }
                 val session = PeerAnswer { packets.close() }
                 val connection = session.create(context, description, route)
                 pc = connection
@@ -327,7 +376,14 @@ internal class SurfacePeerViewer(
                     if (handshake != null && block.offset == DESKTOP_SIGNAL_OFFSET) {
                         handshake.submit(block)
                     } else {
-                        packets.trySend(PeerPacketCodec.decode(block.offset, block.data))
+                        val decoded = PeerPacketCodec.decode(block.offset, block.data)
+                        val receipt = if (decoded.payload == null) {
+                            runCatching {
+                                JSONObject(decoded.header).takeIf { it.optString("type") == "surface_input_receipt" }
+                            }.getOrNull()
+                        } else null
+                        if (receipt != null) client.receivePeerInputReceipt(this@SurfacePeerViewer, receipt)
+                        else packets.trySend(decoded)
                         CompletableFuture.completedFuture(PeerBlock(0, ByteArray(0)))
                     }
                 })
@@ -349,13 +405,9 @@ internal class SurfacePeerViewer(
                 description
             }
             if (handshake != null) {
-                val receiver = PeerAnswer { packets.close() }
+                val receiver = checkNotNull(videoReceiver)
                 handshake.negotiate(
-                    offer = {
-                        val media = receiver.create(context, offer, route, receiveVideo = true)
-                        videoPc = media
-                        receiver.offerVideo(media)
-                    },
+                    offer = { checkNotNull(preOffer).await() },
                     accept = { sdp ->
                         track = receiver.acceptVideo(checkNotNull(videoPc), sdp).also { it.addSink(video) }
                     },
@@ -424,7 +476,9 @@ internal class SurfacePeerViewer(
         } finally {
             input = null
             packets.close()
+            preOffer?.cancel()
             try {
+                withContext(NonCancellable) { runCatching { preOffer?.join() } }
                 withContext(Dispatchers.Main.immediate + NonCancellable) {
                     client.releaseSurfacePeer(this@SurfacePeerViewer)
                 }

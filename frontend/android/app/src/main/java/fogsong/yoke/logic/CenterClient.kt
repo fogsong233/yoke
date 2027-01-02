@@ -1853,7 +1853,9 @@ internal class CenterClient(
 
     private fun canRequestSnapshot(hostId: String, surfaceId: String): Boolean {
         val cur = mutableState.value
-        return cur.connected && foreground && activePeer.value?.lan != true && (!peerBound || surfaceViewport != null) &&
+        val active = activePeer.value
+        return cur.connected && foreground && active?.lan != true &&
+            active?.video?.receivedFrame() != true && (!peerBound || surfaceViewport != null) &&
             watch != Watch.Denied && cur.activeSurfaceHostId == hostId && cur.activeSurfaceId == surfaceId
     }
 
@@ -1955,6 +1957,11 @@ internal class CenterClient(
         val current = inputs ?: return
         if (info.hostId == current.host && info.id == current.surface &&
             (info.leaseId != current.lease || info.leaseHolder != "human" || !info.available)) current.close()
+    }
+
+    fun receivePeerInputReceipt(viewer: SurfacePeerViewer, msg: JSONObject) {
+        if (activePeer.value !== viewer) return
+        main.post { if (activePeer.value === viewer) inputReceipt(msg) }
     }
 
     @Synchronized private fun inputReceipt(message: JSONObject) {

@@ -46,6 +46,7 @@ export interface SurfaceDriver<Action = unknown, Snapshot = unknown, Result = un
   snapshot(operation: SurfaceOperation, screenshot?: boolean): Promise<Snapshot>;
   execute(action: Action, operation: SurfaceActionContext): Promise<Result>;
   humanInput(input: SurfaceHumanInput, operation: SurfaceOperation): Promise<void>;
+  releaseInput?(): Promise<void> | void;
   captureFrame(
     profile: SurfaceCaptureProfile,
     signal: AbortSignal,
@@ -348,6 +349,7 @@ export class SurfaceManager<Action, Snapshot, Result> {
     this.keyframes.length = 0;
     control.order.close();
     control.cancel.abort(Error("Surface control lease ended"));
+    void Promise.resolve(this.driver.releaseInput?.()).catch(() => {});
     this.syncStream();
   }
 

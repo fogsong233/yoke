@@ -100,17 +100,17 @@ internal data class PeerVideoProfile(
             route = PeerRoute.DIRECT,
             maxShortSide = 1080,
             maxLongSide = 1920,
-            maxFps = 30,
-            minBitrateBps = 800_000,
-            maxBitrateBps = 3_500_000,
+            maxFps = 60,
+            minBitrateBps = 1_500_000,
+            maxBitrateBps = 10_000_000,
         )
         val RELAY = PeerVideoProfile(
             route = PeerRoute.RELAY,
             maxShortSide = 720,
             maxLongSide = 1280,
-            maxFps = 20,
-            minBitrateBps = 300_000,
-            maxBitrateBps = 1_200_000,
+            maxFps = 45,
+            minBitrateBps = 500_000,
+            maxBitrateBps = 4_000_000,
         )
 
         fun forRoute(route: PeerRoute): PeerVideoProfile = when (route) {
@@ -1292,6 +1292,12 @@ internal class AndroidPeerPool(
         if (!activeBindings.containsKey(binding)) return false
         val link = links[binding.link] ?: return false
         return link.owner == owner && link.available
+    }
+
+    fun sendPacket(binding: PeerBinding, packet: JSONObject): Boolean {
+        if (!activeBindings.containsKey(binding)) return false
+        val link = links[binding.link]?.takeIf { it.owner == binding.owner && it.available } ?: return false
+        return link.getChannel(binding.channel)?.takeIf { it.available }?.sendPacket(packet) == true
     }
 
     fun sendOverlay(packet: JSONObject) {

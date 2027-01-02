@@ -1112,3 +1112,58 @@ it.each(["media", "denied"] as const)(
     watch.close();
   },
 );
+
+it("gives direct a short grace window before promoting an earlier relay video frame", async () => {
+  vi.useFakeTimers();
+  const central = center();
+  const directMedia = { getTracks: () => desktopMedia.getTracks() } as unknown as MediaStream;
+  const relayMedia = { getTracks: () => desktopMedia.getTracks() } as unknown as MediaStream;
+  const direct = { route: "direct" as const, close: vi.fn(), media: directMedia };
+  const relay = { route: "relay" as const, close: vi.fn(), media: relayMedia };
+  const connectPeer = vi
+    .fn<ConnectSurfacePeer>()
+    .mockResolvedValueOnce(direct)
+    .mockResolvedValueOnce(relay);
+  const watch = createSurfaceTransport({ center: central.link, connectPeer }).watch(
+    monitor,
+    vi.fn(),
+    { surface: desktop, onControl: vi.fn() },
+  );
+  await vi.advanceTimersByTimeAsync(0);
+  watch.videoFrame!(relayMedia, "compatible");
+  expect(central.packets()).toEqual([]);
+  expect(direct.close).not.toHaveBeenCalled();
+  watch.videoFrame!(directMedia, "compatible");
+  expect(relay.close).toHaveBeenCalledOnce();
+  expect(central.packets()).toEqual([
+    { type: "surface_watch", requestId: anyWatchId, ...monitor, tier: "direct" },
+  ]);
+  watch.close();
+});
+
+it("promotes a deferred relay video frame once the direct grace window expires", async () => {
+  vi.useFakeTimers();
+  const central = center();
+  const relayMedia = { getTracks: () => desktopMedia.getTracks() } as unknown as MediaStream;
+  const direct = { route: "direct" as const, close: vi.fn() };
+  const relay = { route: "relay" as const, close: vi.fn(), media: relayMedia };
+  const connectPeer = vi
+    .fn<ConnectSurfacePeer>()
+    .mockResolvedValueOnce(direct)
+    .mockResolvedValueOnce(relay);
+  const watch = createSurfaceTransport({ center: central.link, connectPeer }).watch(
+    monitor,
+    vi.fn(),
+    { surface: desktop, onControl: vi.fn() },
+  );
+  await vi.advanceTimersByTimeAsync(0);
+  watch.videoFrame!(relayMedia, "compatible");
+  await vi.advanceTimersByTimeAsync(699);
+  expect(central.packets()).toEqual([]);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(direct.close).toHaveBeenCalledOnce();
+  expect(central.packets()).toEqual([
+    { type: "surface_watch", requestId: anyWatchId, ...monitor, tier: "relay" },
+  ]);
+  watch.close();
+});

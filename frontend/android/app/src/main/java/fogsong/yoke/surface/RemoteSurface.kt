@@ -62,6 +62,7 @@ internal class RemoteSurface(
     private val onConsentChanged: () -> Unit = {},
     private val trustCenterControl: () -> Boolean = { false },
     private val onPeersBound: (List<PeerBinding>) -> Unit = {},
+    private val onPeerReceipt: (PeerBinding, JSONObject) -> Unit = { _, _ -> },
     private val elapsed: () -> Long = SystemClock::elapsedRealtime,
     private val wallClock: () -> Long = System::currentTimeMillis,
 ) {
@@ -313,6 +314,7 @@ internal class RemoteSurface(
                     active,
                     request,
                     extraLive = { binding in active.peerBindings && center.isLinkAlive },
+                    peerBinding = binding,
                 ) { _, _ -> }
             }
         }
@@ -326,6 +328,7 @@ internal class RemoteSurface(
         active: Link,
         request: JSONObject,
         extraLive: () -> Boolean,
+        peerBinding: PeerBinding? = null,
         reply: CenterReply,
     ) {
         val current = requireNotNull(approved?.takeIf { it.id == request.string("leaseId") })
@@ -335,6 +338,7 @@ internal class RemoteSurface(
             permit.holder == LeaseHolder.HUMAN && leases.permits(permit) && watch != null && sharing())
         current.order.dispatch(request, geometry, { packet, status ->
             if (approved === current && link === active && active.open) {
+                peerBinding?.let { onPeerReceipt(it, packet) }
                 center.notify("surface_input_receipt", packet)
                 if (status == InputStatus.RESET) {
                     removePermit()

@@ -44,12 +44,13 @@ const headerSchema = z.object({
 
 export type NativeReply = { header: unknown; data: Buffer };
 export type NativeRequest =
-  | { op: "size" | "up" }
+  | { op: "size" }
+  | { op: "up"; x?: number; y?: number }
   | { op: "video"; viewer: number; offer: VideoOffer }
   | { op: "unwatch"; viewer: number }
   | { op: "capture"; maxWidth: number; quality: number; semantics: boolean; region?: SurfaceRegion }
   | { op: "move"; x: number; y: number }
-  | { op: "down"; x: number; y: number; modifiers?: string[] }
+  | { op: "down"; x: number; y: number; button?: string; modifiers?: string[] }
   | { op: "click"; x: number; y: number; button: string; modifiers?: string[] }
   | { op: "scroll"; x: number; y: number; dx: number; dy: number; modifiers?: string[] }
   | { op: "key"; key: string; modifiers: string[] }

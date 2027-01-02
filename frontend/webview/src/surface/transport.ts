@@ -247,6 +247,7 @@ function watchRemote(
 ): OpenWatch {
   type Attempt = {
     controller: AbortController;
+    route?: Route | "lan";
     connection?: SurfacePeer;
     requestId?: string;
     probe?: AbortController;
@@ -272,6 +273,7 @@ function watchRemote(
   const attempts = new Set<Attempt>();
   let decodeCenter: ReceivePacket | undefined;
   let retryTimer: ReturnType<typeof setTimeout> | undefined;
+  let relayGraceTimer: ReturnType<typeof setTimeout> | undefined;
   let lanRenewal: ReturnType<typeof setInterval> | undefined;
   let sharedSnapshot: Set<SnapshotFinished> | undefined;
   const captures = new Set<() => void>();
@@ -295,6 +297,8 @@ function watchRemote(
 
   function stopPeer() {
     clearTimeout(retryTimer);
+    clearTimeout(relayGraceTimer);
+    relayGraceTimer = undefined;
     clearInterval(lanRenewal);
     if (peer?.connection?.onMedia || peer?.video || provisional?.video) receive(mediaEvent(null));
     peer = provisional = undefined;
@@ -534,6 +538,8 @@ function watchRemote(
     const desktop = kind === "desktop" && stream === "video";
     const racing = desktop || (kind === "android" && stream !== undefined);
     const dial = connectPeer;
+    const directGraceMs = 700;
+    let deferredRelay: { attempt: Attempt; afterWin?: () => void } | undefined;
     let staged = false;
     if (racing) {
       if (lan) open("lan");
@@ -541,8 +547,23 @@ function watchRemote(
       open("relay");
     } else open();
 
-    function win(attempt: Attempt) {
+    function hasPendingDirect(exclude?: Attempt) {
+      for (const other of attempts) {
+        if (
+          other !== exclude &&
+          (other.route === "direct" || other.route === "lan") &&
+          other.connection?.route !== "relay"
+        )
+          return true;
+      }
+      return false;
+    }
+
+    function promote(attempt: Attempt, afterWin?: () => void) {
       if (peer === attempt || !attempt.connection || !attempts.has(attempt)) return;
+      clearTimeout(relayGraceTimer);
+      relayGraceTimer = undefined;
+      deferredRelay = undefined;
       recovery.step(K.VIDEO_FRAME);
       attempt.monitor?.decoded();
       attempt.requestId = undefined;
@@ -554,6 +575,7 @@ function watchRemote(
       advertise(attempt.connection.route);
       if (peer === attempt) {
         receive(mediaEvent(attempt.video ?? null));
+        afterWin?.();
         if (attempt.connection.lan)
           lanRenewal = setInterval(() => {
             if (peer === attempt && online && tier === "direct") sendWatch(tier);
@@ -564,11 +586,40 @@ function watchRemote(
       }
     }
 
+    function win(attempt: Attempt, afterWin?: () => void) {
+      if (peer === attempt || !attempt.connection || !attempts.has(attempt)) return;
+      if (racing && attempt.connection.route === "relay" && hasPendingDirect(attempt)) {
+        if (!deferredRelay) {
+          deferredRelay = { attempt, afterWin };
+          relayGraceTimer = setTimeout(() => {
+            const pending = deferredRelay;
+            relayGraceTimer = undefined;
+            if (!pending || peer || closed || !online) return;
+            deferredRelay = undefined;
+            promote(pending.attempt, pending.afterWin);
+          }, directGraceMs);
+        }
+        return;
+      }
+      promote(attempt, afterWin);
+    }
+
     function lost(attempt: Attempt, failure: SurfaceWatchFailureCode | "mismatch" = "media") {
       if (!attempts.has(attempt)) return;
       const terminal = failure === "denied" || failure === "unavailable";
       if (!terminal && !peer && attempts.size > 1) {
         retire(attempt);
+        if (deferredRelay?.attempt === attempt) {
+          deferredRelay = undefined;
+          clearTimeout(relayGraceTimer);
+          relayGraceTimer = undefined;
+        }
+        if (deferredRelay && !hasPendingDirect(deferredRelay.attempt)) {
+          const pending = deferredRelay;
+          deferredRelay = undefined;
+          promote(pending.attempt, pending.afterWin);
+          return;
+        }
         if (provisional === attempt) {
           provisional = [...attempts].find((other) => other.video);
           receive(mediaEvent(provisional?.video ?? null));
@@ -613,12 +664,17 @@ function watchRemote(
     function open(route?: Route | "lan") {
       const attempt: Attempt = {
         controller: new AbortController(),
+        route,
         lost: (reason) => lost(attempt, reason),
       };
       let decodingStill = false;
       attempts.add(attempt);
       if (!racing) peer = attempt;
       const decodePeer = surfaceReceiver(target, true, (packet, msgId, seq, timestamp) => {
+        if (packet.type === "surface_input_receipt") {
+          if (peer === attempt && tier && tier !== "server") receive(packet);
+          return;
+        }
         if (racing && !desktop && !peer && !signal.aborted && packet.type === "frame") {
           const current = events.snapshotState();
           if (
@@ -641,8 +697,7 @@ function watchRemote(
                   current.geometryEpoch !== events.snapshotState().geometryEpoch
                 )
                   return;
-                win(attempt);
-                if (peer === attempt) deliverMedia(packet, msgId, seq, timestamp);
+                win(attempt, () => deliverMedia(packet, msgId, seq, timestamp));
               })
               .catch(() => {})
               .finally(() => {

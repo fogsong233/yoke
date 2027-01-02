@@ -11,14 +11,23 @@ import { LinkLost } from "yoke-wire/transport/route";
 function gathering(pc: RTCPeerConnection) {
   if (pc.iceGatheringState === "complete") return Promise.resolve();
   return new Promise<void>((resolve, reject) => {
-    // STUN can stay pending after local routes are usable. Like RtcLink,
-    // send the gathered candidates while the control exchange is alive.
-    const timer = setTimeout(
-      () => finish(true),
-      pc.getConfiguration().iceTransportPolicy === "relay" ? 4000 : 1300,
-    );
+    const config = pc.getConfiguration?.();
+    const relay = config?.iceTransportPolicy === "relay";
+    const hasServers = (config?.iceServers?.length ?? 0) > 0;
+    const candidatePattern = relay
+      ? /^a=candidate:.* typ relay\b/m
+      : hasServers
+        ? /^a=candidate:.* typ srflx\b/m
+        : /^a=candidate:.* typ host\b/m;
+    const settleMs = relay || hasServers ? 80 : 40;
+    // STUN can stay pending after local routes are usable. Settle quickly
+    // once the preferred candidate type arrives while the exchange is alive.
+    let settle: ReturnType<typeof setTimeout> | undefined;
+    const timer = setTimeout(() => finish(true), relay ? 4000 : 1300);
     function finish(ok: boolean) {
       clearTimeout(timer);
+      clearTimeout(settle);
+      pc.removeEventListener("icecandidate", check);
       pc.removeEventListener("icegatheringstatechange", check);
       pc.removeEventListener("signalingstatechange", check);
       if (ok) resolve();
@@ -27,14 +36,17 @@ function gathering(pc: RTCPeerConnection) {
     function check() {
       if (pc.signalingState === "closed") finish(false);
       else if (pc.iceGatheringState === "complete") finish(true);
+      else if (!settle && candidatePattern.test(pc.localDescription?.sdp ?? ""))
+        settle = setTimeout(() => finish(true), settleMs);
     }
+    pc.addEventListener("icecandidate", check);
     pc.addEventListener("icegatheringstatechange", check);
     pc.addEventListener("signalingstatechange", check);
     check();
   });
 }
 
-function localOffer(pc: RTCPeerConnection, handshake: DesktopHandshake) {
+function validatedOfferSdp(pc: RTCPeerConnection) {
   const sdp = pc.localDescription?.sdp;
   if (!sdp || !/^a=candidate:/m.test(sdp)) throw new LinkLost();
   if (
@@ -42,19 +54,30 @@ function localOffer(pc: RTCPeerConnection, handshake: DesktopHandshake) {
     !/^a=candidate:.* typ relay\b/m.test(sdp)
   )
     throw new LinkLost();
-  return videoBlock(handshake.accept({ type: "offer", sdp }));
+  return sdp;
 }
 
-export function desktopReceiver(pc: RTCPeerConnection, receive: Respond): Respond {
+export async function prepareDesktopOffer(pc: RTCPeerConnection): Promise<string> {
+  if (!pc.localDescription) {
+    pc.addTransceiver("video", { direction: "recvonly" });
+    await pc.setLocalDescription(await pc.createOffer());
+  }
+  await gathering(pc);
+  return validatedOfferSdp(pc);
+}
+
+export function desktopReceiver(
+  pc: RTCPeerConnection,
+  receive: Respond,
+  preOffer?: Promise<string>,
+): Respond {
   const handshake = new DesktopHandshake();
   return async (block) => {
     if (block.offset !== desktopSignalOffset) return receive(block);
     const message = handshake.accept(readVideoSignal(block));
-    if (message.type === "start" && !pc.localDescription) {
-      pc.addTransceiver("video", { direction: "recvonly" });
-      await pc.setLocalDescription(await pc.createOffer());
-      await gathering(pc);
-      return localOffer(pc, handshake);
+    if (message.type === "start" && (preOffer || !pc.localDescription)) {
+      const sdp = await (preOffer ?? prepareDesktopOffer(pc));
+      return videoBlock(handshake.accept({ type: "offer", sdp }));
     }
     if (message.type === "answer" && pc.signalingState === "have-local-offer") {
       await pc.setRemoteDescription({ type: "answer", sdp: message.sdp });

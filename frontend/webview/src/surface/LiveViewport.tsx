@@ -264,6 +264,7 @@ export function LiveViewport({
           canvasRef={view.canvas}
           inspect={view.tool === "inspect" ? view.setPixel : undefined}
           leaseId={view.tool === "input" ? leaseId : undefined}
+          liveDrag={Boolean(info.liveDrag)}
           frame={live.frame}
           media={live.media}
           muted={muted}

@@ -95,6 +95,7 @@ internal data class RemoteSurfaceInfo(
     val geometryEpoch: Long? = null,
     val viewport: Boolean = false,
     val lan: Boolean = false,
+    val liveDrag: Boolean = false,
 ) {
     companion object {
         fun parse(obj: JSONObject?): RemoteSurfaceInfo? {
@@ -116,6 +117,7 @@ internal data class RemoteSurfaceInfo(
                 geometryEpoch = obj.optLongOrNull("geometryEpoch"),
                 viewport = obj.optBoolean("viewport"),
                 lan = obj.optBoolean("lan"),
+                liveDrag = obj.optBoolean("liveDrag"),
                 controlMode = obj.optString("controlMode", "idle"),
                 leaseHolder = lease?.optStringOrNull("holder") ?: obj.optStringOrNull("leaseHolder"),
                 leaseId = lease?.optStringOrNull("leaseId"),

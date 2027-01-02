@@ -45,11 +45,26 @@ function describe(input: DesktopAction): SurfaceActionOverlay {
       throw Error("URL navigation is only available on browser surfaces");
     case "move":
     case "click":
+    case "down":
     case "scroll":
       return {
-        action: input.type === "move" ? "wait" : input.type,
-        label: input.type === "move" ? "Move pointer" : input.type === "click" ? "Click" : "Scroll",
+        action: input.type === "move" ? "wait" : input.type === "down" ? "click" : input.type,
+        label:
+          input.type === "move"
+            ? "Move pointer"
+            : input.type === "click"
+              ? "Click"
+              : input.type === "down"
+                ? "Press pointer"
+                : "Scroll",
         point: { x: input.x, y: input.y },
+      };
+    case "up":
+      return {
+        action: "click",
+        label: "Release pointer",
+        ...(input.x !== undefined &&
+          input.y !== undefined && { point: { x: input.x, y: input.y } }),
       };
     case "swipe":
       return {
@@ -81,7 +96,8 @@ export class DesktopDriver implements SurfaceDriver<DesktopAction, DesktopSnapsh
   private closed = false;
   private cleanup?: () => void;
   private inputTail = Promise.resolve();
-  private ioTail = Promise.resolve();
+  private captureTail = Promise.resolve();
+  private heldPointer = false;
 
   private constructor(
     private readonly helper: NativeDesktop,
@@ -149,20 +165,27 @@ export class DesktopDriver implements SurfaceDriver<DesktopAction, DesktopSnapsh
     return this.helper.close();
   }
 
-  // Only serialize actual native calls. A drag can span several frames, and a
-  // queued request may have lost its lease by the time the helper is free.
-  private send(request: NativeRequest, operation?: SurfaceOperation) {
-    const run = this.ioTail.then(async () => {
+  // Only serialize overlapping captures. Pointer and keyboard input must never
+  // wait behind a 4K snapshot or accessibility inspection.
+  private sendCapture(request: NativeRequest, operation?: SurfaceOperation) {
+    const run = this.captureTail.then(async () => {
       if (this.closed) throw Error("Desktop disconnected");
       operation?.signal.throwIfAborted();
       operation?.check();
       return this.helper.exchange(request);
     });
-    this.ioTail = run.then(
+    this.captureTail = run.then(
       () => {},
       () => {},
     );
     return run;
+  }
+
+  private async sendInput(request: NativeRequest, operation?: SurfaceOperation) {
+    if (this.closed) throw Error("Desktop disconnected");
+    operation?.signal.throwIfAborted();
+    operation?.check();
+    return this.helper.exchange(request);
   }
 
   private async capture(
@@ -171,7 +194,7 @@ export class DesktopDriver implements SurfaceDriver<DesktopAction, DesktopSnapsh
     semantics: boolean,
     region?: SurfaceRegion,
   ): Promise<DesktopSnapshot> {
-    const { header, data } = await this.send(
+    const { header, data } = await this.sendCapture(
       {
         op: "capture",
         maxWidth: profile.maxWidth,
@@ -256,17 +279,28 @@ export class DesktopDriver implements SurfaceDriver<DesktopAction, DesktopSnapsh
   }
 
   execute(action: DesktopAction, operation: SurfaceActionContext) {
-    return this.apply(action, operation, (step) => operation.overlay(step));
+    return this.apply(action, operation, (step) => operation.overlay(step), true);
   }
 
   humanInput(input: SurfaceHumanInput, operation: SurfaceOperation) {
-    return this.apply(input, operation);
+    return this.apply(input, operation, undefined, false);
+  }
+
+  releaseInput() {
+    if (!this.heldPointer || this.closed) return;
+    this.heldPointer = false;
+    const run = this.inputTail.then(async () => {
+      if (!this.closed) await this.helper.exchange({ op: "up" });
+    });
+    this.inputTail = run.catch(() => {});
+    return run;
   }
 
   private apply(
     value: DesktopAction,
     op: SurfaceOperation,
     overlay?: (step: SurfaceActionOverlay) => void,
+    waitForCapture = false,
   ) {
     const run = this.inputTail.then(async () => {
       op.signal.throwIfAborted();
@@ -275,7 +309,7 @@ export class DesktopDriver implements SurfaceDriver<DesktopAction, DesktopSnapsh
       const input = sanitizeSurfaceHumanInput(value, this.size);
       const step = describe(input);
       overlay?.(step);
-      await this.dispatch(input, op);
+      await this.dispatch(input, op, waitForCapture);
       op.signal.throwIfAborted();
       op.check();
     });
@@ -283,10 +317,12 @@ export class DesktopDriver implements SurfaceDriver<DesktopAction, DesktopSnapsh
     return run;
   }
 
-  private async dispatch(input: DesktopAction, op: SurfaceOperation) {
+  private async dispatch(input: DesktopAction, op: SurfaceOperation, waitForCapture: boolean) {
+    const send = (request: NativeRequest, targetOp?: SurfaceOperation) =>
+      waitForCapture ? this.sendCapture(request, targetOp) : this.sendInput(request, targetOp);
     switch (input.type) {
       case "click":
-        await this.send(
+        await send(
           {
             op: "click",
             x: Math.floor(input.x),
@@ -298,11 +334,35 @@ export class DesktopDriver implements SurfaceDriver<DesktopAction, DesktopSnapsh
           op,
         );
         break;
+      case "down":
+        this.heldPointer = true;
+        await send(
+          {
+            op: "down",
+            x: Math.floor(input.x),
+            y: Math.floor(input.y),
+            ...(input.button && input.button !== "left" && { button: input.button }),
+            ...(this.supportsPointerModifiers &&
+              input.modifiers?.length && { modifiers: input.modifiers }),
+          },
+          op,
+        );
+        break;
+      case "up":
+        try {
+          if (input.x !== undefined && input.y !== undefined) {
+            await send({ op: "move", x: Math.floor(input.x), y: Math.floor(input.y) }, op);
+          }
+          await send({ op: "up" });
+        } finally {
+          this.heldPointer = false;
+        }
+        break;
       case "move":
-        await this.send({ op: "move", x: Math.floor(input.x), y: Math.floor(input.y) }, op);
+        await send({ op: "move", x: Math.floor(input.x), y: Math.floor(input.y) }, op);
         break;
       case "scroll":
-        await this.send(
+        await send(
           {
             op: "scroll",
             x: Math.floor(input.x),
@@ -316,11 +376,11 @@ export class DesktopDriver implements SurfaceDriver<DesktopAction, DesktopSnapsh
         );
         break;
       case "key":
-        await this.send({ op: "key", key: input.key, modifiers: input.modifiers ?? [] }, op);
+        await send({ op: "key", key: input.key, modifiers: input.modifiers ?? [] }, op);
         break;
       case "nav": {
         const [modifier, key] = navigation[input.action];
-        await this.send({ op: "key", key, modifiers: [modifier] }, op);
+        await send({ op: "key", key, modifiers: [modifier] }, op);
         break;
       }
       case "text": {
@@ -328,12 +388,12 @@ export class DesktopDriver implements SurfaceDriver<DesktopAction, DesktopSnapsh
         // revocation. Keep UTF-16 surrogate pairs together.
         const chars = Array.from(input.text.replace(/\r\n?/g, "\n"));
         for (let i = 0; i < chars.length; i += 16)
-          await this.send({ op: "text", text: chars.slice(i, i + 16).join("") }, op);
+          await send({ op: "text", text: chars.slice(i, i + 16).join("") }, op);
         break;
       }
       case "swipe": {
         const duration = input.durationMs ?? 300;
-        await this.send(
+        await send(
           {
             op: "down",
             x: Math.floor(input.x1),
@@ -349,7 +409,7 @@ export class DesktopDriver implements SurfaceDriver<DesktopAction, DesktopSnapsh
           while (t < 1) {
             await delay(Math.min(16, duration * (1 - t)), undefined, { signal: op.signal });
             t = Math.min(1, (performance.now() - start) / duration);
-            await this.send(
+            await send(
               {
                 op: "move",
                 x: Math.floor(input.x1 + (input.x2 - input.x1) * t),
@@ -360,7 +420,7 @@ export class DesktopDriver implements SurfaceDriver<DesktopAction, DesktopSnapsh
           }
         } finally {
           // Always release a pressed button, even if the lease was revoked.
-          await this.send({ op: "up" });
+          await send({ op: "up" });
         }
         break;
       }

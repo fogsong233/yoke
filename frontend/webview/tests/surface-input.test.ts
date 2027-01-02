@@ -93,3 +93,71 @@ it.each(["gap", "overflow", "handoff", "disconnect"] as const)(
     watch.close();
   },
 );
+
+it("advances InputWindow immediately from surface_input_receipt over the peer DataChannel", async () => {
+  vi.useFakeTimers();
+  let receiveCenter!: (message: unknown) => void;
+  let receivePeer!: (message: unknown) => void;
+  const packets: SurfaceRequest[] = [];
+  const transport = createSurfaceTransport({
+    localNode: null,
+    center: {
+      connected: () => true,
+      disconnect: vi.fn(),
+      send(packet) {
+        packets.push(packet);
+        return true;
+      },
+      request: () => false,
+      subscribe(listener) {
+        receiveCenter = listener;
+        return () => {};
+      },
+    },
+    connectPeer: (_target, receive) => {
+      receivePeer = receive;
+      return Promise.resolve({
+        route: "direct",
+        sendInput(packet) {
+          packets.push(packet);
+          return true;
+        },
+        close() {},
+      });
+    },
+  });
+  const watch = transport.watch(target, vi.fn());
+  await vi.waitFor(() => expect(receivePeer).toBeDefined());
+  watch.takeOver();
+  receiveCenter({
+    type: "surface_state",
+    surface: {
+      id: target.surfaceId,
+      hostId: target.hostId,
+      kind: "desktop",
+      title: "Screen",
+      width: 800,
+      height: 600,
+      available: true,
+      controlMode: "human",
+      lease: {
+        leaseId: "owner",
+        holder: "human",
+        grantedAt: Date.now(),
+        expiresAt: Date.now() + 60_000,
+      },
+    },
+  });
+  const sent = () => packets.filter((p) => p.type === "surface_human_input").map((p) => p.inputSeq);
+  for (let i = 0; i < 40; i++) expect(watch.input("owner", input)).toBe(true);
+  expect(sent()).toHaveLength(32);
+  receivePeer({
+    ...target,
+    type: "surface_input_receipt",
+    leaseId: "owner",
+    inputSeq: 32,
+    status: "applied",
+  });
+  expect(sent()).toHaveLength(40);
+  watch.close();
+});

@@ -19,9 +19,8 @@ import java.util.concurrent.atomic.AtomicBoolean
 import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
 import org.webrtc.DataChannel
-import org.webrtc.DefaultVideoDecoderFactory
-import org.webrtc.DefaultVideoEncoderFactory
 import org.webrtc.EglBase
+import org.webrtc.HardwareVideoEncoderFactory
 import org.webrtc.IceCandidate
 import org.webrtc.MediaConstraints
 import org.webrtc.MediaStream
@@ -32,6 +31,7 @@ import org.webrtc.RtpSender
 import org.webrtc.RtpTransceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
+import org.webrtc.SoftwareVideoEncoderFactory
 import org.webrtc.SurfaceTextureHelper
 import org.webrtc.VideoCodecInfo
 import org.webrtc.VideoEncoder
@@ -40,19 +40,41 @@ import org.webrtc.VideoSource
 import org.webrtc.VideoTrack
 import org.webrtc.audio.JavaAudioDeviceModule
 
-private class H264PreferredVideoEncoderFactory(
-    private val delegate: DefaultVideoEncoderFactory,
-) : VideoEncoderFactory {
-    override fun createEncoder(info: VideoCodecInfo): VideoEncoder? = delegate.createEncoder(info)
+internal fun rankEncoderCodecs(
+    hardware: List<VideoCodecInfo>,
+    software: List<VideoCodecInfo>,
+): List<VideoCodecInfo> {
+    val seen = HashSet<Pair<String, String>>()
+    val out = ArrayList<VideoCodecInfo>(hardware.size + software.size)
+    fun key(codec: VideoCodecInfo) =
+        codec.name.uppercase() to codec.params["profile-level-id"]?.lowercase().orEmpty()
+    for (codec in hardware.sortedBy(::codecRank)) {
+        if (seen.add(key(codec))) out.add(codec)
+    }
+    fun softwareRank(codec: VideoCodecInfo) = when (codec.name.uppercase()) {
+        "H264" -> 6
+        "VP8" -> 7
+        else -> 8
+    }
+    for (codec in software.sortedBy(::softwareRank)) {
+        if (seen.add(key(codec))) out.add(codec)
+    }
+    return out
+}
+
+private class HardwarePreferredVideoEncoderFactory(eglContext: EglBase.Context) : VideoEncoderFactory {
+    private val hardware = HardwareVideoEncoderFactory(
+        eglContext,
+        /* enableIntelVp8Encoder = */ true,
+        /* enableH264HighProfile = */ true,
+    )
+    private val software = SoftwareVideoEncoderFactory()
+
+    override fun createEncoder(info: VideoCodecInfo): VideoEncoder? =
+        hardware.createEncoder(info) ?: software.createEncoder(info)
 
     override fun getSupportedCodecs(): Array<VideoCodecInfo> =
-        delegate.supportedCodecs.sortedBy { codec ->
-            when {
-                codec.name.equals("H264", ignoreCase = true) -> 0
-                codec.name.equals("VP8", ignoreCase = true) -> 1
-                else -> 2
-            }
-        }.toTypedArray()
+        rankEncoderCodecs(hardware.supportedCodecs.toList(), software.supportedCodecs.toList()).toTypedArray()
 
     override fun getImplementations(): Array<VideoCodecInfo> = supportedCodecs
 }
@@ -455,11 +477,13 @@ private class WebRtcConnectionAdapter(
         if (closed.get()) return
         runCatching {
             val params = sender.parameters ?: return
-            params.degradationPreference = RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
+            params.degradationPreference = RtpParameters.DegradationPreference.BALANCED
             val encoding = params.encodings?.firstOrNull() ?: return
             encoding.maxBitrateBps = profile.maxBitrateBps
             encoding.minBitrateBps = profile.minBitrateBps
             encoding.maxFramerate = profile.maxFps
+            encoding.networkPriority = 3
+            encoding.bitratePriority = 4.0
             sender.setParameters(params)
         }
     }
@@ -559,10 +583,8 @@ internal class WebRtcPeerFactory(
         // Strictly disable microphone recording: we only feed AudioPlaybackCapture PCM.
         adm.setAudioRecordEnabled(false)
 
-        val encoderFactory = H264PreferredVideoEncoderFactory(
-            DefaultVideoEncoderFactory(egl.eglBaseContext, /* enableIntelVp8Encoder = */ true, /* enableH264HighProfile = */ true),
-        )
-        val decoderFactory = DefaultVideoDecoderFactory(egl.eglBaseContext)
+        val encoderFactory = HardwarePreferredVideoEncoderFactory(egl.eglBaseContext)
+        val decoderFactory = HardwarePreferredVideoDecoderFactory(egl.eglBaseContext)
         val pcFactory = PeerConnectionFactory.builder()
             .setAudioDeviceModule(adm)
             .setVideoEncoderFactory(encoderFactory)
@@ -611,10 +633,17 @@ internal class WebRtcPeerFactory(
         }
         val rtcConfig = PeerConnection.RTCConfiguration(rtcServers).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
-            iceTransportsType = if (route == PeerRoute.RELAY) {
-                PeerConnection.IceTransportsType.RELAY
+            bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
+            rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
+            enableDscp = true
+            audioJitterBufferFastAccelerate = true
+            audioJitterBufferMaxPackets = 20
+            if (route == PeerRoute.RELAY) {
+                iceTransportsType = PeerConnection.IceTransportsType.RELAY
+                presumeWritableWhenFullyRelayed = true
             } else {
-                PeerConnection.IceTransportsType.ALL
+                iceTransportsType = PeerConnection.IceTransportsType.ALL
+                tcpCandidatePolicy = PeerConnection.TcpCandidatePolicy.DISABLED
             }
             continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_ONCE
         }

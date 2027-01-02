@@ -44,6 +44,7 @@ export interface SurfaceInfo {
   stream?: "av" | "video";
   viewport?: true;
   lan?: true;
+  liveDrag?: true;
   controlMode: SurfaceControlMode;
   lease?: SurfaceLease;
   leaseExpiresAt?: number;
@@ -149,6 +150,22 @@ export const humanInput = z.discriminatedUnion("type", [
     button: z.enum(["left", "right", "middle"]).optional(),
     modifiers: inputModifiers.optional(),
   }),
+  z.object({
+    type: z.literal("down"),
+    ...point,
+    button: z.enum(["left", "right", "middle"]).optional(),
+    modifiers: inputModifiers.optional(),
+  }),
+  z
+    .object({
+      type: z.literal("up"),
+      x: point.x.optional(),
+      y: point.y.optional(),
+      button: z.enum(["left", "right", "middle"]).optional(),
+    })
+    .refine((value) => (value.x === undefined) === (value.y === undefined), {
+      message: "Up coordinates must include both x and y",
+    }),
   z.object({ type: z.literal("move"), ...point }),
   z.object({
     type: z.literal("swipe"),
@@ -195,7 +212,13 @@ export function isSurfacePoint(point: SurfacePoint, size: SurfaceSize): boolean 
 
 export function sanitizeSurfaceHumanInput(value: unknown, size: SurfaceSize): SurfaceHumanInput {
   const input = humanInput.parse(value);
-  if ("x" in input && !isSurfacePoint(input, size)) throw Error("Input is outside the surface");
+  if (
+    "x" in input &&
+    input.x !== undefined &&
+    input.y !== undefined &&
+    !isSurfacePoint({ x: input.x, y: input.y }, size)
+  )
+    throw Error("Input is outside the surface");
   if (
     input.type === "swipe" &&
     (!isSurfacePoint({ x: input.x1, y: input.y1 }, size) ||
@@ -221,6 +244,7 @@ export const surfaceRegistration = z.object({
   stream: z.enum(["av", "video"]).optional(),
   viewport: z.literal(true).optional(),
   lan: z.literal(true).optional(),
+  liveDrag: z.literal(true).optional(),
 });
 
 export const surfaceLease = z.object({

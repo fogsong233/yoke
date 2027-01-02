@@ -436,6 +436,7 @@ internal class AndroidNodeService(
             onConsentChanged = ::publishState,
             trustCenterControl = { trustCenterControl },
             onPeersBound = { bindings -> peerPool.bindSurfacePeers(bindings) },
+            onPeerReceipt = { binding, packet -> peerPool.sendPacket(binding, packet) },
         )
         ScreenPromptActivity.visibilityChanged = ::publishState
         val codex = RemoteCodex(paths, { sessions.newProxy() }, driver, documents, workspaces::documents, aiControl)

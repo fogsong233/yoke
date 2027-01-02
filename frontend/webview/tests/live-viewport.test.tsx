@@ -1594,3 +1594,34 @@ it.each(["pan", "inspect"] as const)(
     expect(result.current.tool).toBe("input");
   },
 );
+
+it("emits live down/move/up events when liveDrag is enabled and releases on cancel", () => {
+  const live = setup();
+  const dragSurface = { ...phone, liveDrag: true as const };
+  render(
+    <LiveViewport
+      surface={dragSurface}
+      transport={live.transport}
+      workspaceId={workspaceId}
+      canControl
+      defaultOpen
+    />,
+  );
+  fireEvent.click(button("Take control"));
+  live.state(lease("human", "granted"), dragSurface);
+  live.frame(1);
+  const stage = canvas();
+  pointer("pointerdown", stage, 87.5, 400, 1);
+  pointer("pointermove", stage, 87.5, 300, 1);
+  pointer("pointermove", stage, 87.5, 200, 1);
+  pointer("pointerup", stage, 87.5, 160, 1);
+  const events = live.inputs().map(({ input }) => input);
+  expect(events[0]).toMatchObject({ type: "down", button: "left", x: 270 });
+  expect(events.slice(1, -1).every((item) => item.type === "move")).toBe(true);
+  expect(events.at(-1)).toMatchObject({ type: "up", button: "left", x: 270, y: 480 });
+
+  pointer("pointerdown", stage, 87.5, 400, 2);
+  pointer("pointermove", stage, 87.5, 320, 2);
+  fireEvent.pointerCancel(stage, { pointerId: 2, clientX: 87.5, clientY: 320 });
+  expect(live.inputs().at(-1)?.input).toMatchObject({ type: "up", button: "left" });
+});

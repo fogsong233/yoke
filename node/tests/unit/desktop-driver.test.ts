@@ -113,6 +113,27 @@ describe("DesktopDriver", () => {
     ]);
   });
 
+  it("delivers human input without waiting for an in-flight snapshot", async () => {
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const f = fixture((req) => (req.op === "capture" ? held : undefined));
+    const driver = await f.open();
+    const snapshot = driver.captureFrame(
+      surfaceCaptureProfiles.server,
+      new AbortController().signal,
+    );
+    try {
+      await vi.waitFor(() => expect(f.sent.at(-1)?.op).toBe("capture"));
+      await driver.humanInput({ type: "move", x: 100, y: 200 }, operation());
+      expect(f.sent.at(-1)).toEqual({ op: "move", x: 100, y: 200 });
+    } finally {
+      release();
+    }
+    await snapshot;
+  });
+
   it("retires the native desktop when a viewer cancellation cannot be acknowledged", async () => {
     const f = fixture((req) => {
       if (req.op === "unwatch") throw Error("helper failed");
@@ -306,6 +327,85 @@ describe("DesktopDriver", () => {
     await expect(dragging).rejects.toThrow();
     await vi.waitFor(() => expect(sent.at(-1)).toEqual({ op: "up" }));
     expect(sent.filter((item) => item.op === "up")).toHaveLength(1);
+    manager.close();
+  });
+
+  it("supports live down/move/up drag and releases the button on lease revoke", async () => {
+    const { open, sent } = fixture();
+    const driver = await open();
+    const target = { hostId: "node", surfaceId: "desktop:primary" };
+    const manager = new SurfaceManager(
+      {
+        id: target.surfaceId,
+        hostId: target.hostId,
+        kind: "desktop",
+        title: "Desktop",
+        available: true,
+        liveDrag: true,
+        ...size,
+      },
+      driver,
+      { frame() {}, overlay() {} },
+    );
+    const control = manager.connect();
+    const now = Date.now();
+    const lease: SurfaceLease = {
+      leaseId: "human-drag",
+      holder: "human",
+      grantedAt: now,
+      expiresAt: now + 10_000,
+    };
+    await control.handle({
+      type: "surface_lease_grant",
+      ...target,
+      lease,
+      holder: lease.holder,
+      ttlMs: 10_000,
+    });
+    await control.handle({
+      type: "surface_human_input",
+      ...target,
+      leaseId: lease.leaseId,
+      inputSeq: 1,
+      input: { type: "down", x: 10, y: 20, button: "right", modifiers: ["Shift"] },
+    });
+    await control.handle({
+      type: "surface_human_input",
+      ...target,
+      leaseId: lease.leaseId,
+      inputSeq: 2,
+      input: { type: "move", x: 50, y: 60 },
+    });
+    await control.handle({
+      type: "surface_human_input",
+      ...target,
+      leaseId: lease.leaseId,
+      inputSeq: 3,
+      input: { type: "up", x: 70, y: 80, button: "right" },
+    });
+    expect(sent.slice(1)).toEqual([
+      { op: "down", x: 10, y: 20, button: "right", modifiers: ["Shift"] },
+      { op: "move", x: 50, y: 60 },
+      { op: "move", x: 70, y: 80 },
+      { op: "up" },
+    ]);
+
+    // Revoking a lease while a pointer button is held down must automatically emit op: "up".
+    await control.handle({
+      type: "surface_human_input",
+      ...target,
+      leaseId: lease.leaseId,
+      inputSeq: 4,
+      input: { type: "down", x: 15, y: 25 },
+    });
+    await control.handle({
+      type: "surface_lease_revoke",
+      ...target,
+      leaseId: lease.leaseId,
+      reason: "ended",
+    });
+    await vi.waitFor(() => expect(sent.at(-1)).toEqual({ op: "up" }));
+    expect(sent.slice(5)).toEqual([{ op: "down", x: 15, y: 25 }, { op: "up" }]);
     manager.close();
   });
 

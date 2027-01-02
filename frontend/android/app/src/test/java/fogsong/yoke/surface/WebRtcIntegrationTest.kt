@@ -374,6 +374,7 @@ class WebRtcIntegrationTest {
         val boundPeer = PeerBinding(owner, linkId, channelId)
         val roguePeer = PeerBinding(PeerOwner(PeerOwner.Kind.BROWSER, "b".repeat(64)), linkId, channelId)
         val boundEvents = mutableListOf<List<PeerBinding>>()
+        val peerReceipts = mutableListOf<Pair<PeerBinding, JSONObject>>()
 
         try {
             center.configure(
@@ -409,6 +410,7 @@ class WebRtcIntegrationTest {
                 frame = { _, _ -> error("unused") },
                 trustCenterControl = { true },
                 onPeersBound = { boundEvents.add(it) },
+                onPeerReceipt = { binding, packet -> peerReceipts.add(binding to packet) },
                 elapsed = { 10_000L },
                 wallClock = { 100_000L },
             )
@@ -437,10 +439,15 @@ class WebRtcIntegrationTest {
                 "input" to json("type" to "move", "x" to 100, "y" to 200),
             )
 
-            // 1. Authorized bound peer with valid lease & epoch -> ACCEPTED!
+            // 1. Authorized bound peer with valid lease & epoch -> ACCEPTED and receipt sent back on peer!
             remote.handlePeerInput(boundPeer, inputPacket())
             shadowOf(Looper.getMainLooper()).idle()
             assertEquals(1, dispatched.size)
+            assertEquals(1, peerReceipts.size)
+            assertEquals(boundPeer, peerReceipts[0].first)
+            assertEquals("surface_input_receipt", peerReceipts[0].second.getString("type"))
+            assertEquals("applied", peerReceipts[0].second.getString("status"))
+            assertEquals(1, peerReceipts[0].second.getInt("inputSeq"))
 
             // 2. Rogue/unbound peer -> REJECTED!
             remote.handlePeerInput(roguePeer, inputPacket())

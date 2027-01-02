@@ -512,6 +512,12 @@ export class BrowserDriver implements SurfaceDriver<BrowserAction, BrowserSnapsh
   private castEnded?: Promise<unknown>;
   private active = true;
   private lastInputAt = -Infinity;
+  private heldDrag?: {
+    button: "left" | "right" | "middle";
+    modifiers: number;
+    x: number;
+    y: number;
+  };
   private readonly listeners = new Set<() => void>();
   private readonly offEvent: () => void;
   private readonly offClose: () => void;
@@ -1007,7 +1013,7 @@ export class BrowserDriver implements SurfaceDriver<BrowserAction, BrowserSnapsh
 
   async humanInput(value: SurfaceHumanInput, operation: SurfaceOperation) {
     const size =
-      "x" in value || value.type === "swipe"
+      ("x" in value && value.x !== undefined) || value.type === "swipe"
         ? await this.viewport(operation)
         : { width: 1, height: 1 };
     const input = sanitizeSurfaceHumanInput(value, size);
@@ -1018,7 +1024,68 @@ export class BrowserDriver implements SurfaceDriver<BrowserAction, BrowserSnapsh
         return this.navigate(navigationUrl(input.url), operation);
       case "click":
         return this.pointerClick(input, operation);
+      case "down": {
+        const button = input.button ?? "left";
+        const buttons = button === "right" ? 2 : button === "middle" ? 4 : 1;
+        const modifiers = this.modifierBits(input.modifiers);
+        this.heldDrag = { button, modifiers, x: input.x, y: input.y };
+        await this.send(
+          "Input.dispatchMouseEvent",
+          {
+            type: "mousePressed",
+            x: input.x,
+            y: input.y,
+            button,
+            buttons,
+            clickCount: 1,
+            ...(modifiers && { modifiers }),
+          },
+          operation,
+        );
+        return;
+      }
+      case "up": {
+        const held = this.heldDrag;
+        this.heldDrag = undefined;
+        const button = input.button ?? held?.button ?? "left";
+        const x = input.x ?? held?.x ?? 0;
+        const y = input.y ?? held?.y ?? 0;
+        const modifiers = held?.modifiers ?? 0;
+        await this.send(
+          "Input.dispatchMouseEvent",
+          {
+            type: "mouseReleased",
+            x,
+            y,
+            button,
+            buttons: 0,
+            clickCount: 1,
+            ...(modifiers && { modifiers }),
+          },
+          operation,
+        );
+        return;
+      }
       case "move":
+        if (this.heldDrag) {
+          const { button, modifiers } = this.heldDrag;
+          const buttons = button === "right" ? 2 : button === "middle" ? 4 : 1;
+          this.heldDrag.x = input.x;
+          this.heldDrag.y = input.y;
+          await this.send(
+            "Input.dispatchMouseEvent",
+            {
+              type: "mouseMoved",
+              x: input.x,
+              y: input.y,
+              button,
+              buttons,
+              ...(modifiers && { modifiers }),
+            },
+            operation,
+          );
+          return;
+        }
         await this.send(
           "Input.dispatchMouseEvent",
           { type: "mouseMoved", x: input.x, y: input.y },
@@ -1104,14 +1171,20 @@ export class BrowserDriver implements SurfaceDriver<BrowserAction, BrowserSnapsh
     }
   }
 
-  private async cancelSwipe() {
+  releaseInput() {
+    const held = this.heldDrag;
+    this.heldDrag = undefined;
+    if (held && this.active) return this.cancelSwipe(held.button);
+  }
+
+  private async cancelSwipe(button: "left" | "right" | "middle" = "left") {
     try {
       await this.send("Input.cancelDragging");
       await this.send("Input.dispatchMouseEvent", {
         type: "mouseReleased",
         x: -1,
         y: -1,
-        button: "left",
+        button,
         buttons: 0,
         clickCount: 0,
       });

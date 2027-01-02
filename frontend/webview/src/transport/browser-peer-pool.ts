@@ -1,5 +1,11 @@
 import { t as uiText } from "../i18n/runtime";
-import { desktopReceiver, observeVideo, probeVideoFrame, videoStats } from "./desktop-video";
+import {
+  desktopReceiver,
+  observeVideo,
+  prepareDesktopOffer,
+  probeVideoFrame,
+  videoStats,
+} from "./desktop-video";
 import type { FileTarget } from "yoke-wire/protocol/shares";
 import { fileQuery } from "../core/file-target";
 import { validAck, windowEnd } from "yoke-wire/transfer/core";
@@ -30,6 +36,7 @@ type BrowserPath = Pick<MultiplexPeer, "route" | "available" | "open" | "close">
   id: string;
   connection: RTCPeerConnection;
   video?: RTCPeerConnection;
+  videoOffer?: Promise<string>;
   media?: MediaStream;
   onMedia?: (listener: (stream: MediaStream | null) => void) => () => void;
 };
@@ -200,6 +207,14 @@ function attachMediaTracker(connection: RTCPeerConnection) {
     emit();
   };
   connection.ontrack = (event) => {
+    if (event.receiver) {
+      const receiver = event.receiver as RTCRtpReceiver & {
+        jitterBufferTarget?: number | null;
+        playoutDelayHint?: number;
+      };
+      if ("jitterBufferTarget" in receiver) receiver.jitterBufferTarget = 0;
+      if ("playoutDelayHint" in receiver) receiver.playoutDelayHint = 0;
+    }
     if (event.track) addTrack(event.track);
     for (const stream of event.streams ?? []) {
       for (const track of stream.getTracks()) addTrack(track);
@@ -265,9 +280,14 @@ function dial(ws: PeerTarget, host: string, mediaOffer?: MediaOffer) {
       if (reply.op !== "description") throw Error(uiText("invalidPeerOffer"));
       let connection!: RTCPeerConnection;
       const browser: RtcFactory = (config) => {
-        connection = new RTCPeerConnection(config);
+        const rtcConfig = {
+          ...config,
+          bundlePolicy: "max-bundle" as const,
+          rtcpMuxPolicy: "require" as const,
+        };
+        connection = new RTCPeerConnection(rtcConfig);
         if (mediaOffer?.media === "video" && mediaOffer.desktop)
-          video = new RTCPeerConnection(config);
+          video = new RTCPeerConnection(rtcConfig);
         if (mediaOffer) mediaTracker = attachMediaTracker(video ?? connection);
         return connection as unknown as ReturnType<RtcFactory>;
       };
@@ -279,6 +299,11 @@ function dial(ws: PeerTarget, host: string, mediaOffer?: MediaOffer) {
           setTimeout(() => focused.get(host)?.warm(), 500);
         }
       });
+      let videoOffer: Promise<string> | undefined;
+      if (video) {
+        videoOffer = prepareDesktopOffer(video);
+        void videoOffer.catch(() => {});
+      }
       const abort = () => peer?.close();
       signal.addEventListener("abort", abort, { once: true });
       try {
@@ -298,6 +323,7 @@ function dial(ws: PeerTarget, host: string, mediaOffer?: MediaOffer) {
         id,
         connection,
         video,
+        videoOffer,
         route,
         get media() {
           return tracker?.media;
@@ -394,7 +420,7 @@ const pooledSurface = connectPooledSurface<BrowserPath>(
         if (!closed) disconnected();
       },
       path.video
-        ? desktopReceiver(path.video, receivePeerPacket(receive))
+        ? desktopReceiver(path.video, receivePeerPacket(receive), path.videoOffer)
         : receivePeerPacket(receive),
       undefined,
       "high",
@@ -458,7 +484,7 @@ async function connectSurfaceMedia(
         if (!closed) disconnected();
       },
       path.video
-        ? desktopReceiver(path.video, receivePeerPacket(receive))
+        ? desktopReceiver(path.video, receivePeerPacket(receive), path.videoOffer)
         : receivePeerPacket(receive),
       undefined,
       "high",

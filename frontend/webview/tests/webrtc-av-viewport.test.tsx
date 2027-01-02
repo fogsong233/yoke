@@ -815,6 +815,12 @@ it.each(["recovered", "denied"])("cancels desktop mismatch recovery when %s", as
   expect(send).not.toHaveBeenCalledWith(expect.objectContaining({ type: "surface_snapshot" }));
 });
 
+it("does not poll viewport snapshots while live WebRTC video is playing", async () => {
+  const { send } = await desktopViewport("decoded");
+  await act(() => vi.advanceTimersByTimeAsync(10_000));
+  expect(send).not.toHaveBeenCalledWith(expect.objectContaining({ type: "surface_snapshot" }));
+});
+
 it.each(["metadata", "mismatch", "decoded"] as const)(
   "gates desktop recovery on a displayable frame, including 130s of %s",
   async (state) => {

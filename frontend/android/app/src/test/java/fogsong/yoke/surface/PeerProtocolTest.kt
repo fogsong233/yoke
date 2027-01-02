@@ -424,6 +424,10 @@ class PeerProtocolTest {
         assertTrue(rw <= 720 && rh <= 1280)
         assertTrue(PeerVideoProfile.RELAY.maxFps < PeerVideoProfile.DIRECT.maxFps)
         assertTrue(PeerVideoProfile.RELAY.maxBitrateBps < PeerVideoProfile.DIRECT.maxBitrateBps)
+        assertEquals(60, PeerVideoProfile.DIRECT.maxFps)
+        assertEquals(10_000_000, PeerVideoProfile.DIRECT.maxBitrateBps)
+        assertEquals(45, PeerVideoProfile.RELAY.maxFps)
+        assertEquals(4_000_000, PeerVideoProfile.RELAY.maxBitrateBps)
     }
 
     @Test fun iceGatheringFollowsDirectAndRelayRulesAndGraceTimer() {

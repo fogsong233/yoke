@@ -68,6 +68,7 @@ export class LiveSurface {
       kind: desktop ? "desktop" : "browser",
       title: resource?.title ?? "Browser",
       agentControl: true,
+      liveDrag: true as const,
       ...(desktop && { stream: "video" as const, viewport: true as const }),
       ...(desktop && resource.direct && { lan: true as const }),
       width: 1280,
@@ -187,6 +188,13 @@ export class LiveSurface {
         if (driver instanceof BrowserDriver) return driver.humanInput(input, op);
         return driver.humanInput(desktopAction.parse(input), op);
       },
+      releaseInput: () => {
+        if (this.driver)
+          void this.driver.then(
+            (driver) => driver.releaseInput?.(),
+            () => {},
+          );
+      },
       captureFrame: async (profile, signal, viewport) => {
         const host = await get(signal);
         return host instanceof DesktopDriver
@@ -194,6 +202,8 @@ export class LiveSurface {
           : host.captureFrame(profile, signal);
       },
       startScreencast: async (profile, deliver, signal) => {
+        if (this.video && this.media.size > 0 && [...this.media.values()].every((m) => m.isVideo))
+          return;
         const host = await get(signal);
         return host.startScreencast(profile, deliver, signal);
       },
@@ -281,7 +291,10 @@ export class LiveSurface {
     return reply;
   }
 
-  private async input(message: Extract<SurfaceNodeMessage, { type: "surface_human_input" }>) {
+  private async input(
+    message: Extract<SurfaceNodeMessage, { type: "surface_human_input" }>,
+    sender?: SurfaceMedia,
+  ) {
     const { hostId, surfaceId, leaseId, inputSeq } = message;
     if (this.lease?.leaseId !== leaseId) return;
     let status: SurfaceInputReceipt["status"] = "applied";
@@ -298,7 +311,19 @@ export class LiveSurface {
       this.lease = undefined;
       this.checkIdle();
     }
-    this.publish({ type: "surface_input_receipt", hostId, surfaceId, leaseId, inputSeq, status });
+    const receipt = {
+      type: "surface_input_receipt",
+      hostId,
+      surfaceId,
+      leaseId,
+      inputSeq,
+      status,
+    } as const;
+    if (sender) {
+      const encoded = encodePeerPacket(receipt);
+      if (encoded) sender.pushReceipt(encoded, status === "applied" ? leaseId : undefined);
+    }
+    this.publish(receipt);
   }
 
   private async agent(message: SurfaceAgentMessage) {
@@ -378,7 +403,7 @@ export class LiveSurface {
       parsed.data.surfaceId !== this.registration.id
     )
       return;
-    void this.input(parsed.data);
+    void this.input(parsed.data, sender);
   }
 
   private reconcile(peers: SurfacePeerBinding[]) {

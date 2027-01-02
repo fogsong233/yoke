@@ -281,12 +281,13 @@ private fun LiveCanvas(
     val ready = (video != null || bitmap != null) && surface.available && state.connected && projectionReady
     val lease = surface.leaseId?.takeIf { ready && state.ownsSurface(surface, epoch) }
     val coverage by rememberUpdatedState(region.takeIf { video == null })
+    val hasLiveVideo by rememberUpdatedState(video != null)
     val input = remember(lease, epoch, client, surface.hostId, surface.id, surface.width, surface.height, surface.geometryEpoch) {
         lease?.let { id ->
             SurfaceInput({ point -> coverage?.contains(point.x, point.y) != false }) { packet ->
                 if (!client.state.value.ownsSurface(surface, epoch)) return@SurfaceInput false
                 val sent = client.sendHumanInput(surface.hostId, surface.id, id, packet, geometryEpoch = epoch)
-                if (sent) client.requestSurfaceSnapshot(surface.hostId, surface.id, interactive = true)
+                if (sent && !hasLiveVideo) client.requestSurfaceSnapshot(surface.hostId, surface.id, interactive = true)
                 sent
             }
         }
@@ -470,6 +471,7 @@ private fun LiveCanvas(
     val latestFeedback by rememberUpdatedState(feedback)
     val supportsDesktopModifiers = surface.kind != "android"
     val latestSupportsDesktopModifiers by rememberUpdatedState(supportsDesktopModifiers)
+    val latestSupportsLiveDrag by rememberUpdatedState(surface.liveDrag)
 
     Box(
         modifier = modifier
@@ -522,6 +524,7 @@ private fun LiveCanvas(
                     inputProvider = { latestInput },
                     inputModeProvider = { latestInputMode },
                     allowRightClickProvider = { latestSupportsDesktopModifiers },
+                    supportsLiveDragProvider = { latestSupportsLiveDrag },
                     pointerRemoteProvider = { latestPointerRemote },
                     onPointerRemoteChange = { pointerRemote = it },
                     onFocusRemote = { focusRemote = it },
@@ -562,6 +565,7 @@ private fun LiveCanvas(
                 modifiers = modifiers,
                 rightMarginPx = rightRailPx,
                 imeInsetPx = effectiveBottomInsetPx,
+                supportsLiveDrag = surface.liveDrag,
                 onCursorFocus = { focusRemote = it },
                 onRipple = { pos, right -> activeRipple = TouchRipple(++rippleSeq, pos, right) },
             )
